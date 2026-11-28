@@ -54,7 +54,7 @@ struct ServerSaveTests {
         #expect(row.value == json(#"{"id":"1","title":"B","body":"y"}"#))
         // The local title is still unsynced, now measured against the server's latest value.
         let pending = try JSONDecoder().decode(JSONDifference.self, from: Data(#require(row.pending).utf8))
-        #expect(json(#"{"id":"1","title":"A","body":"y"}"#).applying(pending) == row.value)
+        #expect(json(#"{"id":"1","title":"A","body":"y"}"#)?.applying(pending) == row.value)
     }
 
     @Test func conflictsKeepTheMergeStrategySide() throws {
