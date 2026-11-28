@@ -19,11 +19,15 @@ public final class Database: Sendable {
     /// type can no longer decode data saved by an earlier version of itself.
     public init(
         for types: [any Codable.Type],
-        url: URL? = URL.applicationSupportDirectory.appending(component: "database.sqlite")
+        url: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(component: "database.sqlite")
     ) throws(Error) {
+        // Schemas are built before the connection exists. `types` is not `Sendable`, so a connection
+        // that touched it could not be handed to the `Mutex`.
+        let schemas = try types.schemas()
         let connection = try Connection(path: url.databasePath())
         try connection.configure()
-        schemas = try connection.register(types)
+        try connection.register(schemas)
+        self.schemas = schemas
         self.connection = Mutex(connection)
     }
 
@@ -31,7 +35,7 @@ public final class Database: Sendable {
     /// and registers `types`.
     public convenience init(
         for types: any Codable.Type...,
-        url: URL? = URL.applicationSupportDirectory.appending(component: "database.sqlite")
+        url: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(component: "database.sqlite")
     ) throws(Error) {
         try self.init(for: types, url: url)
     }
@@ -60,6 +64,19 @@ extension Database.Error {
     init(code: Int32, handle: OpaquePointer?) {
         let text: UnsafePointer<CChar>? = if let handle { sqlite3_errmsg(handle) } else { sqlite3_errstr(code) }
         self.init(code: code, message: text.map { String(cString: $0) } ?? "")
+    }
+}
+
+private extension [any Codable.Type] {
+    /// Each type's schema, keyed by type name.
+    func schemas() throws(Database.Error) -> [String: JSONSchema] {
+        var schemas: [String: JSONSchema] = [:]
+        for type in self {
+            do { schemas[String(describing: type)] = try JSONSchema(for: type) } catch {
+                throw Database.Error(code: SQLITE_MISUSE, message: "Cannot describe \(type): \(error)")
+            }
+        }
+        return schemas
     }
 }
 

@@ -59,24 +59,17 @@ extension Connection {
         }
     }
 
-    /// Records the schema of each type and returns them keyed by type name.
-    ///
-    /// Every schema ever stored for a type is kept, and the current one must be able to read all of them.
-    func register(_ types: [any Codable.Type]) throws(Database.Error) -> [String: JSONSchema] {
+    /// Stores each schema, keyed by type name, after checking it can read every schema stored for that name.
+    func register(_ schemas: [String: JSONSchema]) throws(Database.Error) {
         try execute("CREATE TABLE IF NOT EXISTS _schemas (name TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (name, id))")
-        var schemas: [String: JSONSchema] = [:]
-        for type in types {
-            let name = String(describing: type)
-            let schema = try JSONSchema(registering: type)
+        for (name, schema) in schemas {
             for row in try execute("SELECT json FROM _schemas WHERE name = ?", [name]) {
                 guard try schema.isSuperset(of: JSONSchema(stored: row[0] ?? "")) else {
                     throw Database.Error(code: SQLITE_SCHEMA, message: "\(name) can no longer decode data saved by an earlier version of the type.")
                 }
             }
             try execute("INSERT OR IGNORE INTO _schemas (name, id, json) VALUES (?, ?, ?)", [name, schema.id.uuidString, schema.description])
-            schemas[name] = schema
         }
-        return schemas
     }
 }
 
@@ -84,12 +77,6 @@ extension Connection {
 private var SQLITE_TRANSIENT: sqlite3_destructor_type { unsafeBitCast(-1, to: sqlite3_destructor_type.self) }
 
 private extension JSONSchema {
-    init(registering type: any Codable.Type) throws(Database.Error) {
-        do { self = try JSONSchema(for: type) } catch {
-            throw Database.Error(code: SQLITE_MISUSE, message: "Cannot describe \(type): \(error)")
-        }
-    }
-
     init(stored json: String) throws(Database.Error) {
         do { self = try JSONDecoder().decode(JSONSchema.self, from: Data(json.utf8)) } catch {
             throw Database.Error(code: SQLITE_CORRUPT, message: "Cannot read a stored schema: \(error)")
