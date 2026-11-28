@@ -25,7 +25,7 @@ private func merge(
 }
 
 struct JSONMergeTests {
-    let base = Note(title: "Plan", tags: ["home"], entries: [Entry(id: 1, text: "one"), Entry(id: 2, text: "two")])
+    fileprivate let base = Note(title: "Plan", tags: ["home"], entries: [Entry(id: 1, text: "one"), Entry(id: 2, text: "two")])
 
     @Test func keepsChangesFromBothSides() throws {
         var ours = base, theirs = base
