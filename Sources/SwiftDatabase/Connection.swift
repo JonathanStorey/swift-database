@@ -32,7 +32,7 @@ extension Connection {
     /// - `key`: the primary key, usually the value's `id`.
     /// - `partition`: an optional app-defined grouping, such as a folder or a server zone, indexed only where present.
     /// - `tag`: optional opaque bytes, such as an eTag or sync metadata.
-    /// - `value`: the value encoded as JSON.
+    /// - `value`: the value encoded as JSON, or `NULL` for a deleted value whose deletion has not synced yet.
     /// - `pending`: the `JSONDifference` from the last synced value, or `NULL` when in sync.
     func configure() throws(Database.Error) {
         try execute("PRAGMA journal_mode = WAL")
@@ -43,7 +43,7 @@ extension Connection {
                 key ANY NOT NULL,
                 partition TEXT,
                 tag BLOB,
-                value TEXT NOT NULL,
+                value TEXT,
                 pending TEXT,
                 PRIMARY KEY (type, key)
             ) STRICT, WITHOUT ROWID
