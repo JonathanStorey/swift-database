@@ -21,7 +21,7 @@ extension Database {
     ///
     /// - Returns: `false` when the JSON is invalid or has no `"id"`, so nothing was saved.
     @discardableResult
-    public func save(json: Data, type: String, tag: Data, partition: String? = nil) throws(Error) -> Bool {
+    public func save(downloaded json: Data, type: String, tag: Data, partition: String? = nil) throws(Error) -> Bool {
         guard let theirs = try? JSONDecoder().decode(JSONRepresentation.self, from: json) else {
             log("invalid JSON", type: type, id: nil, partition: partition)
             return false
@@ -61,10 +61,10 @@ extension Database {
         return true
     }
 
-    /// Saves JSON text that came from a server. See `save(json:type:tag:partition:)` for `Data`.
+    /// Saves JSON text that came from a server. See `save(downloaded:type:tag:partition:)` for `Data`.
     @discardableResult
-    public func save(json: String, type: String, tag: Data, partition: String? = nil) throws(Error) -> Bool {
-        try save(json: Data(json.utf8), type: type, tag: tag, partition: partition)
+    public func save(downloaded json: String, type: String, tag: Data, partition: String? = nil) throws(Error) -> Bool {
+        try save(downloaded: Data(json.utf8), type: type, tag: tag, partition: partition)
     }
 
     /// Reports a problem with one item, in the form `(type: "Item", id: "42", partition: nil) message`.

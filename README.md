@@ -32,7 +32,7 @@ Registered types must be `Sendable`, so their own merge can run from any thread.
 
 ```swift
 database.mergeStrategy = .ours   // the default
-try database.save(json: responseBody, type: "Item", tag: eTag, partition: "zoneA")
+try database.save(downloaded: responseBody, type: "Item", tag: eTag, partition: "zoneA")
 ```
 
 The JSON's `"id"` identifies the value. When the stored value has unsynced local changes, the two merge:

@@ -23,7 +23,7 @@ struct ServerSaveTests {
 
     @Test func insertsServerValue() throws {
         let database = try Database(for: Post.self, url: nil)
-        #expect(try database.save(json: #"{"id":"1","title":"A","views":0}"#, type: "Post", tag: tag))
+        #expect(try database.save(downloaded: #"{"id":"1","title":"A","views":0}"#, type: "Post", tag: tag))
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"A","views":0}"#))
         #expect(row.pending == nil)
@@ -32,15 +32,15 @@ struct ServerSaveTests {
 
     @Test func savesDataAndNumberIDs() throws {
         let database = try Database(url: nil)
-        #expect(try database.save(json: Data(#"{"id":42}"#.utf8), type: "Other", tag: Data(), partition: "zone"))
+        #expect(try database.save(downloaded: Data(#"{"id":42}"#.utf8), type: "Other", tag: Data(), partition: "zone"))
         let rows = try database.execute(#"SELECT type, partition, key, hex(tag) FROM "values""#)
         #expect(rows == [["Other", "zone", "42", ""]])
     }
 
     @Test func replacesValueInSync() throws {
         let database = try Database(for: Post.self, url: nil)
-        try database.save(json: #"{"id":"1","title":"A","views":0}"#, type: "Post", tag: tag)
-        try database.save(json: #"{"id":"1","title":"B","views":0}"#, type: "Post", tag: Data([9]))
+        try database.save(downloaded: #"{"id":"1","title":"A","views":0}"#, type: "Post", tag: tag)
+        try database.save(downloaded: #"{"id":"1","title":"B","views":0}"#, type: "Post", tag: Data([9]))
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B","views":0}"#))
         #expect(row.tag == "09")
@@ -49,7 +49,7 @@ struct ServerSaveTests {
     @Test func keepsChangesFromBothSides() throws {
         let database = try Database(url: nil)
         try database.seed(synced: #"{"id":"1","title":"A","body":"x"}"#, local: #"{"id":"1","title":"B","body":"x"}"#)
-        try database.save(json: #"{"id":"1","title":"A","body":"y"}"#, type: "Note", tag: tag)
+        try database.save(downloaded: #"{"id":"1","title":"A","body":"y"}"#, type: "Note", tag: tag)
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B","body":"y"}"#))
         // The local title is still unsynced, now measured against the server's latest value.
@@ -60,12 +60,12 @@ struct ServerSaveTests {
     @Test func conflictsKeepTheMergeStrategySide() throws {
         let database = try Database(url: nil)
         try database.seed(synced: #"{"id":"1","title":"A"}"#, local: #"{"id":"1","title":"Ours"}"#)
-        try database.save(json: #"{"id":"1","title":"Theirs"}"#, type: "Note", tag: tag)
+        try database.save(downloaded: #"{"id":"1","title":"Theirs"}"#, type: "Note", tag: tag)
         #expect(try database.row("1").value == json(#"{"id":"1","title":"Ours"}"#))
 
         database.mergeStrategy = .theirs
         try database.seed(synced: #"{"id":"2","title":"A"}"#, local: #"{"id":"2","title":"Ours"}"#)
-        try database.save(json: #"{"id":"2","title":"Theirs"}"#, type: "Note", tag: tag)
+        try database.save(downloaded: #"{"id":"2","title":"Theirs"}"#, type: "Note", tag: tag)
         let row = try database.row("2")
         #expect(row.value == json(#"{"id":"2","title":"Theirs"}"#))
         #expect(row.pending == nil)
@@ -78,20 +78,20 @@ struct ServerSaveTests {
 
         let registered = try Database(for: Post.self, url: nil)
         try registered.seed(synced: synced, local: local, type: "Post")
-        try registered.save(json: server, type: "Post", tag: tag)
+        try registered.save(downloaded: server, type: "Post", tag: tag)
         // Views sums both sides' changes, and the key `Post` does not know survives.
         #expect(try registered.row("1").value == json(#"{"id":"1","title":"A","views":17,"extra":true}"#))
 
         let unregistered = try Database(url: nil)
         try unregistered.seed(synced: synced, local: local, type: "Post")
-        try unregistered.save(json: server, type: "Post", tag: tag)
+        try unregistered.save(downloaded: server, type: "Post", tag: tag)
         #expect(try unregistered.row("1").value == json(#"{"id":"1","title":"A","views":12,"extra":true}"#))
     }
 
     @Test func localDeletionStands() throws {
         let database = try Database(url: nil)
         try database.seed(synced: #"{"id":"1","title":"A"}"#, local: nil)
-        try database.save(json: #"{"id":"1","title":"B"}"#, type: "Note", tag: tag)
+        try database.save(downloaded: #"{"id":"1","title":"B"}"#, type: "Note", tag: tag)
         let row = try database.row("1")
         #expect(row.value == nil)
         #expect(row.pending != nil)
@@ -101,7 +101,7 @@ struct ServerSaveTests {
     @Test func unreadableLocalChangesKeepTheServer() throws {
         let database = try Database(url: nil)
         try database.execute(#"INSERT INTO "values" (type, key, value, pending) VALUES ('Note', '1', '{"id":"1"}', 'garbage')"#)
-        #expect(try database.save(json: #"{"id":"1","title":"B"}"#, type: "Note", tag: tag))
+        #expect(try database.save(downloaded: #"{"id":"1","title":"B"}"#, type: "Note", tag: tag))
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B"}"#))
         #expect(row.pending == nil)
@@ -109,15 +109,15 @@ struct ServerSaveTests {
 
     @Test func rejectsInvalidJSONAndMissingID() throws {
         let database = try Database(url: nil)
-        #expect(try database.save(json: "not json", type: "Note", tag: tag) == false)
-        #expect(try database.save(json: #"{"title":"A"}"#, type: "Note", tag: tag) == false)
-        #expect(try database.save(json: #"{"id":{"nested":1}}"#, type: "Note", tag: tag) == false)
+        #expect(try database.save(downloaded: "not json", type: "Note", tag: tag) == false)
+        #expect(try database.save(downloaded: #"{"title":"A"}"#, type: "Note", tag: tag) == false)
+        #expect(try database.save(downloaded: #"{"id":{"nested":1}}"#, type: "Note", tag: tag) == false)
         #expect(try database.execute(#"SELECT * FROM "values""#).isEmpty)
     }
 
     @Test func storesValuesTheTypeCannotRead() throws {
         let database = try Database(for: V1.Item.self, url: nil)
-        #expect(try database.save(json: #"{"id":"1","name":5}"#, type: "Item", tag: tag))
+        #expect(try database.save(downloaded: #"{"id":"1","name":5}"#, type: "Item", tag: tag))
         #expect(try database.row("1").value == json(#"{"id":"1","name":5}"#))
     }
 }
