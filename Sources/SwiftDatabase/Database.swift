@@ -11,8 +11,9 @@ public final class Database: Sendable {
     let connection: Mutex<Connection>
     /// The schema of each registered type, keyed by type name.
     public let schemas: Schemas
-    /// Each registered type's own merge, keyed by type name, so its `Mergeable` choices apply to server saves.
-    let typedMerges: [String: JSONMerge.TypedMerge]
+    /// Each registered type's merge, keyed by type name. It knows the type's schema, its `Mergeable` values
+    /// and its `Identifiable` elements, so their choices apply to server saves.
+    let merges: [String: DefaultMerge<JSONRepresentation>]
     let strategy = Mutex(KeepMerge<JSONRepresentation>.ours)
 
     /// Opens the database at `url`, or an in-memory database when `url` is `nil`,
@@ -20,11 +21,11 @@ public final class Database: Sendable {
     ///
     /// Schemas live only in memory. A stored value the current type cannot decode is treated as missing.
     public init(
-        for types: [any (Codable & Sendable).Type],
+        for types: [any Codable.Type],
         url: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(component: "database.sqlite")
     ) throws(Error) {
         schemas = try types.schemas()
-        typedMerges = types.typedMerges()
+        merges = types.merges()
         let connection = try Connection(path: url.databasePath())
         try connection.configure()
         self.connection = Mutex(connection)
@@ -33,7 +34,7 @@ public final class Database: Sendable {
     /// Opens the database at `url`, or an in-memory database when `url` is `nil`,
     /// and registers `types`.
     public convenience init(
-        for types: any (Codable & Sendable).Type...,
+        for types: any Codable.Type...,
         url: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(component: "database.sqlite")
     ) throws(Error) {
         try self.init(for: types, url: url)
@@ -77,7 +78,7 @@ extension Database.Error {
     }
 }
 
-private extension [any (Codable & Sendable).Type] {
+private extension [any Codable.Type] {
     /// Each type's schema, keyed by type name.
     func schemas() throws(Database.Error) -> Database.Schemas {
         var schemas: Database.Schemas = [:]
@@ -89,9 +90,9 @@ private extension [any (Codable & Sendable).Type] {
         return schemas
     }
 
-    /// Each type's own merge, keyed by type name.
-    func typedMerges() -> [String: JSONMerge.TypedMerge] {
-        reduce(into: [:]) { merges, type in merges[String(describing: type)] = JSONMerge.typed(type) }
+    /// Each type's merge, keyed by type name.
+    func merges() -> [String: DefaultMerge<JSONRepresentation>] {
+        reduce(into: [:]) { merges, type in merges[String(describing: type)] = DefaultMerge<JSONRepresentation>(for: type) }
     }
 }
 

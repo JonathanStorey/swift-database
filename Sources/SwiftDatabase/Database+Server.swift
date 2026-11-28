@@ -36,7 +36,8 @@ extension Database {
             log("unregistered item saved", type: type, id: key, partition: partition)
         }
 
-        let merge = JSONMerge(favoring: mergeStrategy, using: schemas[type], typed: typedMerges[type])
+        let merge = merges[type] ?? DefaultMerge<JSONRepresentation>(using: nil)
+        let favoring = mergeStrategy
         let identity: [(any Sendable)?] = [type, partition ?? "", key]
         let result = try connection.withLock { (connection) throws(Error) in
             try connection.transaction { (connection) throws(Error) in
@@ -44,7 +45,7 @@ extension Database {
                     #"SELECT value, pending FROM "values" WHERE type = ? AND partition = ? AND key = ?"#,
                     identity
                 ).first
-                let resolved = merge.resolved(theirs, value: stored?[0] ?? nil, pending: stored?[1] ?? nil)
+                let resolved = merge.resolved(theirs, value: stored?[0] ?? nil, pending: stored?[1] ?? nil, favoring: favoring)
                 try connection.execute(
                     #"INSERT OR REPLACE INTO "values" (type, partition, key, tag, value, pending) VALUES (?, ?, ?, ?, ?, ?)"#,
                     identity + [tag, resolved.value, resolved.pending]
@@ -56,7 +57,7 @@ extension Database {
             log("unreadable local changes, kept server", type: type, id: key, partition: partition)
         }
         for path in result.conflicts {
-            log("merge conflict at \(path), kept \(merge.favoring.name)", type: type, id: key, partition: partition)
+            log("merge conflict at \(path), kept \(favoring.name)", type: type, id: key, partition: partition)
         }
         return true
     }
@@ -78,7 +79,7 @@ extension Database {
     }
 }
 
-extension JSONMerge {
+extension DefaultMerge where Value == JSONRepresentation {
     /// What to store when the server sends `theirs` for a row holding `value` and `pending`, with the paths of
     /// any merge conflicts.
     ///
@@ -88,7 +89,8 @@ extension JSONMerge {
     func resolved(
         _ theirs: JSONRepresentation,
         value: String?,
-        pending: String?
+        pending: String?,
+        favoring side: KeepMerge<JSONRepresentation>
     ) -> (value: String?, pending: String?, conflicts: [JSONRepresentation.Path], isCorrupt: Bool) {
         guard let pending else { return (theirs.description, nil, [], false) }
         guard let difference = try? JSONDecoder().decode(JSONDifference.self, from: Data(pending.utf8)) else {
@@ -100,8 +102,46 @@ extension JSONMerge {
             return (theirs.description, nil, [], true)
         }
         // A value created locally and never synced has no common ancestor.
-        let result = merged(ours, theirs, base: base == .null ? nil : base)
+        let result = merged(ours, theirs, base: base == .null ? nil : base, favoring: side)
         return (result.merged.description, result.merged.difference(from: theirs).text, result.conflicts, false)
+    }
+}
+
+private extension DefaultMerge where Value == JSONRepresentation {
+    /// `ours` merged with `theirs`, keeping `side` at each conflict, along with the path of every conflict.
+    ///
+    /// It merges without a side first, so a conflict reports its paths, and again with `side` only then.
+    func merged(
+        _ ours: JSONRepresentation,
+        _ theirs: JSONRepresentation,
+        base: JSONRepresentation?,
+        favoring side: KeepMerge<JSONRepresentation>
+    ) -> (merged: JSONRepresentation, conflicts: [JSONRepresentation.Path]) {
+        var merge = self
+        merge.favoring = nil
+        do {
+            return (try merge.merge(ours, theirs, base: base), [])
+        } catch {
+            merge.favoring = side
+            return ((try? merge.merge(ours, theirs, base: base)) ?? ours, error.paths)
+        }
+    }
+
+    /// `ours` merged with `theirs`, from `base` when there is one.
+    func merge(_ ours: JSONRepresentation, _ theirs: JSONRepresentation, base: JSONRepresentation?) throws(MergeConflict) -> JSONRepresentation {
+        if let base {
+            try merge(base: base, ours: ours, theirs: theirs)
+        } else {
+            try merge(ours: ours, theirs: theirs)
+        }
+    }
+}
+
+extension JSONRepresentation {
+    /// The JSON `text` parses to, or `nil` when it is not valid JSON.
+    init?(text: String) {
+        guard let value = try? JSONDecoder().decode(JSONRepresentation.self, from: Data(text.utf8)) else { return nil }
+        self = value
     }
 }
 

@@ -17,7 +17,7 @@ An easy-to-use SQLite wrapper for storing Swift structs, built for Swift 6 stric
 ```swift
 import SwiftDatabase
 
-struct Item: Codable, Sendable { var id: String; var name: String }
+struct Item: Codable { var id: String; var name: String }
 
 let database = try Database(for: Item.self)                // Application Support/database.sqlite
 let other = try Database(for: [Item.self], url: someURL)   // your own file
@@ -26,7 +26,6 @@ let scratch = try Database(for: Item.self, url: nil)       // in memory
 
 Each type's `JSONSchema` is kept in memory as `database.schemas`, keyed by the type's name.
 A stored value the current type cannot decode is treated as missing.
-Registered types must be `Sendable`, so their own merge can run from any thread.
 
 ### Saving from a server
 
