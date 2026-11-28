@@ -9,6 +9,8 @@ import Versioning
 /// - An array whose elements are objects with an `"id"` property, and that cannot merge element by
 ///   element, merges by `"id"` instead, so each side's additions, edits and removals survive.
 /// - Every remaining conflict takes the `favoring` side, so a merge always produces a value.
+/// - Given the registered type's own merge, `typed`, it lets that type and its `Mergeable` subtypes
+///   settle what they can whenever every version decodes.
 ///
 /// It never decodes, so it merges values the current Swift type cannot read. Without a schema, it
 /// infers one from the three versions, which finds objects and arrays of identified objects but cannot
@@ -23,10 +25,45 @@ struct JSONMerge: Sendable {
     var favoring: KeepMerge<JSONRepresentation>
     /// The shape of the values merged, or `nil` to infer it from them.
     var schema: JSONSchema?
+    /// The registered type's own merge, which honors `Mergeable`, or `nil` to merge by JSON alone.
+    var typed: TypedMerge?
 
-    init(favoring: KeepMerge<JSONRepresentation> = .ours, using schema: JSONSchema? = nil) {
+    init(favoring: KeepMerge<JSONRepresentation> = .ours, using schema: JSONSchema? = nil, typed: TypedMerge? = nil) {
         self.favoring = favoring
         self.schema = schema
+        self.typed = typed
+    }
+}
+
+extension JSONMerge {
+    /// A type's own merge of `ours` and `theirs` into the JSON `merged` already found, or `nil` when a version
+    /// does not decode as that type.
+    typealias TypedMerge = @Sendable (
+        _ merged: JSONRepresentation,
+        _ ours: JSONRepresentation,
+        _ theirs: JSONRepresentation,
+        _ base: JSONRepresentation?,
+        _ favoring: KeepMerge<JSONRepresentation>
+    ) -> JSONRepresentation?
+
+    /// `type`'s own merge, as `DefaultMergeStrategy` runs it, so `type` and each `Mergeable` property at any
+    /// depth merge by their own rules. Keys `type` does not know keep their JSON merge.
+    static func typed<T: Codable & Sendable>(_ type: T.Type) -> TypedMerge {
+        { merged, ours, theirs, base, favoring in
+            guard let mine = try? ours.decode(T.self), let yours = try? theirs.decode(T.self) else { return nil }
+            let strategy = DefaultMergeStrategy<T>(favoring: favoring.retyped())
+            let result: T?
+            if let base {
+                guard let original = try? base.decode(T.self) else { return nil }
+                result = try? strategy.merge(base: original, ours: mine, theirs: yours)
+            } else {
+                result = try? strategy.merge(ours: mine, theirs: yours)
+            }
+            guard let result, let typedJSON = try? JSONRepresentation(result) else { return nil }
+            // What the type's rules changed, laid over the JSON merge, so unknown keys survive.
+            guard let plain = try? JSONRepresentation(merged.decode(T.self)) else { return typedJSON }
+            return merged.applying(typedJSON.difference(from: plain)) ?? typedJSON
+        }
     }
 }
 
@@ -52,7 +89,9 @@ extension JSONMerge {
                 conflicts.append(path)
             }
         }
-        return (merged, conflicts)
+        guard let typed, let settled = typed(merged, ours, theirs, base, favoring) else { return (merged, conflicts) }
+        // A conflict the type's own rules changed is settled, not a conflict.
+        return (settled, conflicts.filter { settled[$0] == merged[$0] })
     }
 
     /// The merged JSON text, or the favored side's text unchanged when either side is not valid JSON.
@@ -118,6 +157,16 @@ extension JSONRepresentation {
     init?(text: String) {
         guard let value = try? JSONDecoder().decode(JSONRepresentation.self, from: Data(text.utf8)) else { return nil }
         self = value
+    }
+}
+
+private extension KeepMerge {
+    /// The same side, for another type of value.
+    func retyped<Other>() -> KeepMerge<Other> {
+        switch self {
+        case .ours: .ours
+        case .theirs: .theirs
+        }
     }
 }
 

@@ -1,4 +1,5 @@
 import CSQLite
+import Foundation
 
 /// Owns one `sqlite3` connection and closes it exactly once.
 ///
@@ -52,14 +53,16 @@ extension Connection {
     }
 
     /// Runs one SQL statement with `arguments` bound in order and returns its rows as text.
+    ///
+    /// Each argument binds as text when it is a `String`, a blob when it is `Data` and `NULL` when it is `nil`.
     @discardableResult
-    func execute(_ sql: String, _ arguments: [String] = []) throws(Database.Error) -> [[String?]] {
+    func execute(_ sql: String, _ arguments: [(any Sendable)?] = []) throws(Database.Error) -> [[String?]] {
         var statement: OpaquePointer?
         let code = sqlite3_prepare_v2(handle, sql, -1, &statement, nil)
         guard code == SQLITE_OK, let statement else { throw Database.Error(code: code, handle: handle) }
         defer { sqlite3_finalize(statement) }
         for (index, argument) in arguments.enumerated() {
-            let code = sqlite3_bind_text(statement, Int32(index + 1), argument, -1, SQLITE_TRANSIENT)
+            let code = statement.bind(argument, at: Int32(index + 1))
             guard code == SQLITE_OK else { throw Database.Error(code: code, handle: handle) }
         }
         var rows: [[String?]] = []
@@ -74,6 +77,40 @@ extension Connection {
             case let code:
                 throw Database.Error(code: code, handle: handle)
             }
+        }
+    }
+}
+
+extension Connection {
+    /// Runs `body` inside one transaction that commits when it returns and rolls back when it throws.
+    func transaction<Result>(_ body: (borrowing Connection) throws(Database.Error) -> Result) throws(Database.Error) -> Result {
+        try execute("BEGIN IMMEDIATE")
+        do {
+            let result = try body(self)
+            try execute("COMMIT")
+            return result
+        } catch {
+            _ = try? execute("ROLLBACK")
+            throw error
+        }
+    }
+}
+
+private extension OpaquePointer {
+    /// Binds `argument` to the statement's parameter at `index`, counted from 1, and returns SQLite's result code.
+    func bind(_ argument: (any Sendable)?, at index: Int32) -> Int32 {
+        switch argument {
+        case nil:
+            sqlite3_bind_null(self, index)
+        case let text as String:
+            sqlite3_bind_text(self, index, text, -1, SQLITE_TRANSIENT)
+        case let data as Data where data.isEmpty:
+            // A blob bound from an empty buffer would be `NULL`, so an empty blob binds as a zero-length one.
+            sqlite3_bind_zeroblob(self, index, 0)
+        case let data as Data:
+            data.withUnsafeBytes { sqlite3_bind_blob(self, index, $0.baseAddress, Int32($0.count), SQLITE_TRANSIENT) }
+        case let argument?:
+            sqlite3_bind_text(self, index, "\(argument)", -1, SQLITE_TRANSIENT)
         }
     }
 }

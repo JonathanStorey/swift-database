@@ -11,16 +11,20 @@ public final class Database: Sendable {
     let connection: Mutex<Connection>
     /// The schema of each registered type, keyed by type name.
     public let schemas: Schemas
+    /// Each registered type's own merge, keyed by type name, so its `Mergeable` choices apply to server saves.
+    let typedMerges: [String: JSONMerge.TypedMerge]
+    let strategy = Mutex(KeepMerge<JSONRepresentation>.ours)
 
     /// Opens the database at `url`, or an in-memory database when `url` is `nil`,
     /// and registers `types`.
     ///
     /// Schemas live only in memory. A stored value the current type cannot decode is treated as missing.
     public init(
-        for types: [any Codable.Type],
+        for types: [any (Codable & Sendable).Type],
         url: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(component: "database.sqlite")
     ) throws(Error) {
         schemas = try types.schemas()
+        typedMerges = types.typedMerges()
         let connection = try Connection(path: url.databasePath())
         try connection.configure()
         self.connection = Mutex(connection)
@@ -29,7 +33,7 @@ public final class Database: Sendable {
     /// Opens the database at `url`, or an in-memory database when `url` is `nil`,
     /// and registers `types`.
     public convenience init(
-        for types: any Codable.Type...,
+        for types: any (Codable & Sendable).Type...,
         url: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(component: "database.sqlite")
     ) throws(Error) {
         try self.init(for: types, url: url)
@@ -39,6 +43,14 @@ public final class Database: Sendable {
 extension Database {
     /// Schemas keyed by type name, the type's `String(describing:)`, such as `"Item"`.
     public typealias Schemas = [String: JSONSchema]
+
+    /// The side kept wherever a server save and unsynced local changes both changed a value differently.
+    ///
+    /// It applies to every type. A type or property that conforms to `Mergeable` settles its own conflicts first.
+    public var mergeStrategy: KeepMerge<JSONRepresentation> {
+        get { strategy.withLock { $0 } }
+        set { strategy.withLock { $0 = newValue } }
+    }
 
     /// An error reported by SQLite, or by the database using SQLite's result codes.
     public struct Error: Swift.Error {
@@ -50,7 +62,7 @@ extension Database {
 
     /// Runs one SQL statement with `arguments` bound in order and returns its rows.
     @discardableResult
-    func execute(_ sql: String, _ arguments: [String] = []) throws(Error) -> [[String?]] {
+    func execute(_ sql: String, _ arguments: [(any Sendable)?] = []) throws(Error) -> [[String?]] {
         try connection.withLock { (connection) throws(Error) in
             try connection.execute(sql, arguments)
         }
@@ -65,7 +77,7 @@ extension Database.Error {
     }
 }
 
-private extension [any Codable.Type] {
+private extension [any (Codable & Sendable).Type] {
     /// Each type's schema, keyed by type name.
     func schemas() throws(Database.Error) -> Database.Schemas {
         var schemas: Database.Schemas = [:]
@@ -75,6 +87,11 @@ private extension [any Codable.Type] {
             }
         }
         return schemas
+    }
+
+    /// Each type's own merge, keyed by type name.
+    func typedMerges() -> [String: JSONMerge.TypedMerge] {
+        reduce(into: [:]) { merges, type in merges[String(describing: type)] = JSONMerge.typed(type) }
     }
 }
 
