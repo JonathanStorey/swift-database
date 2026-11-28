@@ -29,8 +29,8 @@ extension Connection {
     /// and creates the table that holds every stored value.
     ///
     /// - `type`: the registered type's name.
-    /// - `key`: the primary key, usually the value's `id`.
-    /// - `partition`: an optional app-defined grouping, such as a folder or a server zone, indexed only where present.
+    /// - `partition`: an app-defined grouping, such as a server zone. Part of the row's identity, `''` when none.
+    /// - `key`: the text of the value's `"id"`.
     /// - `tag`: optional opaque bytes, such as an eTag or sync metadata.
     /// - `value`: the value encoded as JSON, or `NULL` for a deleted value whose deletion has not synced yet.
     /// - `pending`: the `JSONDifference` from the last synced value, or `NULL` when in sync.
@@ -40,15 +40,14 @@ extension Connection {
         try execute("""
             CREATE TABLE IF NOT EXISTS "values" (
                 type TEXT NOT NULL,
-                key ANY NOT NULL,
-                partition TEXT,
+                partition TEXT NOT NULL DEFAULT '',
+                key TEXT NOT NULL,
                 tag BLOB,
                 value TEXT,
                 pending TEXT,
-                PRIMARY KEY (type, key)
+                PRIMARY KEY (type, partition, key)
             ) STRICT, WITHOUT ROWID
             """)
-        try execute(#"CREATE INDEX IF NOT EXISTS values_partition ON "values" (type, partition) WHERE partition IS NOT NULL"#)
         try execute(#"CREATE INDEX IF NOT EXISTS values_pending ON "values" (type) WHERE pending IS NOT NULL"#)
     }
 

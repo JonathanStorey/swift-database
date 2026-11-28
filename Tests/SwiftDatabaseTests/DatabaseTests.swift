@@ -49,7 +49,7 @@ struct DatabaseTests {
     @Test func createsValuesTable() throws {
         let database = try Database(url: nil)
         let columns = try database.execute(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#)
-        #expect(columns == [["type"], ["key"], ["partition"], ["tag"], ["value"], ["pending"]])
+        #expect(columns == [["type"], ["partition"], ["key"], ["tag"], ["value"], ["pending"]])
     }
 
     @Test func keepsSchemasInMemoryOnly() throws {
