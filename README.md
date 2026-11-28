@@ -24,5 +24,5 @@ let database = try Database(path: "app.sqlite")   // or Database() for an in-mem
 
 ## Requirements
 
-- Swift 6.4 toolchain
+- Swift 6.3 or later (Xcode 26.4 or later)
 - macOS, iOS, tvOS, watchOS or visionOS 26, or Linux with `libsqlite3-dev`
