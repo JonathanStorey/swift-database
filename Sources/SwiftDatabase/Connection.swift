@@ -1,6 +1,4 @@
 import CSQLite
-import Foundation
-import Versioning
 
 /// Owns one `sqlite3` connection and closes it exactly once.
 ///
@@ -27,10 +25,31 @@ struct Connection: ~Copyable {
 }
 
 extension Connection {
-    /// Turns on write-ahead logging, which lets most commits skip waiting for the disk.
+    /// Turns on write-ahead logging, which lets most commits skip waiting for the disk,
+    /// and creates the table that holds every stored value.
+    ///
+    /// - `type`: the registered type's name.
+    /// - `key`: the primary key, usually the value's `id`.
+    /// - `secondary`: an optional secondary key, indexed only where present.
+    /// - `tag`: optional opaque bytes, such as an eTag or sync metadata.
+    /// - `value`: the value encoded as JSON.
+    /// - `pending`: the `JSONDifference` from the last synced value, or `NULL` when in sync.
     func configure() throws(Database.Error) {
         try execute("PRAGMA journal_mode = WAL")
         try execute("PRAGMA synchronous = NORMAL")
+        try execute("""
+            CREATE TABLE IF NOT EXISTS "values" (
+                type TEXT NOT NULL,
+                key ANY NOT NULL,
+                secondary ANY,
+                tag BLOB,
+                value TEXT NOT NULL,
+                pending TEXT,
+                PRIMARY KEY (type, key)
+            ) STRICT, WITHOUT ROWID
+            """)
+        try execute(#"CREATE INDEX IF NOT EXISTS values_secondary ON "values" (type, secondary) WHERE secondary IS NOT NULL"#)
+        try execute(#"CREATE INDEX IF NOT EXISTS values_pending ON "values" (type) WHERE pending IS NOT NULL"#)
     }
 
     /// Runs one SQL statement with `arguments` bound in order and returns its rows as text.
@@ -58,28 +77,7 @@ extension Connection {
             }
         }
     }
-
-    /// Stores each schema, keyed by type name, after checking it can read every schema stored for that name.
-    func register(_ schemas: Database.Schemas) throws(Database.Error) {
-        try execute("CREATE TABLE IF NOT EXISTS _schemas (name TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (name, id))")
-        for (name, schema) in schemas {
-            for row in try execute("SELECT json FROM _schemas WHERE name = ?", [name]) {
-                guard try schema.isSuperset(of: JSONSchema(stored: row[0] ?? "")) else {
-                    throw Database.Error(code: SQLITE_SCHEMA, message: "\(name) can no longer decode data saved by an earlier version of the type.")
-                }
-            }
-            try execute("INSERT OR IGNORE INTO _schemas (name, id, json) VALUES (?, ?, ?)", [name, schema.id.uuidString, schema.description])
-        }
-    }
 }
 
 /// `SQLITE_TRANSIENT` is a C macro Swift cannot import. It tells SQLite to copy bound text.
 private var SQLITE_TRANSIENT: sqlite3_destructor_type { unsafeBitCast(-1, to: sqlite3_destructor_type.self) }
-
-private extension JSONSchema {
-    init(stored json: String) throws(Database.Error) {
-        do { self = try JSONDecoder().decode(JSONSchema.self, from: Data(json.utf8)) } catch {
-            throw Database.Error(code: SQLITE_CORRUPT, message: "Cannot read a stored schema: \(error)")
-        }
-    }
-}

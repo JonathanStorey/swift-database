@@ -15,19 +15,14 @@ public final class Database: Sendable {
     /// Opens the database at `url`, or an in-memory database when `url` is `nil`,
     /// and registers `types`.
     ///
-    /// Each type's schema is checked against every schema stored for it earlier. Opening fails if the
-    /// type can no longer decode data saved by an earlier version of itself.
+    /// Schemas live only in memory. A stored value the current type cannot decode is treated as missing.
     public init(
         for types: [any Codable.Type],
         url: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(component: "database.sqlite")
     ) throws(Error) {
-        // Schemas are built before the connection exists. `types` is not `Sendable`, so a connection
-        // that touched it could not be handed to the `Mutex`.
-        let schemas = try types.schemas()
+        schemas = try types.schemas()
         let connection = try Connection(path: url.databasePath())
         try connection.configure()
-        try connection.register(schemas)
-        self.schemas = schemas
         self.connection = Mutex(connection)
     }
 

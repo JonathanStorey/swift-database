@@ -2,11 +2,11 @@ import CSQLite
 import Foundation
 @testable import SwiftDatabase
 import Testing
+import Versioning
 
-/// Three versions of one type. Each is named `Item`, so they share a table.
+/// Versions of one type. Each is named `Item`, so they share a schema name.
 enum V1 { struct Item: Codable { var name: String } }
-enum V2 { struct Item: Codable { var name: String; var note: String? } }
-enum V3 { struct Item: Codable { var name: Int } }
+enum V2 { struct Item: Codable { var name: Int } }
 
 struct DatabaseTests {
     let url = URL.temporaryDirectory.appending(components: UUID().uuidString, "test.sqlite")
@@ -46,17 +46,16 @@ struct DatabaseTests {
         #expect(array.schemas == variadic.schemas)
     }
 
-    @Test func acceptsCompatibleVersions() throws {
-        _ = try Database(for: V1.Item.self, url: url)
-        let database = try Database(for: V2.Item.self, url: url)
-        #expect(try database.execute("SELECT COUNT(*) FROM _schemas WHERE name = 'Item'") == [["2"]])
+    @Test func createsValuesTable() throws {
+        let database = try Database(url: nil)
+        let columns = try database.execute(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#)
+        #expect(columns == [["type"], ["key"], ["secondary"], ["tag"], ["value"], ["pending"]])
     }
 
-    @Test func rejectsIncompatibleVersions() throws {
+    @Test func keepsSchemasInMemoryOnly() throws {
         _ = try Database(for: V1.Item.self, url: url)
-        let error = #expect(throws: Database.Error.self) {
-            try Database(for: V3.Item.self, url: url)
-        }
-        #expect(error?.code == SQLITE_SCHEMA)
+        let database = try Database(for: V2.Item.self, url: url)
+        #expect(database.schemas["Item"] == (try JSONSchema(for: V2.Item.self)))
+        #expect(try database.execute("SELECT name FROM sqlite_schema WHERE name = '_schemas'").isEmpty)
     }
 }

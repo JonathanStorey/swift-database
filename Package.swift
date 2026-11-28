@@ -48,7 +48,11 @@ let package = Package(
         ),
         .testTarget(
             name: "SwiftDatabaseTests",
-            dependencies: ["SwiftDatabase", "CSQLite"],
+            dependencies: [
+                "SwiftDatabase",
+                "CSQLite",
+                .product(name: "Versioning", package: "swift-versioning"),
+            ],
             swiftSettings: swiftSettings
         ),
     ]

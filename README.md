@@ -24,8 +24,8 @@ let other = try Database(for: [Item.self], url: someURL)   // your own file
 let scratch = try Database(for: Item.self, url: nil)       // in memory
 ```
 
-Opening checks each type's schema against the schemas stored for it earlier and throws if the
-type can no longer decode data saved by an earlier version.
+Each type's `JSONSchema` is kept in memory as `database.schemas`, keyed by the type's name.
+A stored value the current type cannot decode is treated as missing.
 
 `Database` is a `Sendable` class whose calls are synchronous. A `Mutex` gives one caller at a time
 exclusive use of the connection, so it can be shared across threads and tasks.
