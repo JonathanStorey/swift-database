@@ -36,24 +36,44 @@ extension Database {
             log("unregistered item saved", type: type, id: key, partition: partition)
         }
 
-        let merge = merges[type] ?? DefaultMerge<JSONRepresentation>(using: nil)
-        let favoring = mergeStrategy
+        var strategy = merges[type] ?? DefaultMerge<JSONRepresentation>(using: nil)
+        strategy.favoring = mergeStrategy
         let identity: [(any Sendable)?] = [type, partition ?? "", key]
-        let result = try connection.withLock { (connection) throws(Error) in
+        let isCorrupt = try connection.withLock { (connection) throws(Error) in
             try connection.transaction { (connection) throws(Error) in
-                let stored = try connection.execute(
+                let row = try connection.execute(
                     #"SELECT value, pending FROM "values" WHERE type = ? AND partition = ? AND key = ?"#,
                     identity
                 ).first
-                let resolved = merge.resolved(theirs, value: stored?[0] ?? nil, pending: stored?[1] ?? nil, favoring: favoring)
+                // Without local changes, the server's value is stored as is.
+                var value: String? = theirs.description, pending: String? = nil, isCorrupt = false
+                if let local = row?[1] ?? nil {
+                    if let text = row?[0] ?? nil {
+                        if let ours = JSONRepresentation(text: text), let base = ours.synced(before: local) {
+                            // A value created locally and never synced has no common ancestor.
+                            // With a side, the strategy settles every conflict, so keeping ours is only a guard.
+                            let merged = (try? base == .null
+                                ? strategy.merge(ours: ours, theirs: theirs)
+                                : strategy.merge(base: base, ours: ours, theirs: theirs)) ?? ours
+                            value = merged.description
+                            pending = merged.difference(from: theirs).text
+                        } else {
+                            isCorrupt = true
+                        }
+                    } else {
+                        // A local deletion stands, and stays pending against the server's latest value.
+                        value = nil
+                        pending = JSONRepresentation.null.difference(from: theirs).text
+                    }
+                }
                 try connection.execute(
                     #"INSERT OR REPLACE INTO "values" (type, partition, key, tag, value, pending) VALUES (?, ?, ?, ?, ?, ?)"#,
-                    identity + [tag, resolved.value, resolved.pending]
+                    identity + [tag, value, pending]
                 )
-                return resolved
+                return isCorrupt
             }
         }
-        if result.isCorrupt {
+        if isCorrupt {
             log("unreadable local changes, kept server", type: type, id: key, partition: partition)
         }
         return true
@@ -76,53 +96,6 @@ extension Database {
     }
 }
 
-extension DefaultMerge where Value == JSONRepresentation {
-    /// What to store when the server sends `theirs` for a row holding `value` and `pending`.
-    ///
-    /// Without local changes, the server's value is stored as is. With them, the last synced value is rebuilt
-    /// from `pending` and the two sides merge, and the new `pending` is what local changes still add to `theirs`.
-    /// Local changes that cannot be read are dropped in favor of the server, and `isCorrupt` is `true`.
-    func resolved(
-        _ theirs: JSONRepresentation,
-        value: String?,
-        pending: String?,
-        favoring side: KeepMerge<JSONRepresentation>
-    ) -> (value: String?, pending: String?, isCorrupt: Bool) {
-        guard let pending else { return (theirs.description, nil, false) }
-        guard let difference = try? JSONDecoder().decode(JSONDifference.self, from: Data(pending.utf8)) else {
-            return (theirs.description, nil, true)
-        }
-        // A local deletion stands, and stays pending against the server's latest value.
-        guard let value else { return (nil, JSONRepresentation.null.difference(from: theirs).text, false) }
-        guard let ours = JSONRepresentation(text: value), let base = ours.applying(difference.inverted()) else {
-            return (theirs.description, nil, true)
-        }
-        // A value created locally and never synced has no common ancestor.
-        let merged = merged(ours, theirs, base: base == .null ? nil : base, favoring: side)
-        return (merged.description, merged.difference(from: theirs).text, false)
-    }
-}
-
-private extension DefaultMerge where Value == JSONRepresentation {
-    /// `ours` merged with `theirs`, from `base` when there is one, keeping `side` at each conflict.
-    func merged(
-        _ ours: JSONRepresentation,
-        _ theirs: JSONRepresentation,
-        base: JSONRepresentation?,
-        favoring side: KeepMerge<JSONRepresentation>
-    ) -> JSONRepresentation {
-        var merge = self
-        merge.favoring = side
-        // With a side, a conflict is settled rather than thrown, so falling back to ours is only a guard.
-        do {
-            if let base { return try merge.merge(base: base, ours: ours, theirs: theirs) }
-            return try merge.merge(ours: ours, theirs: theirs)
-        } catch {
-            return ours
-        }
-    }
-}
-
 extension JSONRepresentation {
     /// The JSON `text` parses to, or `nil` when it is not valid JSON.
     init?(text: String) {
@@ -140,6 +113,13 @@ private extension JSONDifference {
 }
 
 private extension JSONRepresentation {
+    /// This value as it was at the last sync, before the `pending` changes, or `nil` when they cannot be read.
+    /// A value created locally and never synced was `null`.
+    func synced(before pending: String) -> JSONRepresentation? {
+        guard let difference = try? JSONDecoder().decode(JSONDifference.self, from: Data(pending.utf8)) else { return nil }
+        return applying(difference.inverted())
+    }
+
     /// The text of an `"id"`: a string as is, or a number as written.
     var key: String? {
         switch self {
