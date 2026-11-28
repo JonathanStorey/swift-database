@@ -60,7 +60,7 @@ extension Connection {
     }
 
     /// Stores each schema, keyed by type name, after checking it can read every schema stored for that name.
-    func register(_ schemas: [String: JSONSchema]) throws(Database.Error) {
+    func register(_ schemas: Database.Schemas) throws(Database.Error) {
         try execute("CREATE TABLE IF NOT EXISTS _schemas (name TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (name, id))")
         for (name, schema) in schemas {
             for row in try execute("SELECT json FROM _schemas WHERE name = ?", [name]) {

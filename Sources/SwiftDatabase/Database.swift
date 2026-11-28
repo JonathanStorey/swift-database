@@ -1,7 +1,7 @@
 import CSQLite
 public import Foundation
 import Synchronization
-import Versioning
+public import Versioning
 
 /// A SQLite database that stores Swift values.
 ///
@@ -10,7 +10,7 @@ import Versioning
 public final class Database: Sendable {
     let connection: Mutex<Connection>
     /// The schema of each registered type, keyed by type name.
-    let schemas: [String: JSONSchema]
+    public let schemas: Schemas
 
     /// Opens the database at `url`, or an in-memory database when `url` is `nil`,
     /// and registers `types`.
@@ -42,6 +42,9 @@ public final class Database: Sendable {
 }
 
 extension Database {
+    /// Schemas keyed by type name, the type's `String(describing:)`, such as `"Item"`.
+    public typealias Schemas = [String: JSONSchema]
+
     /// An error reported by SQLite, or by the database using SQLite's result codes.
     public struct Error: Swift.Error {
         /// The SQLite result code, such as `SQLITE_CANTOPEN`.
@@ -69,8 +72,8 @@ extension Database.Error {
 
 private extension [any Codable.Type] {
     /// Each type's schema, keyed by type name.
-    func schemas() throws(Database.Error) -> [String: JSONSchema] {
-        var schemas: [String: JSONSchema] = [:]
+    func schemas() throws(Database.Error) -> Database.Schemas {
+        var schemas: Database.Schemas = [:]
         for type in self {
             do { schemas[String(describing: type)] = try JSONSchema(for: type) } catch {
                 throw Database.Error(code: SQLITE_MISUSE, message: "Cannot describe \(type): \(error)")
