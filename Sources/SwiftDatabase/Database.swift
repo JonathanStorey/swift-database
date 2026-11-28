@@ -1,36 +1,57 @@
 import CSQLite
+public import Foundation
+import Synchronization
 import Versioning
 
 /// A SQLite database that stores Swift values.
 ///
-/// `Database` is an actor, so every statement runs one at a time on the actor's executor
-/// and the underlying connection is never shared across threads.
-public actor Database {
-    let connection: Connection
+/// Every call is synchronous. A `Mutex` gives one caller at a time exclusive use of the connection,
+/// so a `Database` can be shared freely across threads and tasks.
+public final class Database: Sendable {
+    let connection: Mutex<Connection>
+    /// The schema of each registered type, keyed by type name.
+    let schemas: [String: JSONSchema]
 
-    /// Opens the database file at `path`, creating it if it does not exist.
-    public init(path: String) throws(Error) {
-        connection = try Connection(path: path)
+    /// Opens the database at `url`, or an in-memory database when `url` is `nil`,
+    /// and registers `types`.
+    ///
+    /// Each type's schema is checked against every schema stored for it earlier. Opening fails if the
+    /// type can no longer decode data saved by an earlier version of itself.
+    public init(
+        for types: [any Codable.Type],
+        url: URL? = URL.applicationSupportDirectory.appending(component: "database.sqlite")
+    ) throws(Error) {
+        let connection = try Connection(path: url.databasePath())
+        try connection.configure()
+        schemas = try connection.register(types)
+        self.connection = Mutex(connection)
     }
 
-    /// Opens a private database that lives in memory and disappears when the actor is released.
-    public init() throws(Error) {
-        try self.init(path: ":memory:")
+    /// Opens the database at `url`, or an in-memory database when `url` is `nil`,
+    /// and registers `types`.
+    public convenience init(
+        for types: any Codable.Type...,
+        url: URL? = URL.applicationSupportDirectory.appending(component: "database.sqlite")
+    ) throws(Error) {
+        try self.init(for: types, url: url)
     }
 }
 
 extension Database {
-    /// An error reported by SQLite.
+    /// An error reported by SQLite, or by the database using SQLite's result codes.
     public struct Error: Swift.Error {
         /// The SQLite result code, such as `SQLITE_CANTOPEN`.
         public let code: Int32
-        /// SQLite's description of the failure.
+        /// A description of the failure.
         public let message: String
     }
 
-    /// Runs one or more SQL statements that return no rows.
-    func execute(_ sql: String) throws(Error) {
-        try connection.execute(sql)
+    /// Runs one SQL statement with `arguments` bound in order and returns its rows.
+    @discardableResult
+    func execute(_ sql: String, _ arguments: [String] = []) throws(Error) -> [[String?]] {
+        try connection.withLock { (connection) throws(Error) in
+            try connection.execute(sql, arguments)
+        }
     }
 }
 
@@ -39,5 +60,18 @@ extension Database.Error {
     init(code: Int32, handle: OpaquePointer?) {
         let text: UnsafePointer<CChar>? = if let handle { sqlite3_errmsg(handle) } else { sqlite3_errstr(code) }
         self.init(code: code, message: text.map { String(cString: $0) } ?? "")
+    }
+}
+
+private extension URL? {
+    /// The path SQLite opens: `:memory:` for `nil`, otherwise the file path after creating its folder.
+    func databasePath() throws(Database.Error) -> String {
+        guard let self else { return ":memory:" }
+        do {
+            try FileManager.default.createDirectory(at: self.deletingLastPathComponent(), withIntermediateDirectories: true)
+        } catch {
+            throw Database.Error(code: SQLITE_CANTOPEN, message: "\(error)")
+        }
+        return self.path(percentEncoded: false)
     }
 }

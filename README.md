@@ -17,10 +17,18 @@ An easy-to-use SQLite wrapper for storing Swift structs, built for Swift 6 stric
 ```swift
 import SwiftDatabase
 
-let database = try Database(path: "app.sqlite")   // or Database() for an in-memory store
+struct Item: Codable { var name: String }
+
+let database = try Database(for: Item.self)                // Application Support/database.sqlite
+let other = try Database(for: [Item.self], url: someURL)   // your own file
+let scratch = try Database(for: Item.self, url: nil)       // in memory
 ```
 
-`Database` is an actor, so the connection is only ever touched by one task at a time.
+Opening checks each type's schema against the schemas stored for it earlier and throws if the
+type can no longer decode data saved by an earlier version.
+
+`Database` is a `Sendable` class whose calls are synchronous. A `Mutex` gives one caller at a time
+exclusive use of the connection, so it can be shared across threads and tasks.
 
 ## Requirements
 

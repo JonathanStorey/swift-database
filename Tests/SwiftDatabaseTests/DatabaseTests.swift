@@ -1,18 +1,27 @@
 import CSQLite
+import Foundation
 @testable import SwiftDatabase
 import Testing
 
+/// Three versions of one type. Each is named `Item`, so they share a table.
+enum V1 { struct Item: Codable { var name: String } }
+enum V2 { struct Item: Codable { var name: String; var note: String? } }
+enum V3 { struct Item: Codable { var name: Int } }
+
 struct DatabaseTests {
-    @Test func opensInMemory() async throws {
-        let database = try Database()
-        try await database.execute("CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT)")
-        try await database.execute("INSERT INTO item (name) VALUES ('first')")
+    let url = URL.temporaryDirectory.appending(components: UUID().uuidString, "test.sqlite")
+
+    @Test func opensInMemory() throws {
+        let database = try Database(url: nil)
+        try database.execute("CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT)")
+        try database.execute("INSERT INTO item (name) VALUES (?)", ["first"])
+        #expect(try database.execute("SELECT name FROM item") == [["first"]])
     }
 
-    @Test func reportsSQLErrors() async throws {
-        let database = try Database()
-        let error = await #expect(throws: Database.Error.self) {
-            try await database.execute("NOT VALID SQL")
+    @Test func reportsSQLErrors() throws {
+        let database = try Database(url: nil)
+        let error = #expect(throws: Database.Error.self) {
+            try database.execute("NOT VALID SQL")
         }
         #expect(error?.code == SQLITE_ERROR)
         #expect(error?.message.isEmpty == false)
@@ -20,8 +29,34 @@ struct DatabaseTests {
 
     @Test func reportsOpenErrors() {
         let error = #expect(throws: Database.Error.self) {
-            try Database(path: "/no-such-directory/database.sqlite")
+            try Database(url: URL(filePath: "/dev/null/test.sqlite"))
         }
         #expect(error?.code == SQLITE_CANTOPEN)
+    }
+
+    @Test func createsMissingFolders() throws {
+        _ = try Database(url: url)
+        #expect(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
+    }
+
+    @Test func registersTypesFromVariadicAndArray() throws {
+        let variadic = try Database(for: V1.Item.self, url: nil)
+        let array = try Database(for: [V1.Item.self], url: nil)
+        #expect(variadic.schemas.keys.sorted() == ["Item"])
+        #expect(array.schemas == variadic.schemas)
+    }
+
+    @Test func acceptsCompatibleVersions() throws {
+        _ = try Database(for: V1.Item.self, url: url)
+        let database = try Database(for: V2.Item.self, url: url)
+        #expect(try database.execute("SELECT COUNT(*) FROM _schemas WHERE name = 'Item'") == [["2"]])
+    }
+
+    @Test func rejectsIncompatibleVersions() throws {
+        _ = try Database(for: V1.Item.self, url: url)
+        let error = #expect(throws: Database.Error.self) {
+            try Database(for: V3.Item.self, url: url)
+        }
+        #expect(error?.code == SQLITE_SCHEMA)
     }
 }
