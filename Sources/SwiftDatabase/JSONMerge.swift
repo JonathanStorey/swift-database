@@ -10,7 +10,9 @@ import Versioning
 ///   element, merges by `"id"` instead, so each side's additions, edits and removals survive.
 /// - Every remaining conflict takes the `favoring` side, so a merge always produces a value.
 ///
-/// It never decodes, so it merges values the current Swift type cannot read.
+/// It never decodes, so it merges values the current Swift type cannot read. Without a schema, it
+/// infers one from the three versions, which finds objects and arrays of identified objects but cannot
+/// tell a set from an array or an optional property from a removed one.
 ///
 /// ```swift
 /// let merge = JSONMerge(favoring: .ours, using: try JSONSchema(for: Note.self))
@@ -19,10 +21,10 @@ import Versioning
 struct JSONMerge: Sendable {
     /// The side kept wherever both sides changed a value differently.
     var favoring: KeepMerge<JSONRepresentation>
-    /// The shape of the values merged.
-    var schema: JSONSchema
+    /// The shape of the values merged, or `nil` to infer it from them.
+    var schema: JSONSchema?
 
-    init(favoring: KeepMerge<JSONRepresentation> = .ours, using schema: JSONSchema) {
+    init(favoring: KeepMerge<JSONRepresentation> = .ours, using schema: JSONSchema? = nil) {
         self.favoring = favoring
         self.schema = schema
     }
@@ -35,6 +37,7 @@ extension JSONMerge {
         _ theirs: JSONRepresentation,
         base: JSONRepresentation?
     ) -> (merged: JSONRepresentation, conflicts: [JSONRepresentation.Path]) {
+        let schema = schema ?? JSONSchema(inferredFrom: [ours, theirs] + (base.map { [$0] } ?? []))
         let result = ours.merging(theirs, base: base, under: schema)
         var merged = result.merged
         var conflicts: [JSONRepresentation.Path] = []
@@ -168,5 +171,69 @@ private extension JSONSchema {
 
     var unwrapped: JSONSchema {
         if case .optional(let wrapped) = self { wrapped.unwrapped } else { self }
+    }
+}
+
+extension JSONSchema {
+    /// A schema describing every one of `values`: a key or `null` that only some values have is optional,
+    /// and an integer where another value has a decimal is a number.
+    init(inferredFrom values: [JSONRepresentation]) {
+        self = values.lazy.map(Self.inferred(from:)).reduce(nil) { (partial: JSONSchema?, next) in
+            partial?.unified(with: next) ?? next
+        } ?? .null
+    }
+}
+
+private extension JSONSchema {
+    static func inferred(from value: JSONRepresentation) -> JSONSchema {
+        switch value {
+        case .null: .null
+        case .bool: .boolean
+        case .number(let text): text.contains { ".eE".contains($0) } ? .number : .integer()
+        case .string: .string()
+        case .array(let elements): .array(JSONSchema(inferredFrom: elements))
+        case .object(let pairs): .object(pairs.map { (key: $0.key, value: inferred(from: $0.value)) })
+        }
+    }
+
+    /// A schema describing what either schema describes. Shapes that cannot combine keep this one.
+    func unified(with other: JSONSchema) -> JSONSchema {
+        switch (self, other) {
+        case (.null, .null):
+            .null
+        case (.null, let schema), (let schema, .null):
+            .optional(schema.unwrapped)
+        case (.optional(let wrapped), _):
+            .optional(wrapped.unified(with: other).unwrapped)
+        case (_, .optional(let wrapped)):
+            .optional(unified(with: wrapped).unwrapped)
+        case (.integer, .integer), (.boolean, .boolean):
+            self
+        case (.integer, .number), (.number, .integer), (.number, .number):
+            .number
+        case (.string, .string):
+            .string()
+        // An empty array infers `.null` elements, so it takes the other array's.
+        case (.array(.null), .array(let element)), (.array(let element), .array(.null)):
+            .array(element)
+        case (.array(let mine), .array(let yours)):
+            .array(mine.unified(with: yours))
+        case (.object(let mine), .object(let yours)):
+            .object(Self.unified(mine, yours))
+        default:
+            self
+        }
+    }
+
+    /// Keys in both are unified, and keys in only one are optional, in `mine`'s order with new keys at the end.
+    static func unified(_ mine: Properties, _ yours: Properties) -> Properties {
+        var result: Properties = mine.map { property in
+            let match = yours.first { $0.key == property.key }
+            return (key: property.key, value: match.map { property.value.unified(with: $0.value) } ?? .optional(property.value.unwrapped))
+        }
+        for property in yours where !mine.contains(where: { $0.key == property.key }) {
+            result.append((key: property.key, value: .optional(property.value.unwrapped)))
+        }
+        return result
     }
 }

@@ -13,11 +13,11 @@ private struct Note: Codable, Equatable {
     var entries: [Entry]
 }
 
-private let schema = try! JSONSchema(for: Note.self)
+private let noteSchema = try! JSONSchema(for: Note.self)
 
 /// Merges three notes and decodes the result.
 private func merge(
-    base: Note, ours: Note, theirs: Note, favoring: KeepMerge<JSONRepresentation> = .ours
+    base: Note, ours: Note, theirs: Note, favoring: KeepMerge<JSONRepresentation> = .ours, schema: JSONSchema? = noteSchema
 ) throws -> (merged: Note, conflicts: [JSONRepresentation.Path]) {
     let result = try JSONMerge(favoring: favoring, using: schema)
         .merged(JSONRepresentation(ours), JSONRepresentation(theirs), base: JSONRepresentation(base))
@@ -74,12 +74,30 @@ struct JSONMergeTests {
     }
 
     @Test func mergesJSONText() {
-        let merge = JSONMerge(favoring: .theirs, using: schema)
+        let merge = JSONMerge(favoring: .theirs, using: noteSchema)
         let base = #"{"title":"Plan","tags":["home"],"entries":[]}"#
         let ours = #"{"title":"Ours","tags":["home"],"entries":[]}"#
         let theirs = #"{"entries":[],"tags":["home","garden"],"title":"Theirs"}"#
         let merged = JSONRepresentation(text: merge.merge(base: base, ours: ours, theirs: theirs))
         #expect(merged?["title"] == "Theirs")
         #expect(merge.merge(base: nil, ours: "not json", theirs: theirs) == theirs)
+    }
+
+    @Test func infersSchemaWhenNoneGiven() throws {
+        var ours = base, theirs = base
+        ours.title = "Ours"
+        ours.entries = [Entry(id: 2, text: "two"), Entry(id: 1, text: "one, edited by us")]
+        theirs.title = "Theirs"
+        theirs.entries = [Entry(id: 1, text: "one"), Entry(id: 2, text: "two, edited by them"), Entry(id: 3, text: "three")]
+        let result = try merge(base: base, ours: ours, theirs: theirs, favoring: .theirs, schema: nil)
+        let texts = Dictionary(uniqueKeysWithValues: result.merged.entries.map { ($0.id, $0.text) })
+        #expect(result.merged.title == "Theirs")
+        #expect(texts == [1: "one, edited by us", 2: "two, edited by them", 3: "three"])
+        #expect(result.conflicts == [["title"]])
+    }
+
+    @Test func infersOptionalsAndNumbers() {
+        let schema = JSONSchema(inferredFrom: [["count": 1, "note": nil], ["count": 2.5]])
+        #expect(schema == .object([(key: "count", value: .number), (key: "note", value: .optional(.null))]))
     }
 }
