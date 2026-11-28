@@ -56,9 +56,6 @@ extension Database {
         if result.isCorrupt {
             log("unreadable local changes, kept server", type: type, id: key, partition: partition)
         }
-        for path in result.conflicts {
-            log("merge conflict at \(path), kept \(favoring.name)", type: type, id: key, partition: partition)
-        }
         return true
     }
 
@@ -80,8 +77,7 @@ extension Database {
 }
 
 extension DefaultMerge where Value == JSONRepresentation {
-    /// What to store when the server sends `theirs` for a row holding `value` and `pending`, with the paths of
-    /// any merge conflicts.
+    /// What to store when the server sends `theirs` for a row holding `value` and `pending`.
     ///
     /// Without local changes, the server's value is stored as is. With them, the last synced value is rebuilt
     /// from `pending` and the two sides merge, and the new `pending` is what local changes still add to `theirs`.
@@ -91,48 +87,38 @@ extension DefaultMerge where Value == JSONRepresentation {
         value: String?,
         pending: String?,
         favoring side: KeepMerge<JSONRepresentation>
-    ) -> (value: String?, pending: String?, conflicts: [JSONRepresentation.Path], isCorrupt: Bool) {
-        guard let pending else { return (theirs.description, nil, [], false) }
+    ) -> (value: String?, pending: String?, isCorrupt: Bool) {
+        guard let pending else { return (theirs.description, nil, false) }
         guard let difference = try? JSONDecoder().decode(JSONDifference.self, from: Data(pending.utf8)) else {
-            return (theirs.description, nil, [], true)
+            return (theirs.description, nil, true)
         }
         // A local deletion stands, and stays pending against the server's latest value.
-        guard let value else { return (nil, JSONRepresentation.null.difference(from: theirs).text, [], false) }
+        guard let value else { return (nil, JSONRepresentation.null.difference(from: theirs).text, false) }
         guard let ours = JSONRepresentation(text: value), let base = ours.applying(difference.inverted()) else {
-            return (theirs.description, nil, [], true)
+            return (theirs.description, nil, true)
         }
         // A value created locally and never synced has no common ancestor.
-        let result = merged(ours, theirs, base: base == .null ? nil : base, favoring: side)
-        return (result.merged.description, result.merged.difference(from: theirs).text, result.conflicts, false)
+        let merged = merged(ours, theirs, base: base == .null ? nil : base, favoring: side)
+        return (merged.description, merged.difference(from: theirs).text, false)
     }
 }
 
 private extension DefaultMerge where Value == JSONRepresentation {
-    /// `ours` merged with `theirs`, keeping `side` at each conflict, along with the path of every conflict.
-    ///
-    /// It merges without a side first, so a conflict reports its paths, and again with `side` only then.
+    /// `ours` merged with `theirs`, from `base` when there is one, keeping `side` at each conflict.
     func merged(
         _ ours: JSONRepresentation,
         _ theirs: JSONRepresentation,
         base: JSONRepresentation?,
         favoring side: KeepMerge<JSONRepresentation>
-    ) -> (merged: JSONRepresentation, conflicts: [JSONRepresentation.Path]) {
+    ) -> JSONRepresentation {
         var merge = self
-        merge.favoring = nil
+        merge.favoring = side
+        // With a side, a conflict is settled rather than thrown, so falling back to ours is only a guard.
         do {
-            return (try merge.merge(ours, theirs, base: base), [])
+            if let base { return try merge.merge(base: base, ours: ours, theirs: theirs) }
+            return try merge.merge(ours: ours, theirs: theirs)
         } catch {
-            merge.favoring = side
-            return ((try? merge.merge(ours, theirs, base: base)) ?? ours, error.paths)
-        }
-    }
-
-    /// `ours` merged with `theirs`, from `base` when there is one.
-    func merge(_ ours: JSONRepresentation, _ theirs: JSONRepresentation, base: JSONRepresentation?) throws(MergeConflict) -> JSONRepresentation {
-        if let base {
-            try merge(base: base, ours: ours, theirs: theirs)
-        } else {
-            try merge(ours: ours, theirs: theirs)
+            return ours
         }
     }
 }
@@ -159,15 +145,6 @@ private extension JSONRepresentation {
         switch self {
         case .string(let text), .number(let text): text
         default: nil
-        }
-    }
-}
-
-private extension KeepMerge {
-    var name: String {
-        switch self {
-        case .ours: "ours"
-        case .theirs: "theirs"
         }
     }
 }
