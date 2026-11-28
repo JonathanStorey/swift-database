@@ -1,4 +1,5 @@
 public import Foundation
+import Synchronization
 import Versioning
 
 #if canImport(os)
