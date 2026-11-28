@@ -30,7 +30,7 @@ extension Connection {
     ///
     /// - `type`: the registered type's name.
     /// - `key`: the primary key, usually the value's `id`.
-    /// - `secondary`: an optional secondary key, indexed only where present.
+    /// - `partition`: an optional app-defined grouping, such as a folder or a server zone, indexed only where present.
     /// - `tag`: optional opaque bytes, such as an eTag or sync metadata.
     /// - `value`: the value encoded as JSON.
     /// - `pending`: the `JSONDifference` from the last synced value, or `NULL` when in sync.
@@ -41,14 +41,14 @@ extension Connection {
             CREATE TABLE IF NOT EXISTS "values" (
                 type TEXT NOT NULL,
                 key ANY NOT NULL,
-                secondary ANY,
+                partition TEXT,
                 tag BLOB,
                 value TEXT NOT NULL,
                 pending TEXT,
                 PRIMARY KEY (type, key)
             ) STRICT, WITHOUT ROWID
             """)
-        try execute(#"CREATE INDEX IF NOT EXISTS values_secondary ON "values" (type, secondary) WHERE secondary IS NOT NULL"#)
+        try execute(#"CREATE INDEX IF NOT EXISTS values_partition ON "values" (type, partition) WHERE partition IS NOT NULL"#)
         try execute(#"CREATE INDEX IF NOT EXISTS values_pending ON "values" (type) WHERE pending IS NOT NULL"#)
     }
 
