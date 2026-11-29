@@ -247,3 +247,12 @@ extension CouchSyncServer {
         }
     }
 }
+
+private extension Database.Change {
+    /// The row this change inserts or removes.
+    var row: Database.Row {
+        switch self {
+        case .insert(let row), .remove(let row): row
+        }
+    }
+}
