@@ -23,6 +23,16 @@ extension Database {
 }
 
 extension Database.Row {
+    /// A row with `json`, or a deleted row when `json` is `nil`, and the server's `tag`.
+    ///
+    /// Nothing is checked here. The database logs JSON it cannot read, or whose `"id"` disagrees with `id.key`,
+    /// and stores it anyway.
+    public init(id: ID, json: Data?, tag: Data?) {
+        self.id = id
+        self.json = json
+        self.tag = tag
+    }
+
     /// A row for `value` in `partition`, which has never synced.
     ///
     /// The key is read back from the encoded `"id"`, so it always matches the stored JSON.
@@ -34,7 +44,16 @@ extension Database.Row {
         guard let key = JSONRepresentation(data: json)?["id"]?.key else {
             preconditionFailure("\(T.self) does not encode its id as a string or number under \"id\"")
         }
-        self.init(id: ID(type: String(describing: T.self), key: key, partition: partition), json: json, tag: nil)
+        self.init(id: ID(type: String(describing: T.self), key: key, in: partition), json: json, tag: nil)
+    }
+}
+
+extension Database.Row.ID {
+    /// The location of the value with `key` of `type` in `partition`, or in the default partition when `nil`.
+    public init(type: String, key: String, in partition: String? = nil) {
+        self.type = type
+        self.key = key
+        self.partition = partition
     }
 }
 
