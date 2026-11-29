@@ -20,7 +20,7 @@ import SwiftDatabase
 struct Item: Codable { var id: String; var name: String }
 
 let database = try Database(for: Item.self)                // Application Support/<bundle id>/Database/
-let other = try Database(for: [Item.self], url: someURL)   // your own file
+let other = try Database(for: [Item.self], url: someURL)   // your own folder
 let scratch = try Database(for: Item.self, url: nil)       // in memory
 ```
 
