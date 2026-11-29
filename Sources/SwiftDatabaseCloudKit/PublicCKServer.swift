@@ -17,23 +17,34 @@ public struct PublicCKServer: SyncableServer {
     public typealias Token = Date
 
     let database: CKDatabase
+    /// The record type of each registered type, queried one after another.
+    let recordTypes: [String]
 
-    /// A server for `container`'s public database.
-    public init(container: CKContainer = .default()) {
-        database = container.publicCloudDatabase
+    /// A server for `types` in `container`'s public database.
+    public init(for types: [any Codable.Type], container: CKContainer = .default()) {
+        self.init(database: container.publicCloudDatabase, recordTypes: types.map { String(describing: $0) })
     }
 
-    /// Fetches every record modified at or after `token`, one registered type's records after another, a page at a
-    /// time.
+    /// A server for `types` in `container`'s public database.
+    public init(for types: any Codable.Type..., container: CKContainer = .default()) {
+        self.init(for: types, container: container)
+    }
+
+    init(database: CKDatabase, recordTypes: [String]) {
+        self.database = database
+        self.recordTypes = recordTypes
+    }
+
+    /// Fetches every record modified at or after `token`, one record type after another, a page at a time.
     ///
     /// Pages keep the starting token, so a fetch that stops partway starts over from it, and only the last call
     /// moves the token to the newest `modificationDate` seen. Querying at or after it, rather than after it, never
     /// skips two records saved in the same instant. The overlap comes back as values already saved.
-    public func fetch(_ types: [String], since token: Date?, in storage: Database.Storage, batch: @Sendable ([Database.Change], Date) throws -> Void) async throws {
+    public func fetch(since token: Date?, in storage: Database.Storage, batch: @Sendable ([Database.Change], Date) throws -> Void) async throws {
         guard storage == .default else { return }
         let start = token ?? .distantPast
         var latest = start
-        for recordType in types {
+        for recordType in recordTypes {
             let query = CKQuery(recordType: recordType, predicate: NSPredicate(format: "modificationDate >= %@", start as NSDate))
             query.sortDescriptors = [NSSortDescriptor(key: "modificationDate", ascending: true)]
             var page = try await database.records(matching: query, desiredKeys: Self.fields)

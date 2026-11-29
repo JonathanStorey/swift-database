@@ -13,8 +13,6 @@ private final class ScriptedServer<Token: Codable & Sendable>: SyncableServer {
     let onSend: Send
     /// Each token `fetch` received, in order.
     let tokens = Mutex<[Token?]>([])
-    /// Each list of type names `fetch` received, in order.
-    let types = Mutex<[[String]]>([])
     /// Each array of changes `send` received, in order.
     let sends = Mutex<[[Database.Change]]>([])
 
@@ -23,9 +21,8 @@ private final class ScriptedServer<Token: Codable & Sendable>: SyncableServer {
         onSend = send
     }
 
-    func fetch(_ types: [String], since token: Token?, in storage: Database.Storage, batch: @Sendable ([Database.Change], Token) throws -> Void) async throws {
+    func fetch(since token: Token?, in storage: Database.Storage, batch: @Sendable ([Database.Change], Token) throws -> Void) async throws {
         tokens.withLock { $0.append(token) }
-        self.types.withLock { $0.append(types) }
         try await onFetch(token, storage, batch)
     }
 
@@ -49,9 +46,6 @@ private struct Cursor: Codable, Equatable, Sendable {
     var page: Int
     var marker: Data
 }
-
-private struct Zebra: Codable { var id: String }
-private struct Apple: Codable { var id: String }
 
 private struct Note: Codable, Identifiable {
     var id: String
@@ -158,18 +152,6 @@ struct ServerEdgeTests {
         try database.removeAll(keepingValues: false, in: "a")
         #expect(try database.token(Int.self, in: "a") == nil)
         #expect(try database.token(Int.self, in: "b") == 7)
-    }
-
-    @Test func fetchNamesEveryRegisteredTypeSorted() async throws {
-        let server = ScriptedServer<Int>()
-        try await Database(for: [Zebra.self, Apple.self], root: nil, server: server).sync()
-        #expect(server.types.withLock { $0 } == [["Apple", "Zebra"]])
-    }
-
-    @Test func fetchNamesNoTypesWhenNoneAreRegistered() async throws {
-        let server = ScriptedServer<Int>()
-        try await Database(root: nil, server: server).sync()
-        #expect(server.types.withLock { $0 } == [[]])
     }
 
     // MARK: Fetch: pages

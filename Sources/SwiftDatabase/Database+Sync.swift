@@ -55,7 +55,7 @@ extension SyncableServer {
     /// Inside this extension `Token` is the server's own type, so the saved bytes decode into it.
     func fetch(into database: Database, in storage: Database.Storage) async throws {
         let token = try database.token(Token.self, in: storage)
-        try await fetch(database.schemas.keys.sorted(), since: token, in: storage) { changes, newToken in
+        try await fetch(since: token, in: storage) { changes, newToken in
             try database.save(server: changes, token: newToken, in: storage)
         }
     }
