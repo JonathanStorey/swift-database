@@ -1,3 +1,4 @@
+import CSQLite
 public import Foundation
 import Synchronization
 
@@ -107,6 +108,24 @@ extension Database {
             }
         }
         return storages.sorted { $0.sortKey < $1.sortKey }
+    }
+
+    /// Closes the store for `storage` and deletes its files, so it opens empty when next used.
+    func removeFiles(of storage: Storage) throws(Error) {
+        do {
+            let store = stores.withLock { $0.removeValue(forKey: storage) }
+            // Waits for work in progress. The connection closes when `store` is released, before its files go, so
+            // closing never writes a `-wal` or `-shm` file back.
+            store?.connection.withLock { _ in }
+        }
+        guard let url = url(for: storage) else { return }
+        for suffix in ["", "-wal", "-shm"] {
+            let path = url.path(percentEncoded: false) + suffix
+            guard FileManager.default.fileExists(atPath: path) else { continue }
+            do { try FileManager.default.removeItem(atPath: path) } catch {
+                throw Error(code: SQLITE_IOERR, message: "\(error)")
+            }
+        }
     }
 
     private func store(_ storage: Storage, creating: Bool) throws(Error) -> Store? {

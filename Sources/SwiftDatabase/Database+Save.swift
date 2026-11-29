@@ -31,6 +31,32 @@ extension Database {
         try save(changes, fromServer: true)
     }
 
+    /// Removes everything in `storage`, or only what it knows of a server when `keepingValues` is `true`.
+    ///
+    /// Without values kept, the store's file is deleted along with SQLite's `-wal` and `-shm` files, as a sync
+    /// engine needs after an account change or a deleted zone. The store opens empty when next used.
+    ///
+    /// Keeping values clears every tag, makes every value pending as new, and drops local deletions, since the
+    /// server has nothing left for them to delete, as a sync engine needs after CloudKit's encrypted data reset.
+    public func removeAll(in storage: Storage, keepingValues: Bool = false) throws(Error) {
+        guard keepingValues else { return try removeFiles(of: storage) }
+        guard let store = try store(ifExists: storage) else { return }
+        try store.connection.withLock { (connection) throws(Error) in
+            try connection.transaction { (connection) throws(Error) in
+                for columns in try connection.execute(#"SELECT type, key, value FROM "values""#) {
+                    guard let type = columns[0], let key = columns[1] else { continue }
+                    let id = Row.ID(type: type, key: key, store: storage)
+                    guard let current = Stored(value: columns[2], revert: nil).current, current != .null else {
+                        if columns[2] != nil { log("unreadable value removed", for: id) }
+                        try connection.delete(id)
+                        continue
+                    }
+                    try connection.replace(id, tag: nil, value: columns[2], revert: JSONRepresentation.null.difference(from: current).text)
+                }
+            }
+        }
+    }
+
     /// Saves `changes` with one transaction per store, in the order each store first appears.
     ///
     /// When one store fails, those before it stay saved. Saving the same changes again is harmless, so a sync

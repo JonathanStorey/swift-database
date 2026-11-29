@@ -189,6 +189,26 @@ struct SaveTests {
         #expect(row.tag == "010203")
     }
 
+    // MARK: Removing all
+
+    @Test func removingAllButValuesMakesEveryValuePendingAsNew() throws {
+        let database = try Database(root: nil)
+        try database.save(server: [
+            server(#"{"id":"1","title":"A"}"#, tag: tag),
+            server(#"{"id":"2","title":"A"}"#, tag: tag),
+            .insert(type: "Note", key: "4", store: .default, json: Data("oops".utf8), tag: tag),
+        ])
+        try database.save([.insert(Note(id: "1", title: "B")), .remove(Note(id: "2", title: "A"))])
+        try database.execute(#"INSERT INTO "values" (type, key, tag, value) VALUES ('Note', '3', X'01', 'oops')"#)
+
+        try database.removeAll(in: .default, keepingValues: true)
+        let row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":"B"}"#))
+        #expect(try synced(row) == .null)
+        #expect(row.tag == nil)
+        #expect(try database.execute(#"SELECT key FROM "values""#) == [["1"]])
+    }
+
     // MARK: Bad server data
 
     @Test func keepsOnlyTheTagOfServerBodiesThatAreNotObjects() throws {
