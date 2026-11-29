@@ -105,7 +105,7 @@ struct DatabaseTests {
         let database = try Database(root: url)
         try database.save([.insert(Item(id: "1"), store: "work"), .insert(Item(id: "2"))])
         let file = try #require(database.url(for: "work")).path(percentEncoded: false)
-        try database.removeAll(in: "work")
+        try database.removeAll(keepingValues: false, in: "work")
         #expect(["", "-wal", "-shm"].allSatisfy { !FileManager.default.fileExists(atPath: file + $0) })
         #expect(database.storages() == [.default])
         #expect(try database.execute(#"SELECT key FROM "values""#) == [["2"]])
@@ -114,12 +114,21 @@ struct DatabaseTests {
         #expect(try database.execute(#"SELECT key FROM "values""#, in: "work") == [["3"]])
     }
 
+    @Test func removesEveryStore() throws {
+        let database = try Database(root: url)
+        try database.save([.insert(Item(id: "1"), store: "work"), .insert(Item(id: "2")), .insert(Item(id: "3"), store: .inMemory)])
+        try database.removeAll(keepingValues: false)
+        #expect(database.storages().isEmpty)
+        #expect(try database.execute(#"SELECT key FROM "values""#).isEmpty)
+        #expect(try database.execute(#"SELECT key FROM "values""#, in: .inMemory).isEmpty)
+    }
+
     @Test func removesAStoreWithNoFileOrInMemory() throws {
         let database = try Database(root: url)
-        try database.removeAll(in: "never")
+        try database.removeAll(keepingValues: false, in: "never")
         #expect(database.url(for: "never").map { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) } == false)
         try database.save([.insert(Item(id: "1"), store: .inMemory)])
-        try database.removeAll(in: .inMemory)
+        try database.removeAll(keepingValues: false, in: .inMemory)
         #expect(try database.execute(#"SELECT key FROM "values""#, in: .inMemory).isEmpty)
     }
 

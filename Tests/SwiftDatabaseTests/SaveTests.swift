@@ -201,7 +201,7 @@ struct SaveTests {
         try database.save([.insert(Note(id: "1", title: "B")), .remove(Note(id: "2", title: "A"))])
         try database.execute(#"INSERT INTO "values" (type, key, tag, value) VALUES ('Note', '3', X'01', 'oops')"#)
 
-        try database.removeAll(in: .default, keepingValues: true)
+        try database.removeAll(keepingValues: true, in: .default)
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B"}"#))
         #expect(try synced(row) == .null)
