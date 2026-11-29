@@ -1,4 +1,5 @@
 public import Foundation
+import Versioning
 
 extension Database {
     /// One insertion or removal, saved by the app or a sync engine, or handed to a sync engine to send.
