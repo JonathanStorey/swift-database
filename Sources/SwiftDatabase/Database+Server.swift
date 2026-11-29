@@ -99,8 +99,7 @@ extension Database {
 extension JSONRepresentation {
     /// The JSON `text` parses to, or `nil` when it is not valid JSON.
     init?(text: String) {
-        guard let value = try? JSONDecoder().decode(JSONRepresentation.self, from: Data(text.utf8)) else { return nil }
-        self = value
+        self.init(data: Data(text.utf8))
     }
 }
 
@@ -118,14 +117,6 @@ private extension JSONRepresentation {
     func synced(before pending: String) -> JSONRepresentation? {
         guard let difference = try? JSONDecoder().decode(JSONDifference.self, from: Data(pending.utf8)) else { return nil }
         return applying(difference.inverted())
-    }
-
-    /// The text of an `"id"`: a string as is, or a number as written.
-    var key: String? {
-        switch self {
-        case .string(let text), .number(let text): text
-        default: nil
-        }
     }
 }
 
