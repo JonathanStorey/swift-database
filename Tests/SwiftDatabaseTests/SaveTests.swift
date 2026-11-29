@@ -283,7 +283,7 @@ private extension Database {
 }
 
 /// The value at the last sync for a stored `row`: its value with its revert applied, `null` for nothing.
-private func synced(_ row: (value: JSONRepresentation?, revert: String?, tag: String?)) throws -> JSONRepresentation {
+private func synced(_ row: (value: JSONRepresentation?, revert: String?, tag: String?)) throws -> JSONRepresentation? {
     let value = row.value ?? .null
     guard let revert = row.revert else { return value }
     return value.applying(try JSONDecoder().decode(JSONDifference.self, from: Data(revert.utf8)))

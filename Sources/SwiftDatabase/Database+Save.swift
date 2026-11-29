@@ -1,4 +1,4 @@
-public import Foundation
+import Foundation
 import Synchronization
 import Versioning
 
@@ -181,7 +181,7 @@ private struct Stored {
     var synced: JSONRepresentation? {
         guard let current else { return nil }
         guard let revert else { return current }
-        return JSONDifference(text: revert).map { current.applying($0) }
+        return JSONDifference(text: revert).flatMap { current.applying($0) }
     }
 }
 
