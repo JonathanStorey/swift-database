@@ -13,7 +13,7 @@ struct ChangeTests {
             Issue.record("expected insert"); return
         }
         #expect(row.id == Database.Row.ID(type: "Note", key: "1", store: "zone"))
-        #expect(row.json != nil && !row.isPending)
+        #expect(row.json != nil)
     }
 
     @Test func removesFromApp() {
@@ -21,14 +21,14 @@ struct ChangeTests {
             Issue.record("expected remove"); return
         }
         #expect(row.id == Database.Row.ID(type: "Note", key: "1"))
-        #expect(row.json == nil && !row.isPending)
+        #expect(row.json == nil)
     }
 
     @Test func insertsFromServer() {
         let change = Database.Change.insert(type: "Note", key: "1", store: "zone", json: Data(#"{"id":1}"#.utf8), tag: Data([1]))
         guard case .insert(let row) = change else { Issue.record("expected insert"); return }
         #expect(row.id == Database.Row.ID(type: "Note", key: "1", store: "zone"))
-        #expect(!row.isPending && row.tag == Data([1]))
+        #expect(row.tag == Data([1]))
     }
 
     @Test func removesFromServer() {

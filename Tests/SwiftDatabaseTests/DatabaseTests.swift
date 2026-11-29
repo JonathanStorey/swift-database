@@ -71,8 +71,7 @@ struct DatabaseTests {
 
     @Test func findsStoresOnDiskWhenReopened() throws {
         try Database(root: url).save([.insert(Item(id: "1"), store: "work"), .insert(Item(id: "2"))])
-        let changes = try Database(root: url).pendingChanges()
-        #expect(Set(changes.map { change in change.row.id.store }) == [.default, "work"])
+        #expect(try Database(root: url).storages() == [.default, "work"])
     }
 
     @Test func removalsAloneCreateNoFile() throws {
@@ -99,15 +98,13 @@ struct DatabaseTests {
 
     @Test func keepsNamesExactlyAcrossReopening() throws {
         try Database(root: url).save([.insert(Item(id: "1"), store: "Zone A")])
-        let stores = try Database(root: url).pendingChanges().map { change in change.row.id.store }
-        #expect(stores == ["Zone A"])
+        #expect(try Database(root: url).storages() == [.default, "Zone A"])
     }
 
-    @Test func keepsInMemoryValuesOutOfFilesAndPendingChanges() throws {
+    @Test func keepsInMemoryValuesOutOfFiles() throws {
         let database = try Database(root: url)
         try database.save([.insert(Item(id: "1"), store: .inMemory)])
         #expect(try database.execute(#"SELECT key FROM "values""#, in: .inMemory) == [["1"]])
-        #expect(try database.pendingChanges().isEmpty)
         #expect(!FileManager.default.fileExists(atPath: url.appending(component: "_memory.sqlite").path(percentEncoded: false)))
     }
 }

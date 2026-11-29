@@ -39,11 +39,10 @@ The app saves insertions and removals of its values:
 try database.save([.insert(note), .remove(oldNote)])
 ```
 
-A sync engine saves what the server sent, and hands back each pending change once the server accepts it:
+A sync engine saves what the server sent:
 
 ```swift
 try database.save(server: [.insert(type: "Note", key: "42", store: "zone-a", json: body, tag: eTag)])
-for change in try database.pendingChanges() { /* send it, set its row's tag, then save(server:) it */ }
 ```
 
 When a server value meets unsynced local changes, the two merge: a registered type, and each of its

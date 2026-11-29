@@ -30,24 +30,12 @@ extension Database {
         ///
         /// A sync engine sets the server's new tag on each row the database sent, then saves the row.
         public var tag: Data?
-        /// The difference that takes `json` back to the last synced value, or `nil` when in sync.
-        ///
-        /// Only the database sets it, on each row it hands out to send, so a row saved with one is our own
-        /// upload coming back.
-        var revert: JSONDifference?
-
-        init(id: ID, json: Data?, tag: Data?, revert: JSONDifference? = nil) {
+        init(id: ID, json: Data?, tag: Data?) {
             self.id = id
             self.json = json
             self.tag = tag
-            self.revert = revert
         }
     }
-}
-
-extension Database.Row {
-    /// Whether the row came from `pendingChanges()`, so saving it again confirms what was sent.
-    var isPending: Bool { revert != nil }
 }
 
 extension Database.Row {

@@ -172,71 +172,6 @@ struct SaveTests {
         #expect(try synced(row) == json(#"{"id":"1","title":"A"}"#))
         #expect(row.tag == "010203")
     }
-
-    // MARK: Pending changes
-
-    @Test func pendingChangesListInsertionsAndRemovals() throws {
-        let database = try Database(root: nil)
-        try database.save(server: [server(#"{"id":"2","title":"A"}"#, tag: tag)])
-        try database.save([.insert(Note(id: "1", title: "A")), .remove(Note(id: "2", title: "A"))])
-        let changes = try database.pendingChanges().sorted { $0.row.id.key < $1.row.id.key }
-        #expect(changes.count == 2)
-        guard case .insert(let inserted) = changes[0], case .remove(let removed) = changes[1] else {
-            Issue.record("expected an insertion and a removal"); return
-        }
-        #expect(inserted.isPending && inserted.tag == nil)
-        #expect(removed.isPending && removed.tag == tag && removed.id.store == .default)
-    }
-
-    @Test func pendingChangesHonorTheLimit() throws {
-        let database = try Database(root: nil)
-        try database.save([.insert(Note(id: "1", title: "A")), .insert(Note(id: "2", title: "B"))])
-        #expect(try database.pendingChanges(limit: 1).count == 1)
-        #expect(try database.pendingChanges().count == 2)
-    }
-
-    @Test func confirmedInsertionStoresTagAndClearsRevert() throws {
-        let database = try Database(root: nil)
-        try database.save([.insert(Note(id: "1", title: "A"))])
-        try database.save(server: database.pendingChanges().map { $0.tagged(tag) })
-        let row = try database.row("1")
-        #expect(row.revert == nil)
-        #expect(row.tag == "010203")
-        #expect(try database.pendingChanges().isEmpty)
-    }
-
-    @Test func confirmedInsertionKeepsLaterEdits() throws {
-        let database = try Database(root: nil)
-        try database.save([.insert(Note(id: "1", title: "B"))])
-        let sent = try database.pendingChanges()
-        try database.save([.insert(Note(id: "1", title: "C"))])
-        try database.save(server: sent.map { $0.tagged(tag) })
-        let row = try database.row("1")
-        #expect(row.value == json(#"{"id":"1","title":"C"}"#))
-        #expect(try synced(row) == json(#"{"id":"1","title":"B"}"#))
-        #expect(row.tag == "010203")
-    }
-
-    @Test func confirmedRemovalDeletesTheRow() throws {
-        let database = try Database(root: nil)
-        try database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: tag)])
-        try database.save([.remove(Note(id: "1", title: "A"))])
-        try database.save(server: database.pendingChanges())
-        #expect(try database.execute(#"SELECT * FROM "values""#).isEmpty)
-    }
-
-    @Test func confirmedRemovalKeepsAValueCreatedAgain() throws {
-        let database = try Database(root: nil)
-        try database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: tag)])
-        try database.save([.remove(Note(id: "1", title: "A"))])
-        let sent = try database.pendingChanges()
-        try database.save([.insert(Note(id: "1", title: "B"))])
-        try database.save(server: sent)
-        let row = try database.row("1")
-        #expect(row.value == json(#"{"id":"1","title":"B"}"#))
-        #expect(try synced(row) == .null)
-        #expect(row.tag == nil)
-    }
 }
 
 /// A server insertion whose key is the JSON's `"id"`.
@@ -247,18 +182,6 @@ private func server(_ text: String, type: String = "Note", tag: Data) -> Databas
 
 private func json(_ text: String) -> JSONRepresentation? {
     JSONRepresentation(text: text)
-}
-
-private extension Database.Change {
-    /// This change with the server's new `tag` set on its row.
-    func tagged(_ tag: Data) -> Self {
-        var row = self.row
-        row.tag = tag
-        return switch self {
-        case .insert: .insert(row)
-        case .remove: .remove(row)
-        }
-    }
 }
 
 private extension Database {

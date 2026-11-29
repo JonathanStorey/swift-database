@@ -23,41 +23,9 @@ extension Database {
     /// settles its own conflicts, and every remaining conflict keeps the `mergeStrategy` side. A local deletion
     /// stands against a server edit. A removal deletes the value, even one with unsynced changes.
     ///
-    /// A change from `pendingChanges()` that the server accepted is handed back here with its new `tag`.
-    ///
     /// JSON the type cannot read is still saved, so a newer server never loses data. Problems are logged, not thrown.
     public func save(server changes: [Change]) throws(Error) {
         try save(changes, fromServer: true)
-    }
-
-    /// Up to `limit` changes that have not synced, or all of them when `limit` is `nil`, ready for a sync engine
-    /// to send.
-    public func pendingChanges(limit: Int? = nil) throws(Error) -> [Change] {
-        var changes: [Change] = []
-        // Values in memory are never sent.
-        for storage in storages() where storage != .inMemory {
-            let remaining = limit.map { $0 - changes.count } ?? -1
-            if remaining == 0 { break }
-            guard let store = try self.store(ifExists: storage) else { continue }
-            let rows = try store.connection.withLock { (connection) throws(Error) in
-                try connection.execute(#"""
-                    SELECT type, key, CASE WHEN tag IS NULL THEN NULL ELSE hex(tag) END, value, revert
-                    FROM "values" WHERE revert IS NOT NULL LIMIT \#(remaining)
-                    """#)
-            }
-            changes += rows.compactMap { columns in
-                guard let type = columns[0], let key = columns[1],
-                      let revert = columns[4].flatMap(JSONDifference.init(text:)) else { return nil }
-                let row = Row(
-                    id: Row.ID(type: type, key: key, store: storage),
-                    json: columns[3].map { Data($0.utf8) },
-                    tag: columns[2].flatMap(Data.init(hex:)),
-                    revert: revert
-                )
-                return row.json == nil ? .remove(row) : .insert(row)
-            }
-        }
-        return changes
     }
 
     /// Saves `changes` with one transaction per store, in the order each store first appears.
@@ -83,17 +51,13 @@ extension Database {
                         switch change {
                         case .insert(let row):
                             guard let json = row.json else { preconditionFailure("An insertion has no JSON") }
-                            if row.isPending {
-                                try confirm(row, sent: json, in: connection)
-                            } else if fromServer {
+                            if fromServer {
                                 try merge(row, json: json, favoring: favoring, in: connection)
                             } else {
                                 try self.store(row, json: json, in: connection)
                             }
                         case .remove(let row):
-                            if row.isPending {
-                                try confirmRemoval(of: row, in: connection)
-                            } else if fromServer {
+                            if fromServer {
                                 try connection.delete(row.id)
                             } else {
                                 try remove(row, in: connection)
@@ -167,22 +131,6 @@ extension Database {
             }
         }
         try connection.replace(row.id, tag: row.tag, value: value.storedText, revert: revert?.text)
-    }
-
-    /// Records that the server accepted `sent`: stores its new tag, and keeps pending only what changed since.
-    private func confirm(_ row: Row, sent json: Data, in connection: borrowing Connection) throws(Error) {
-        guard let sent = JSONRepresentation(data: json) else { return log("invalid JSON", for: row.id) }
-        // A value removed while it was in flight still exists on the server, so its deletion is pending.
-        let current = try connection.stored(row.id).map { $0.current ?? sent } ?? .null
-        try connection.replace(row.id, tag: row.tag, value: current.storedText, revert: sent.difference(from: current).text)
-    }
-
-    /// Records that the server accepted a deletion. A value created again while it was in flight is kept, to send
-    /// as new.
-    private func confirmRemoval(of row: Row, in connection: borrowing Connection) throws(Error) {
-        guard let stored = try connection.stored(row.id) else { return }
-        guard stored.value != nil, let current = stored.current else { return try connection.delete(row.id) }
-        try connection.replace(row.id, tag: nil, value: stored.value, revert: JSONRepresentation.null.difference(from: current).text)
     }
 
     /// Reports a problem with one item, in the form `(type: "Item", id: "42", store: "work") message`.
@@ -270,20 +218,5 @@ private extension JSONDifference {
     var text: String? {
         guard !isEmpty, let data = try? JSONEncoder().encode(self) else { return nil }
         return String(decoding: data, as: UTF8.self)
-    }
-}
-
-private extension Data {
-    /// The bytes `hex` spells, two hexadecimal digits each, or `nil` when it is not valid.
-    init?(hex: String) {
-        var bytes: [UInt8] = []
-        var index = hex.startIndex
-        while index < hex.endIndex {
-            let next = hex.index(index, offsetBy: 2, limitedBy: hex.endIndex) ?? hex.endIndex
-            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
-            bytes.append(byte)
-            index = next
-        }
-        self.init(bytes)
     }
 }
