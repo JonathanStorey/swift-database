@@ -9,7 +9,8 @@ An easy-to-use SQLite wrapper for storing Swift structs, built for Swift 6 stric
 ```
 
 ```swift
-.product(name: "SwiftDatabase", package: "swift-database")
+.product(name: "SwiftDatabase", package: "swift-database"),
+.product(name: "SwiftDatabaseCloudKit", package: "swift-database"),   // optional, for CloudKit
 ```
 
 ## Usage
@@ -87,6 +88,22 @@ After fetching, `sync` hands the server every change it has not confirmed. The s
 them however it needs, and reports each accepted batch with each change's new tag. A confirmed value becomes the
 last synced one, and an edit made while the upload was in flight stays pending against it, so it is sent next and
 never merged twice. A change the server leaves out stays pending for the next sync.
+
+### CloudKit's public database
+
+`SwiftDatabaseCloudKit` includes `PublicCKServer`, which syncs the default store with a container's public database:
+
+```swift
+import SwiftDatabaseCloudKit
+
+let database = try Database(for: Note.self, server: PublicCKServer(for: Note.self))
+try await database.sync()
+```
+
+Each value is a record of its type's name, named `<type>:<key>`, with the value's JSON in a `json` field. Removals
+are kept as records with `isDeleted` set to `1`, since the public database never reports deletions. In the CloudKit
+Dashboard, mark `modificationDate` queryable and sortable for each record type. To sync when another device saves,
+subscribe with a `CKQuerySubscription` and call `sync()` when its notification arrives.
 
 `Database` is a `Sendable` class whose calls are synchronous. A `Mutex` gives one caller at a time
 exclusive use of the connection, so it can be shared across threads and tasks.

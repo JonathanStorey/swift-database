@@ -28,6 +28,7 @@ let package = Package(
     ],
     products: [
         .library(name: "SwiftDatabase", targets: ["SwiftDatabase"]),
+        .library(name: "SwiftDatabaseCloudKit", targets: ["SwiftDatabaseCloudKit"]),
     ],
     dependencies: [
         .package(url: "https://github.com/JonathanStorey/swift-versioning", from: "0.4.0"),
@@ -44,6 +45,17 @@ let package = Package(
                 "CSQLite",
                 .product(name: "Versioning", package: "swift-versioning"),
             ],
+            swiftSettings: swiftSettings
+        ),
+        // Empty where CloudKit is unavailable, such as on Linux.
+        .target(
+            name: "SwiftDatabaseCloudKit",
+            dependencies: ["SwiftDatabase"],
+            swiftSettings: swiftSettings
+        ),
+        .testTarget(
+            name: "SwiftDatabaseCloudKitTests",
+            dependencies: ["SwiftDatabase", "SwiftDatabaseCloudKit"],
             swiftSettings: swiftSettings
         ),
         .testTarget(
