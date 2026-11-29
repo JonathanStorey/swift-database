@@ -1,0 +1,305 @@
+import Foundation
+import Synchronization
+import Versioning
+
+#if canImport(os)
+import os
+
+private let logger = Logger(subsystem: "SwiftDatabase", category: "Database")
+#endif
+
+extension Database {
+    /// Saves changes the app made, in one transaction.
+    ///
+    /// An insertion stores the value and keeps it pending until a sync engine sends it. A removal of a value that
+    /// has synced leaves a deletion to send, and a removal of one that never synced removes it outright.
+    public func save(_ changes: [Change]) throws(Error) {
+        try save(changes, fromServer: false)
+    }
+
+    /// Saves changes from a server, in one transaction.
+    ///
+    /// An insertion merges with any unsynced local changes: each type and property that conforms to `Mergeable`
+    /// settles its own conflicts, and every remaining conflict keeps the `mergeStrategy` side. A local deletion
+    /// stands against a server edit. A value equal to ours, such as our own upload coming back, ends our unsynced
+    /// changes without merging. A removal deletes the value, even one with unsynced changes.
+    ///
+    /// A value the type cannot read, such as one from a newer version, is still saved and merged, so a newer
+    /// server never loses data. JSON that is not an object is dropped, but its tag is kept, so the next upload of
+    /// the value does not conflict. Problems are logged, not thrown.
+    public func save(server changes: [Change]) throws(Error) {
+        try save(changes, fromServer: true)
+    }
+
+    /// Removes everything in `storage`, or in every store when `nil`, or only what it knows of a server when
+    /// `keepingValues` is `true`.
+    ///
+    /// Without values kept, each store's file is deleted along with SQLite's `-wal` and `-shm` files, as a sync
+    /// engine needs after an account change or a deleted zone. A store opens empty when next used.
+    ///
+    /// Keeping values clears every tag, makes every value pending as new, and drops local deletions, since the
+    /// server has nothing left for them to delete, as a sync engine needs after CloudKit's encrypted data reset.
+    public func removeAll(keepingValues: Bool, in storage: Storage? = nil) throws(Error) {
+        for each in storage.map({ [$0] }) ?? storages() {
+            if keepingValues { try forgetServer(in: each) } else { try removeFiles(of: each) }
+        }
+    }
+
+    /// Clears every tag in `storage`, makes every value pending as new, and drops local deletions.
+    private func forgetServer(in storage: Storage) throws(Error) {
+        guard let store = try store(ifExists: storage) else { return }
+        try store.connection.withLock { (connection) throws(Error) in
+            try connection.transaction { (connection) throws(Error) in
+                for columns in try connection.execute(#"SELECT type, key, value FROM "values""#) {
+                    guard let type = columns[0], let key = columns[1] else { continue }
+                    let id = Row.ID(type: type, key: key, store: storage)
+                    guard let current = Stored(value: columns[2], revert: nil).current, current != .null else {
+                        if columns[2] != nil { log("unreadable value removed", for: id) }
+                        try connection.delete(id)
+                        continue
+                    }
+                    try connection.replace(id, tag: nil, value: columns[2], revert: JSONRepresentation.null.difference(from: current).text)
+                }
+            }
+        }
+    }
+
+    /// Saves `changes` with one transaction per store, in the order each store first appears.
+    ///
+    /// When one store fails, those before it stay saved. Saving the same changes again is harmless, so a sync
+    /// engine that retries the whole batch ends in the same state.
+    private func save(_ changes: [Change], fromServer: Bool) throws(Error) {
+        let favoring = mergeStrategy
+        var storages: [Storage] = [], groups: [Storage: [Change]] = [:]
+        for change in changes {
+            let storage = change.row.id.store
+            if groups[storage] == nil { storages.append(storage) }
+            groups[storage, default: []].append(change)
+        }
+        for storage in storages {
+            let changes = groups[storage] ?? []
+            let inserts = changes.contains { if case .insert = $0 { true } else { false } }
+            // Removals alone never create a store's file.
+            guard let store = try inserts ? self.store(storage) : self.store(ifExists: storage) else { continue }
+            try store.connection.withLock { (connection) throws(Error) in
+                try connection.transaction { (connection) throws(Error) in
+                    for change in changes {
+                        switch change {
+                        case .insert(let row):
+                            guard let json = row.json else { preconditionFailure("An insertion has no JSON") }
+                            if fromServer {
+                                try merge(row, json: json, favoring: favoring, in: connection)
+                            } else {
+                                try self.store(row, json: json, in: connection)
+                            }
+                        case .remove(let row):
+                            if fromServer {
+                                try connection.delete(row.id)
+                            } else {
+                                try remove(row, in: connection)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Stores an app value, pending against the last synced value, and keeps the tag.
+    ///
+    /// Top-level keys the registered type does not declare, such as a newer version's, are kept from the stored
+    /// value, so an older app never removes them.
+    private func store(_ row: Row, json: Data, in connection: borrowing Connection) throws(Error) {
+        guard var value = JSONRepresentation(object: json) else { return log("not a JSON object, ignored", for: row.id) }
+        var synced = JSONRepresentation.null
+        if let stored = try connection.stored(row.id) {
+            if let current = stored.current {
+                value = value.keeping(current, outside: schemas[row.id.type])
+                if let base = stored.synced { synced = base } else {
+                    log("unreadable local changes, measured from the stored value", for: row.id)
+                    synced = current
+                }
+            } else {
+                log("unreadable stored value replaced, saved as new", for: row.id)
+            }
+        }
+        try connection.update(row.id, value: value.storedText, revert: synced.difference(from: value).text)
+    }
+
+    /// Removes an app value: outright when it never synced, otherwise as a deletion to send.
+    private func remove(_ row: Row, in connection: borrowing Connection) throws(Error) {
+        guard let stored = try connection.stored(row.id), stored.value != nil else { return }
+        guard let current = stored.current else {
+            log("unreadable value removed locally only", for: row.id)
+            return try connection.delete(row.id)
+        }
+        let synced = stored.synced ?? current
+        if stored.synced == nil { log("unreadable local changes, measured from the stored value", for: row.id) }
+        if synced == .null {
+            try connection.delete(row.id)
+        } else {
+            try connection.update(row.id, value: nil, revert: synced.difference(from: .null).text)
+        }
+    }
+
+    /// Merges a server value with any unsynced local changes and stores the server's tag.
+    private func merge(_ row: Row, json: Data, favoring: KeepMerge<JSONRepresentation>, in connection: borrowing Connection) throws(Error) {
+        guard let theirs = JSONRepresentation(object: json) else {
+            // The tag still matters: without the server's latest one, our next upload of this value would conflict
+            // forever. A row with only a tag reads as missing.
+            log("not a JSON object, kept only its tag", for: row.id)
+            return try connection.update(row.id, tag: row.tag)
+        }
+        if theirs["id"] == nil {
+            log("no id, saved under the server's key", for: row.id)
+        } else if theirs["id"]?.key != row.id.key {
+            log("id does not match key, saved under the server's key", for: row.id)
+        }
+        if let schema = schemas[row.id.type] {
+            if !schema.contains(theirs) { log("incompatible with schema", for: row.id) }
+        } else {
+            log("unregistered item saved", for: row.id)
+        }
+
+        var value = theirs, revert: JSONDifference? = nil
+        if let stored = try connection.stored(row.id), stored.revert != nil {
+            if stored.value == nil {
+                // A local deletion stands, and still reverts to the server's latest value.
+                value = .null
+                revert = theirs.difference(from: .null)
+            } else if stored.current == theirs {
+                // The server already has our value, usually our own upload coming back. Merging it would apply our
+                // changes twice, such as a sum counting our increment again.
+            } else if let ours = stored.current, let base = stored.synced {
+                var strategy = merges[row.id.type] ?? DefaultMerge<JSONRepresentation>(using: nil)
+                strategy.favoring = favoring
+                // A value created locally and never synced has no common ancestor.
+                // With a side, the strategy settles every conflict, so keeping ours is only a guard.
+                let merged = (try? base == .null
+                    ? strategy.merge(ours: ours, theirs: theirs)
+                    : strategy.merge(base: base, ours: ours, theirs: theirs)) ?? ours
+                value = merged
+                revert = theirs.difference(from: merged)
+            } else {
+                log("unreadable local changes, kept server", for: row.id)
+            }
+        }
+        try connection.replace(row.id, tag: row.tag, value: value.storedText, revert: revert?.text)
+    }
+
+    /// Reports a problem with one item, in the form `(type: "Item", id: "42", store: "work") message`.
+    func log(_ message: String, for id: Row.ID) {
+        let text = "(type: \"\(id.type)\", id: \"\(id.key)\", store: \(id.store.logText)) \(message)"
+        #if canImport(os)
+        logger.debug("\(text, privacy: .public)")
+        #else
+        FileHandle.standardError.write(Data((text + "\n").utf8))
+        #endif
+    }
+}
+
+/// A stored row's value and revert, as text.
+private struct Stored {
+    let value: String?
+    let revert: String?
+
+    /// The current value, `null` for a deletion, or `nil` when the stored text is not a JSON object.
+    var current: JSONRepresentation? {
+        guard let value else { return .null }
+        return JSONRepresentation(object: Data(value.utf8))
+    }
+
+    /// The value at the last sync, `null` when it never synced, or `nil` when it cannot be read.
+    var synced: JSONRepresentation? {
+        guard let current else { return nil }
+        guard let revert else { return current }
+        return JSONDifference(text: revert).flatMap { current.applying($0) }
+    }
+}
+
+private extension Connection {
+    /// The identity of `id` within its store as statement arguments.
+    func arguments(_ id: Database.Row.ID) -> [(any Sendable)?] {
+        [id.type, id.key]
+    }
+
+    func stored(_ id: Database.Row.ID) throws(Database.Error) -> Stored? {
+        try execute(#"SELECT value, revert FROM "values" WHERE type = ? AND key = ?"#, arguments(id))
+            .first.map { Stored(value: $0[0], revert: $0[1]) }
+    }
+
+    /// Stores `value` and `revert`, keeping any stored tag.
+    func update(_ id: Database.Row.ID, value: String?, revert: String?) throws(Database.Error) {
+        try execute(#"""
+            INSERT INTO "values" (type, key, value, revert) VALUES (?, ?, ?, ?)
+            ON CONFLICT (type, key) DO UPDATE SET value = excluded.value, revert = excluded.revert
+            """#, arguments(id) + [value, revert])
+    }
+
+    /// Stores `tag`, keeping any stored value and revert.
+    func update(_ id: Database.Row.ID, tag: Data?) throws(Database.Error) {
+        try execute(#"""
+            INSERT INTO "values" (type, key, tag) VALUES (?, ?, ?)
+            ON CONFLICT (type, key) DO UPDATE SET tag = excluded.tag
+            """#, arguments(id) + [tag])
+    }
+
+    /// Stores `tag`, `value` and `revert`.
+    func replace(_ id: Database.Row.ID, tag: Data?, value: String?, revert: String?) throws(Database.Error) {
+        try execute(
+            #"INSERT OR REPLACE INTO "values" (type, key, tag, value, revert) VALUES (?, ?, ?, ?, ?)"#,
+            arguments(id) + [tag, value, revert]
+        )
+    }
+
+    func delete(_ id: Database.Row.ID) throws(Database.Error) {
+        try execute(#"DELETE FROM "values" WHERE type = ? AND key = ?"#, arguments(id))
+    }
+}
+
+extension JSONRepresentation {
+    /// The JSON `text` parses to, or `nil` when it is not valid JSON.
+    init?(text: String) {
+        self.init(data: Data(text.utf8))
+    }
+}
+
+private extension JSONRepresentation {
+    /// The JSON object `data` parses to, or `nil` when it is not valid JSON or not an object.
+    init?(object data: Data) {
+        guard let value = JSONRepresentation(data: data), case .object = value else { return nil }
+        self = value
+    }
+
+    /// The text stored for this value: `NULL` for a deletion.
+    var storedText: String? { self == .null ? nil : description }
+
+    /// This object with each top-level key of `stored` that `schema` does not declare and this object lacks.
+    ///
+    /// With no object schema, every key is declared, so nothing is kept.
+    func keeping(_ stored: JSONRepresentation, outside schema: JSONSchema?) -> JSONRepresentation {
+        guard case .object(var object) = self, case .object(let old) = stored, case .object(let properties)? = schema
+        else { return self }
+        for (key, value) in old where !properties.contains(where: { $0.key == key }) && !object.contains(where: { $0.key == key }) {
+            object.append((key: key, value: value))
+        }
+        return .object(object)
+    }
+}
+
+private extension JSONDifference {
+    /// The difference `text` encodes, or `nil` when it cannot be read.
+    init?(text: String) {
+        guard let value = try? JSONDecoder().decode(JSONDifference.self, from: Data(text.utf8)) else { return nil }
+        self = value
+    }
+
+    /// The difference encoded as JSON text with sorted keys, so equal differences store the same text, or `nil`
+    /// when it is empty.
+    var text: String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard !isEmpty, let data = try? encoder.encode(self) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+}

@@ -19,25 +19,45 @@ import SwiftDatabase
 
 struct Item: Codable { var id: String; var name: String }
 
-let database = try Database(for: Item.self)                // Application Support/database.sqlite
-let other = try Database(for: [Item.self], url: someURL)   // your own file
-let scratch = try Database(for: Item.self, url: nil)       // in memory
+let database = try Database(for: Item.self)   // Database.rootURL: Application Support/<bundle id>/Database/
 ```
 
-Each type's `JSONSchema` is kept in memory as `database.schemas`, keyed by the type's name.
+Every change names a `Database.Storage`, which defaults to `.default`. Each store is its own SQLite file in
+that folder: `_default.sqlite` for the default store, and the hex of the name's UTF-8 bytes for each named one,
+such as `store: "Work"` in `576f726b.sqlite`. Names are kept exactly, so one can match a server zone's name, and
+`database.url(for:)` gives any store's file. `.inMemory` keeps values in memory only, and a sync engine never
+sees them. A store name is 1 to 124 UTF-8 bytes.
+
+Each registered type's `JSONSchema` is kept in memory.
 A stored value the current type cannot decode is treated as missing.
 
-### Saving from a server
+### Saving
+
+The app saves insertions and removals of its values:
 
 ```swift
-database.mergeStrategy = .ours   // the default
-try database.save(downloaded: responseBody, type: "Item", tag: eTag, partition: "zoneA")
+try database.save([.insert(note), .remove(oldNote)])
 ```
 
-The JSON's `"id"` identifies the value. When the stored value has unsynced local changes, the two merge:
-a registered type, and each of its properties that conforms to `Mergeable`, settles conflicts by its own
-rules, and anything left keeps the `mergeStrategy` side. Only SQLite errors throw. Invalid JSON, a missing
-`"id"` or JSON the type cannot read is logged instead.
+A sync engine saves what the server sent:
+
+```swift
+try database.save(server: [.insert(type: "Note", key: "42", store: "zone-a", json: body, tag: eTag)])
+```
+
+When a server value meets unsynced local changes, the two merge: a registered type, and each of its
+properties that conforms to `Mergeable`, settles conflicts by its own rules, and anything left keeps the
+`mergeStrategy` side.
+
+Only SQLite errors throw. Everything else is handled silently and logged:
+
+- A body that is not a JSON object is ignored. From a server, its tag is still kept, so the next upload
+  does not conflict.
+- A server value with no `"id"`, or another one, is saved under the server's key.
+- A server value the registered type cannot read, such as an older or newer version's, is saved and merged.
+- Stored data that cannot be read gives way: the server's value wins, and an app edit is saved as new.
+- An app edit keeps top-level keys its registered type does not declare, so an older app never removes a
+  newer version's data.
 
 `Database` is a `Sendable` class whose calls are synchronous. A `Mutex` gives one caller at a time
 exclusive use of the connection, so it can be shared across threads and tasks.

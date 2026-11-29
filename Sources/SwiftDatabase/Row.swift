@@ -1,0 +1,69 @@
+public import Foundation
+import Versioning
+
+extension Database {
+    /// One stored value, as the database hands it to a sync engine inside a `Change`.
+    ///
+    /// Only the database and `Change` build rows, so a row's bookkeeping always matches its data.
+    public struct Row: Identifiable, Sendable, Hashable {
+        /// Where a value is stored: its type, its key and its store.
+        public struct ID: Sendable, Hashable {
+            /// The registered type's name, such as `"Item"`.
+            public let type: String
+            /// The text of the value's `"id"`.
+            public let key: String
+            /// Where the value is kept, such as a store for one server zone.
+            public let store: Database.Storage
+
+            /// The location of the value with `key` of `type` in `store`.
+            init(type: String, key: String, store: Database.Storage = .default) {
+                self.type = type
+                self.key = key
+                self.store = store
+            }
+        }
+
+        public let id: ID
+        /// The value encoded as JSON, or `nil` when it was deleted.
+        public let json: Data?
+        /// Opaque bytes from the server, such as an eTag or sync metadata, or `nil` when there are none.
+        public let tag: Data?
+        init(id: ID, json: Data?, tag: Data?) {
+            self.id = id
+            self.json = json
+            self.tag = tag
+        }
+    }
+}
+
+extension Database.Row {
+    /// A row from the app for `value` in `store`.
+    ///
+    /// The key is read back from the encoded `"id"`, so it always matches the stored JSON.
+    ///
+    /// - Precondition: `value` encodes as a JSON object whose `"id"` is a string or a number.
+    init<T: Codable & Identifiable>(_ value: T, store: Database.Storage = .default) {
+        let json: Data
+        do { json = try JSONEncoder().encode(value) } catch { preconditionFailure("Cannot encode \(T.self): \(error)") }
+        guard let key = JSONRepresentation(data: json)?["id"]?.key else {
+            preconditionFailure("\(T.self) does not encode its id as a string or number under \"id\"")
+        }
+        self.init(id: ID(type: String(describing: T.self), key: key, store: store), json: json, tag: nil)
+    }
+}
+
+extension JSONRepresentation {
+    /// The JSON `data` parses to, or `nil` when it is not valid JSON.
+    init?(data: Data) {
+        guard let value = try? JSONDecoder().decode(JSONRepresentation.self, from: data) else { return nil }
+        self = value
+    }
+
+    /// The text of an `"id"`: a string as is, or a number as written.
+    var key: String? {
+        switch self {
+        case .string(let text), .number(let text): text
+        default: nil
+        }
+    }
+}
