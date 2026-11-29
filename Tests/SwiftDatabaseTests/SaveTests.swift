@@ -519,7 +519,7 @@ struct SaveTests {
         #expect(try database.pending(in: .default).count == 1)
     }
 
-    @Test func appSavesOverAnUnregisteredOrNeverSyncedValueStillApply() throws {
+    @Test func appSavesOverAnUnregisteredValueStillApply() throws {
         let unregistered = try Database(root: nil)
         try unregistered.save(server: [server(#"{"id":"1","title":7}"#, tag: tag)])
         try unregistered.save([.insert(Note(id: "1", title: "B"))])
