@@ -67,7 +67,7 @@ changed in one store since a token, handing over each page with the token that c
 
 ```swift
 struct NotesServer: SyncableServer {
-    func fetch(since token: Date?, in storage: Database.Storage,
+    func fetch(_ types: [String], since token: Date?, in storage: Database.Storage,
                batch: @Sendable ([Database.Change], Date) throws -> Void) async throws { ... }
 
     func send(_ changes: [Database.Change], in storage: Database.Storage,
@@ -96,7 +96,7 @@ never merged twice. A change the server leaves out stays pending for the next sy
 ```swift
 import SwiftDatabaseCloudKit
 
-let database = try Database(for: Note.self, server: PublicCKServer(for: Note.self))
+let database = try Database(for: Note.self, server: PublicCKServer())
 try await database.sync()
 ```
 

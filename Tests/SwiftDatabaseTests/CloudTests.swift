@@ -46,7 +46,7 @@ private final class FakeCloud: SyncableServer {
 
     static func tag(_ version: Int) -> Data { Data("v\(version)".utf8) }
 
-    func fetch(since token: Int?, in storage: Database.Storage, batch: @Sendable ([Database.Change], Int) throws -> Void) async throws {
+    func fetch(_ types: [String], since token: Int?, in storage: Database.Storage, batch: @Sendable ([Database.Change], Int) throws -> Void) async throws {
         let (changes, latest) = state.withLock { state -> ([Database.Change], Int) in
             state.fetches += 1
             let changed = state.records.filter { $0.key.store == storage && $0.value.sequence > (token ?? 0) }

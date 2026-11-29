@@ -18,7 +18,7 @@ private final class PagedServer: SyncableServer {
         self.failingPage = failingPage
     }
 
-    func fetch(since token: Int?, in storage: Database.Storage, batch: @Sendable ([Database.Change], Int) throws -> Void) async throws {
+    func fetch(_ types: [String], since token: Int?, in storage: Database.Storage, batch: @Sendable ([Database.Change], Int) throws -> Void) async throws {
         fetches.withLock { $0.append((storage, token)) }
         let pages = pages[storage] ?? []
         for number in (token ?? 0)..<pages.count {
@@ -38,7 +38,7 @@ private final class PagedServer: SyncableServer {
 
 /// A server whose token is text, to stand in for a token from another server type.
 private struct TextServer: SyncableServer {
-    func fetch(since token: String?, in storage: Database.Storage, batch: @Sendable ([Database.Change], String) throws -> Void) async throws {}
+    func fetch(_ types: [String], since token: String?, in storage: Database.Storage, batch: @Sendable ([Database.Change], String) throws -> Void) async throws {}
     func send(_ changes: [Database.Change], in storage: Database.Storage, batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {}
 }
 

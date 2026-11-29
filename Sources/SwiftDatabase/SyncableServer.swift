@@ -13,11 +13,15 @@ public protocol SyncableServer: Sendable {
 
     /// Fetches what changed in `storage` since `token`, or everything when `token` is `nil`.
     ///
+    /// `types` names every type the database registered, such as `"Note"`, sorted, for a server that must ask for
+    /// each type separately. A server that sends every type at once can ignore it.
+    ///
     /// Hand each page to `batch` in order, with the token that covers everything up to and including that page.
     /// The database saves the page and its token together, so a fetch that stops partway resumes after the last
     /// page saved. A page may be empty, which still moves the token forward. Return once caught up, and throw
     /// when the server fails. Rethrow an error from `batch`, which means the page was not saved.
     func fetch(
+        _ types: [String],
         since token: Token?,
         in storage: Database.Storage,
         batch: @Sendable ([Database.Change], Token) throws -> Void
