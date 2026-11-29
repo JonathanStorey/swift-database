@@ -37,6 +37,7 @@ struct DatabaseTests {
     @Test func keepsItsServer() throws {
         struct Server: SyncableServer {
             func fetch(since token: Date?, in storage: Database.Storage, batch: @Sendable ([Database.Change], Date) throws -> Void) async throws {}
+            func send(_ changes: [Database.Change], in storage: Database.Storage, batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {}
         }
         #expect(try Database(root: nil).server == nil)
         #expect(try Database(root: nil, server: Server()).server is Server)

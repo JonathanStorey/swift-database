@@ -194,6 +194,77 @@ extension Database {
         try connection.replace(row.id, tag: row.tag, value: value.storedText, revert: revert?.text)
     }
 
+    /// Every change in `storage` the server has not confirmed, as it is sent: an insertion of each pending value
+    /// and a removal of each local deletion, with its stored tag.
+    func pending(in storage: Storage) throws(Error) -> [Change] {
+        guard storage != .inMemory, let store = try store(ifExists: storage) else { return [] }
+        let rows = try store.connection.withLock { (connection) throws(Error) in
+            try connection.execute(#"""
+                SELECT type, key, CASE WHEN tag IS NULL THEN NULL ELSE hex(tag) END, value
+                FROM "values" WHERE revert IS NOT NULL ORDER BY type, key
+                """#)
+        }
+        return rows.compactMap { columns -> Change? in
+            guard let type = columns[0], let key = columns[1] else { return nil }
+            let id = Row.ID(type: type, key: key, store: storage)
+            let tag = columns[2].flatMap(Data.init(hex:))
+            guard let value = columns[3] else { return .remove(Row(id: id, json: nil, tag: tag)) }
+            return .insert(Row(id: id, json: Data(value.utf8), tag: tag))
+        }
+    }
+
+    /// Saves the server's confirmation of each change in `sent` that `tags` names, with its new tag, in one
+    /// transaction.
+    ///
+    /// The server now holds exactly what was sent, so it becomes the last synced value. An edit the app made while
+    /// the upload was in flight stays pending against it, so it is sent next and never merged twice.
+    func confirm(_ tags: [Row.ID: Data?], sent: [Row.ID: Change], in storage: Storage) throws(Error) {
+        guard !tags.isEmpty, let store = try store(ifExists: storage) else { return }
+        try store.connection.withLock { (connection) throws(Error) in
+            try connection.transaction { (connection) throws(Error) in
+                for (id, tag) in tags {
+                    guard let change = sent[id] else {
+                        log("confirmed but never sent, ignored", for: id)
+                        continue
+                    }
+                    try confirm(change, tag: tag, in: connection)
+                }
+            }
+        }
+    }
+
+    /// Makes what `change` sent the last synced value, with the server's `tag`.
+    private func confirm(_ change: Change, tag: Data?, in connection: borrowing Connection) throws(Error) {
+        let id = change.row.id
+        // What the server now holds: the sent value, or nothing after a removal.
+        let theirs: JSONRepresentation
+        switch change {
+        case .insert(let row):
+            guard let value = row.json.flatMap(JSONRepresentation.init(object:)) else {
+                return log("sent value is not a JSON object, left pending", for: id)
+            }
+            theirs = value
+        case .remove:
+            theirs = .null
+        }
+        guard let stored = try connection.stored(id) else {
+            // A value that never synced and was removed during the upload: the server's new copy must go next.
+            guard theirs != .null else { return }
+            return try connection.replace(id, tag: tag, value: nil, revert: theirs.difference(from: .null).text)
+        }
+        guard let current = stored.current else {
+            log("unreadable stored value replaced by the confirmed one", for: id)
+            return try connection.replace(id, tag: tag, value: theirs.storedText, revert: nil)
+        }
+        if current == theirs {
+            // In sync: a confirmed removal leaves nothing behind.
+            if theirs == .null { return try connection.delete(id) }
+            return try connection.replace(id, tag: tag, value: stored.value, revert: nil)
+        }
+        // Edited during the upload. After a removal the server has no record, so no tag applies.
+        try connection.replace(id, tag: theirs == .null ? nil : tag, value: stored.value, revert: theirs.difference(from: current).text)
+    }
+
     /// Reports a problem with one item, in the form `(type: "Item", id: "42", store: "work") message`.
     func log(_ message: String, for id: Row.ID) {
         log("(type: \"\(id.type)\", id: \"\(id.key)\", store: \(id.store.logText)) \(message)")
@@ -316,5 +387,20 @@ private extension JSONDifference {
         encoder.outputFormatting = .sortedKeys
         guard !isEmpty, let data = try? encoder.encode(self) else { return nil }
         return String(decoding: data, as: UTF8.self)
+    }
+}
+
+private extension Data {
+    /// The bytes `hex` spells, two hex digits each, or `nil` when it is not hex.
+    init?(hex: String) {
+        let digits = Array(hex.utf8)
+        guard digits.count.isMultiple(of: 2) else { return nil }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(digits.count / 2)
+        for index in stride(from: 0, to: digits.count, by: 2) {
+            guard let byte = UInt8(String(decoding: digits[index...index + 1], as: UTF8.self), radix: 16) else { return nil }
+            bytes.append(byte)
+        }
+        self.init(bytes)
     }
 }

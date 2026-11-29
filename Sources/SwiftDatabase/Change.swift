@@ -2,10 +2,7 @@ public import Foundation
 import Versioning
 
 extension Database {
-    /// One insertion or removal, saved by the app or a sync engine, or handed to a sync engine to send.
-    ///
-    /// A sync engine hands back the change it was given, with the server's new `tag` set on its row,
-    /// once the server accepts it.
+    /// One insertion or removal, saved by the app or a server, or handed to a server to send.
     public enum Change: Sendable, Hashable {
         /// Adds a value, or replaces the one with the same ID.
         case insert(Row)

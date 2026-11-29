@@ -29,6 +29,8 @@ private final class PagedServer: SyncableServer {
         try batch([], pages.count)
     }
 
+    func send(_ changes: [Database.Change], in storage: Database.Storage, batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {}
+
     func tokens(in storage: Database.Storage) -> [Int?] {
         fetches.withLock { $0.filter { $0.storage == storage }.map(\.token) }
     }
@@ -37,6 +39,7 @@ private final class PagedServer: SyncableServer {
 /// A server whose token is text, to stand in for a token from another server type.
 private struct TextServer: SyncableServer {
     func fetch(since token: String?, in storage: Database.Storage, batch: @Sendable ([Database.Change], String) throws -> Void) async throws {}
+    func send(_ changes: [Database.Change], in storage: Database.Storage, batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {}
 }
 
 private func note(_ key: String, in storage: Database.Storage) -> Database.Change {

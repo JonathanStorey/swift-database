@@ -2,17 +2,21 @@ import Foundation
 import Synchronization
 
 extension Database {
-    /// Brings `storage`, or every store when `nil`, up to date with the server, fetching stores in parallel.
+    /// Brings `storage`, or every store when `nil`, up to date with the server, syncing stores in parallel.
     ///
-    /// Each store fetches since its own saved token. Every page is saved with its token as it arrives, so when one
-    /// store fails and the rest are cancelled, the next sync resumes each one where it stopped. Does nothing without
-    /// a server, and never fetches `.inMemory`.
+    /// Each store fetches since its own saved token, then sends every change the server has not confirmed. Fetching
+    /// first means each upload carries the server's latest tag. Every page and every confirmation is saved as it
+    /// arrives, so when one store fails and the rest are cancelled, the next sync resumes each one where it stopped.
+    /// Does nothing without a server, and never syncs `.inMemory`.
     public func sync(in storage: Storage? = nil) async throws {
         guard let server else { return }
         let fetched = (storage.map { [$0] } ?? storages()).filter { $0 != .inMemory }
         try await withThrowingTaskGroup(of: Void.self) { group in
             for each in fetched {
-                group.addTask { try await server.fetch(into: self, in: each) }
+                group.addTask {
+                    try await server.fetch(into: self, in: each)
+                    try await server.send(from: self, in: each)
+                }
             }
             try await group.waitForAll()
         }
@@ -53,6 +57,16 @@ extension SyncableServer {
         let token = try database.token(Token.self, in: storage)
         try await fetch(since: token, in: storage) { changes, newToken in
             try database.save(server: changes, token: newToken, in: storage)
+        }
+    }
+
+    /// Sends every change in `storage` the server has not confirmed, and saves each confirmation as it arrives.
+    func send(from database: Database, in storage: Database.Storage) async throws {
+        let changes = try database.pending(in: storage)
+        guard !changes.isEmpty else { return }
+        let sent = Dictionary(changes.map { ($0.row.id, $0) }, uniquingKeysWith: { $1 })
+        try await send(changes, in: storage) { tags in
+            try database.confirm(tags, sent: sent, in: storage)
         }
     }
 }

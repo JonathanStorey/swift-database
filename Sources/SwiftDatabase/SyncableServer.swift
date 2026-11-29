@@ -1,3 +1,5 @@
+public import Foundation
+
 /// A server a `Database` syncs with, such as CloudKit or a REST API.
 ///
 /// The app never calls a server directly. It calls `Database.sync(in:)`, and the database calls the server with the
@@ -19,5 +21,17 @@ public protocol SyncableServer: Sendable {
         since token: Token?,
         in storage: Database.Storage,
         batch: @Sendable ([Database.Change], Token) throws -> Void
+    ) async throws
+
+    /// Uploads `changes` in `storage`, every change there the server has not confirmed yet.
+    ///
+    /// Batch, order and retry them however the server needs. Hand each accepted batch to `batch`, with each
+    /// change's new tag, or `nil` for a server without tags, so it is saved before the next one goes. Leave out a
+    /// change the server rejected, such as one that conflicts: it stays pending, the next fetch merges the server's
+    /// value, and the next sync sends it again. Throw when the server fails.
+    func send(
+        _ changes: [Database.Change],
+        in storage: Database.Storage,
+        batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void
     ) async throws
 }
