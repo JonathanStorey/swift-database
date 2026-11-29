@@ -27,7 +27,7 @@ struct Connection: ~Copyable {
 
 extension Connection {
     /// Turns on write-ahead logging, which lets most commits skip waiting for the disk,
-    /// and creates the table that holds every stored value.
+    /// and creates the tables that hold every stored value and the server's token.
     ///
     /// - `type`: the registered type's name.
     /// - `key`: the text of the value's `"id"`.
@@ -48,6 +48,8 @@ extension Connection {
             ) STRICT, WITHOUT ROWID
             """)
         try execute(#"CREATE INDEX IF NOT EXISTS values_revert ON "values" (type) WHERE revert IS NOT NULL"#)
+        // The server's token for this store, encoded as JSON: at most one row.
+        try execute("CREATE TABLE IF NOT EXISTS token (id INTEGER PRIMARY KEY CHECK (id = 0), value TEXT NOT NULL) STRICT")
     }
 
     /// Runs one SQL statement with `arguments` bound in order and returns its rows as text.

@@ -59,6 +59,27 @@ Only SQLite errors throw. Everything else is handled silently and logged:
 - An app edit keeps top-level keys its registered type does not declare, so an older app never removes a
   newer version's data.
 
+### Syncing
+
+A server conforms to `SyncableServer`: it picks a `Token`, its bookmark for what it has already sent, and fetches
+what changed in one store since a token, handing over each page with the token that covers it.
+
+```swift
+struct NotesServer: SyncableServer {
+    func fetch(since token: Date?, in storage: Database.Storage,
+               changes: @Sendable ([Database.Change], Date) throws -> Void) async throws { ... }
+}
+
+let database = try Database(for: Note.self, server: NotesServer())
+try await database.sync()                 // every store, in parallel
+try await database.sync(in: "zone-a")     // one store
+```
+
+The app never handles tokens. Each store keeps its server's latest token inside its own file, saved in the same
+transaction as the page it covers, so a sync that stops partway resumes where it left off, even after relaunch. A
+token that no longer decodes, such as one from another server type, is logged and fetches everything again.
+`removeAll` forgets it too.
+
 `Database` is a `Sendable` class whose calls are synchronous. A `Mutex` gives one caller at a time
 exclusive use of the connection, so it can be shared across threads and tasks.
 

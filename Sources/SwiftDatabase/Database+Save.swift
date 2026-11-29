@@ -37,8 +37,9 @@ extension Database {
     /// Without values kept, each store's file is deleted along with SQLite's `-wal` and `-shm` files, as a sync
     /// engine needs after an account change or a deleted zone. A store opens empty when next used.
     ///
-    /// Keeping values clears every tag, makes every value pending as new, and drops local deletions, since the
-    /// server has nothing left for them to delete, as a sync engine needs after CloudKit's encrypted data reset.
+    /// Keeping values clears every tag and the server's token, makes every value pending as new, and drops local
+    /// deletions, since the server has nothing left for them to delete, as a sync engine needs after CloudKit's
+    /// encrypted data reset.
     public func removeAll(keepingValues: Bool, in storage: Storage? = nil) throws(Error) {
         for each in storage.map({ [$0] }) ?? storages() {
             if keepingValues { try forgetServer(in: each) } else { try removeFiles(of: each) }
@@ -50,6 +51,7 @@ extension Database {
         guard let store = try store(ifExists: storage) else { return }
         try store.connection.withLock { (connection) throws(Error) in
             try connection.transaction { (connection) throws(Error) in
+                try connection.execute("DELETE FROM token")
                 for columns in try connection.execute(#"SELECT type, key, value FROM "values""#) {
                     guard let type = columns[0], let key = columns[1] else { continue }
                     let id = Row.ID(type: type, key: key, store: storage)
@@ -64,11 +66,12 @@ extension Database {
         }
     }
 
-    /// Saves `changes` with one transaction per store, in the order each store first appears.
+    /// Saves `changes` with one transaction per store, in the order each store first appears, and `token`'s text in
+    /// the same transaction as its store's changes.
     ///
     /// When one store fails, those before it stay saved. Saving the same changes again is harmless, so a sync
     /// engine that retries the whole batch ends in the same state.
-    private func save(_ changes: [Change], fromServer: Bool) throws(Error) {
+    func save(_ changes: [Change], fromServer: Bool, token: (text: String, storage: Storage)? = nil) throws(Error) {
         let favoring = mergeStrategy
         var storages: [Storage] = [], groups: [Storage: [Change]] = [:]
         for change in changes {
@@ -76,13 +79,17 @@ extension Database {
             if groups[storage] == nil { storages.append(storage) }
             groups[storage, default: []].append(change)
         }
+        // An empty page still moves the token forward.
+        if let token, groups[token.storage] == nil { storages.append(token.storage) }
         for storage in storages {
             let changes = groups[storage] ?? []
-            let inserts = changes.contains { if case .insert = $0 { true } else { false } }
+            let tokenText = token?.storage == storage ? token?.text : nil
+            let inserts = tokenText != nil || changes.contains { if case .insert = $0 { true } else { false } }
             // Removals alone never create a store's file.
             guard let store = try inserts ? self.store(storage) : self.store(ifExists: storage) else { continue }
             try store.connection.withLock { (connection) throws(Error) in
                 try connection.transaction { (connection) throws(Error) in
+                    if let tokenText { try connection.execute("INSERT OR REPLACE INTO token (id, value) VALUES (0, ?)", [tokenText]) }
                     for change in changes {
                         switch change {
                         case .insert(let row):
@@ -189,7 +196,15 @@ extension Database {
 
     /// Reports a problem with one item, in the form `(type: "Item", id: "42", store: "work") message`.
     func log(_ message: String, for id: Row.ID) {
-        let text = "(type: \"\(id.type)\", id: \"\(id.key)\", store: \(id.store.logText)) \(message)"
+        log("(type: \"\(id.type)\", id: \"\(id.key)\", store: \(id.store.logText)) \(message)")
+    }
+
+    /// Reports a problem with one store, in the form `(store: "work") message`.
+    func log(_ message: String, in storage: Storage) {
+        log("(store: \(storage.logText)) \(message)")
+    }
+
+    private func log(_ text: String) {
         #if canImport(os)
         logger.debug("\(text, privacy: .public)")
         #else
