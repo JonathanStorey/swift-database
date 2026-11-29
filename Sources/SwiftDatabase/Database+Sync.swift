@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 extension Database {
     /// Brings `storage`, or every store when `nil`, up to date with the server, fetching stores in parallel.
