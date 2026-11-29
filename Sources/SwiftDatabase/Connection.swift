@@ -30,7 +30,6 @@ extension Connection {
     /// and creates the table that holds every stored value.
     ///
     /// - `type`: the registered type's name.
-    /// - `partition`: an app-defined grouping, such as a server zone. Part of the row's identity, `''` when none.
     /// - `key`: the text of the value's `"id"`.
     /// - `tag`: optional opaque bytes, such as an eTag or sync metadata.
     /// - `value`: the value encoded as JSON, or `NULL` for a deleted value whose deletion has not synced yet.
@@ -41,12 +40,11 @@ extension Connection {
         try execute("""
             CREATE TABLE IF NOT EXISTS "values" (
                 type TEXT NOT NULL,
-                partition TEXT NOT NULL DEFAULT '',
                 key TEXT NOT NULL,
                 tag BLOB,
                 value TEXT,
                 revert TEXT,
-                PRIMARY KEY (type, partition, key)
+                PRIMARY KEY (type, key)
             ) STRICT, WITHOUT ROWID
             """)
         try execute(#"CREATE INDEX IF NOT EXISTS values_revert ON "values" (type) WHERE revert IS NOT NULL"#)

@@ -33,45 +33,70 @@ extension Database {
     /// Up to `limit` changes that have not synced, or all of them when `limit` is `nil`, ready for a sync engine
     /// to send.
     public func pendingChanges(limit: Int? = nil) throws(Error) -> [Change] {
-        try execute(#"""
-            SELECT type, partition, key, CASE WHEN tag IS NULL THEN NULL ELSE hex(tag) END, value, revert
-            FROM "values" WHERE revert IS NOT NULL LIMIT \#(limit ?? -1)
-            """#)
-            .compactMap { columns in
-                guard let type = columns[0], let partition = columns[1], let key = columns[2],
-                      let revert = columns[5].flatMap(JSONDifference.init(text:)) else { return nil }
+        var changes: [Change] = []
+        for name in partitionNames() {
+            let remaining = limit.map { $0 - changes.count } ?? -1
+            if remaining == 0 { break }
+            guard let partition = try self.partition(ifExists: name) else { continue }
+            let rows = try partition.connection.withLock { (connection) throws(Error) in
+                try connection.execute(#"""
+                    SELECT type, key, CASE WHEN tag IS NULL THEN NULL ELSE hex(tag) END, value, revert
+                    FROM "values" WHERE revert IS NOT NULL LIMIT \#(remaining)
+                    """#)
+            }
+            changes += rows.compactMap { columns in
+                guard let type = columns[0], let key = columns[1],
+                      let revert = columns[4].flatMap(JSONDifference.init(text:)) else { return nil }
                 let row = Row(
-                    id: Row.ID(type: type, key: key, in: partition.isEmpty ? nil : partition),
-                    json: columns[4].map { Data($0.utf8) },
-                    tag: columns[3].flatMap(Data.init(hex:)),
+                    id: Row.ID(type: type, key: key, in: name),
+                    json: columns[3].map { Data($0.utf8) },
+                    tag: columns[2].flatMap(Data.init(hex:)),
                     revert: revert
                 )
                 return row.json == nil ? .remove(row) : .insert(row)
             }
+        }
+        return changes
     }
 
+    /// Saves `changes` with one transaction per partition, in the order each partition first appears.
+    ///
+    /// When one partition fails, those before it stay saved. Saving the same changes again is harmless, so a sync
+    /// engine that retries the whole batch ends in the same state.
     private func save(_ changes: [Change], fromServer: Bool) throws(Error) {
         let favoring = mergeStrategy
-        try connection.withLock { (connection) throws(Error) in
-            try connection.transaction { (connection) throws(Error) in
-                for change in changes {
-                    switch change {
-                    case .insert(let row):
-                        guard let json = row.json else { preconditionFailure("An insertion has no JSON") }
-                        if row.isPending {
-                            try confirm(row, sent: json, in: connection)
-                        } else if fromServer {
-                            try merge(row, json: json, favoring: favoring, in: connection)
-                        } else {
-                            try store(row, json: json, in: connection)
-                        }
-                    case .remove(let row):
-                        if row.isPending {
-                            try confirmRemoval(of: row, in: connection)
-                        } else if fromServer {
-                            try connection.delete(row.id)
-                        } else {
-                            try remove(row, in: connection)
+        var names: [String?] = [], groups: [String?: [Change]] = [:]
+        for change in changes {
+            let name = change.row.id.partition
+            if groups[name] == nil { names.append(name) }
+            groups[name, default: []].append(change)
+        }
+        for name in names {
+            let changes = groups[name] ?? []
+            let inserts = changes.contains { if case .insert = $0 { true } else { false } }
+            // Removals alone never create a partition's file.
+            guard let partition = try inserts ? self.partition(name) : self.partition(ifExists: name) else { continue }
+            try partition.connection.withLock { (connection) throws(Error) in
+                try connection.transaction { (connection) throws(Error) in
+                    for change in changes {
+                        switch change {
+                        case .insert(let row):
+                            guard let json = row.json else { preconditionFailure("An insertion has no JSON") }
+                            if row.isPending {
+                                try confirm(row, sent: json, in: connection)
+                            } else if fromServer {
+                                try merge(row, json: json, favoring: favoring, in: connection)
+                            } else {
+                                try store(row, json: json, in: connection)
+                            }
+                        case .remove(let row):
+                            if row.isPending {
+                                try confirmRemoval(of: row, in: connection)
+                            } else if fromServer {
+                                try connection.delete(row.id)
+                            } else {
+                                try remove(row, in: connection)
+                            }
                         }
                     }
                 }
@@ -190,34 +215,34 @@ private struct Stored {
 }
 
 private extension Connection {
-    /// The identity of `id` as statement arguments.
+    /// The identity of `id` within its partition as statement arguments.
     func arguments(_ id: Database.Row.ID) -> [(any Sendable)?] {
-        [id.type, id.partition ?? "", id.key]
+        [id.type, id.key]
     }
 
     func stored(_ id: Database.Row.ID) throws(Database.Error) -> Stored? {
-        try execute(#"SELECT value, revert FROM "values" WHERE type = ? AND partition = ? AND key = ?"#, arguments(id))
+        try execute(#"SELECT value, revert FROM "values" WHERE type = ? AND key = ?"#, arguments(id))
             .first.map { Stored(value: $0[0], revert: $0[1]) }
     }
 
     /// Stores `value` and `revert`, keeping any stored tag.
     func update(_ id: Database.Row.ID, value: String?, revert: String?) throws(Database.Error) {
         try execute(#"""
-            INSERT INTO "values" (type, partition, key, value, revert) VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT (type, partition, key) DO UPDATE SET value = excluded.value, revert = excluded.revert
+            INSERT INTO "values" (type, key, value, revert) VALUES (?, ?, ?, ?)
+            ON CONFLICT (type, key) DO UPDATE SET value = excluded.value, revert = excluded.revert
             """#, arguments(id) + [value, revert])
     }
 
     /// Stores `tag`, `value` and `revert`.
     func replace(_ id: Database.Row.ID, tag: Data?, value: String?, revert: String?) throws(Database.Error) {
         try execute(
-            #"INSERT OR REPLACE INTO "values" (type, partition, key, tag, value, revert) VALUES (?, ?, ?, ?, ?, ?)"#,
+            #"INSERT OR REPLACE INTO "values" (type, key, tag, value, revert) VALUES (?, ?, ?, ?, ?)"#,
             arguments(id) + [tag, value, revert]
         )
     }
 
     func delete(_ id: Database.Row.ID) throws(Database.Error) {
-        try execute(#"DELETE FROM "values" WHERE type = ? AND partition = ? AND key = ?"#, arguments(id))
+        try execute(#"DELETE FROM "values" WHERE type = ? AND key = ?"#, arguments(id))
     }
 }
 

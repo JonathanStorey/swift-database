@@ -19,10 +19,14 @@ import SwiftDatabase
 
 struct Item: Codable { var id: String; var name: String }
 
-let database = try Database(for: Item.self)                // Application Support/database.sqlite
+let database = try Database(for: Item.self)                // Application Support/<bundle id>/Database/
 let other = try Database(for: [Item.self], url: someURL)   // your own file
 let scratch = try Database(for: Item.self, url: nil)       // in memory
 ```
+
+Each partition is its own SQLite file in that folder: `_default.sqlite` for the default partition and
+`<name>.sqlite` for each named one. A partition name is 1 to 100 lowercase letters, digits, `-` or `_`, and
+cannot start with `_`.
 
 Each type's `JSONSchema` is kept in memory as `database.schemas`, keyed by the type's name.
 A stored value the current type cannot decode is treated as missing.

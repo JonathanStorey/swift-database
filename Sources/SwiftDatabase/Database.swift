@@ -5,10 +5,15 @@ public import Versioning
 
 /// A SQLite database that stores Swift values.
 ///
-/// Every call is synchronous. A `Mutex` gives one caller at a time exclusive use of the connection,
+/// Each partition is its own SQLite file in one folder, so partitions never block or slow each other.
+///
+/// Every call is synchronous. A `Mutex` gives one caller at a time exclusive use of each partition's connection,
 /// so a `Database` can be shared freely across threads and tasks.
 public final class Database: Sendable {
-    let connection: Mutex<Connection>
+    /// The folder holding one file per partition, or `nil` in memory.
+    let folder: URL?
+    /// Each open partition's connection, keyed by name, with `nil` for the default partition.
+    let partitions = Mutex<[String?: Partition]>([:])
     /// The schema of each registered type, keyed by type name.
     public let schemas: Schemas
     /// Each registered type's merge, keyed by type name. It knows the type's schema, its `Mergeable` values
@@ -16,31 +21,34 @@ public final class Database: Sendable {
     let merges: [String: DefaultMerge<JSONRepresentation>]
     let strategy = Mutex(KeepMerge<JSONRepresentation>.ours)
 
-    /// Opens the database at `url`, or an in-memory database when `url` is `nil`,
-    /// and registers `types`.
+    /// Opens the database in the folder at `url`, or in memory when `url` is `nil`, and registers `types`.
     ///
-    /// The default is `database.sqlite` in Application Support, inside a folder named for the app's bundle
-    /// identifier when it has one, since Application Support is shared by every app on macOS without a sandbox.
+    /// The default partition is `_default.sqlite`, and each named partition is `<name>.sqlite`. The default folder
+    /// is `Database` in Application Support, inside a folder named for the app's bundle identifier when it has one,
+    /// since Application Support is shared by every app on macOS without a sandbox.
     ///
     /// Schemas live only in memory. A stored value the current type cannot decode is treated as missing.
     public init(
         for types: [any Codable.Type],
         url: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appending(path: "\(Bundle.main.bundleIdentifier.map { $0 + "/" } ?? "")database.sqlite")
+            .appending(path: "\(Bundle.main.bundleIdentifier.map { $0 + "/" } ?? "")Database")
     ) throws(Error) {
         schemas = try types.schemas()
         merges = types.merges()
-        let connection = try Connection(path: url.databasePath())
-        try connection.configure()
-        self.connection = Mutex(connection)
+        if let url {
+            do { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) } catch {
+                throw Error(code: SQLITE_CANTOPEN, message: "\(error)")
+            }
+        }
+        folder = url
+        _ = try partition(nil)
     }
 
-    /// Opens the database at `url`, or an in-memory database when `url` is `nil`,
-    /// and registers `types`.
+    /// Opens the database in the folder at `url`, or in memory when `url` is `nil`, and registers `types`.
     public convenience init(
         for types: any Codable.Type...,
         url: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appending(path: "\(Bundle.main.bundleIdentifier.map { $0 + "/" } ?? "")database.sqlite")
+            .appending(path: "\(Bundle.main.bundleIdentifier.map { $0 + "/" } ?? "")Database")
     ) throws(Error) {
         try self.init(for: types, url: url)
     }
@@ -66,10 +74,10 @@ extension Database {
         public let message: String
     }
 
-    /// Runs one SQL statement with `arguments` bound in order and returns its rows.
+    /// Runs one SQL statement with `arguments` bound in order in `partition`, and returns its rows.
     @discardableResult
-    func execute(_ sql: String, _ arguments: [(any Sendable)?] = []) throws(Error) -> [[String?]] {
-        try connection.withLock { (connection) throws(Error) in
+    func execute(_ sql: String, _ arguments: [(any Sendable)?] = [], in partition: String? = nil) throws(Error) -> [[String?]] {
+        try self.partition(partition).connection.withLock { (connection) throws(Error) in
             try connection.execute(sql, arguments)
         }
     }
@@ -98,18 +106,5 @@ private extension [any Codable.Type] {
     /// Each type's merge, keyed by type name.
     func merges() -> [String: DefaultMerge<JSONRepresentation>] {
         reduce(into: [:]) { merges, type in merges[String(describing: type)] = DefaultMerge<JSONRepresentation>(for: type) }
-    }
-}
-
-private extension URL? {
-    /// The path SQLite opens: `:memory:` for `nil`, otherwise the file path after creating its folder.
-    func databasePath() throws(Database.Error) -> String {
-        guard let self else { return ":memory:" }
-        do {
-            try FileManager.default.createDirectory(at: self.deletingLastPathComponent(), withIntermediateDirectories: true)
-        } catch {
-            throw Database.Error(code: SQLITE_CANTOPEN, message: "\(error)")
-        }
-        return self.path(percentEncoded: false)
     }
 }

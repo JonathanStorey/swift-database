@@ -12,11 +12,15 @@ extension Database {
             public let type: String
             /// The text of the value's `"id"`.
             public let key: String
-            /// An app-defined grouping, such as a server zone, or `nil` for the default partition.
+            /// An app-defined grouping, such as a server zone, or `nil` for the default partition. Each partition is
+            /// its own file.
             public let partition: String?
 
             /// The location of the value with `key` of `type` in `partition`, or in the default partition when `nil`.
+            ///
+            /// - Precondition: `partition` is 1 to 100 lowercase letters, digits, `-` or `_`, not starting with `_`.
             init(type: String, key: String, in partition: String? = nil) {
+                precondition(partition?.isPartitionName ?? true, "Invalid partition name: \(partition ?? "")")
                 self.type = type
                 self.key = key
                 self.partition = partition

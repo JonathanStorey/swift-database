@@ -15,6 +15,13 @@ extension Database {
 }
 
 extension Database.Change {
+    /// The row this change inserts or removes.
+    var row: Database.Row {
+        switch self {
+        case .insert(let row), .remove(let row): row
+        }
+    }
+
     /// Inserts `value` from the app into `partition`, or the default partition when `nil`.
     ///
     /// - Precondition: `value` encodes as a JSON object whose `"id"` is a string or a number.

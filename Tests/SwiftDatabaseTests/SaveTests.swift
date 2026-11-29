@@ -40,8 +40,8 @@ struct SaveTests {
     @Test func savesPartitionAndEmptyTag() throws {
         let database = try Database(url: nil)
         try database.save(server: [.insert(type: "Other", key: "42", in: "zone", json: Data(#"{"id":42}"#.utf8), tag: Data())])
-        let rows = try database.execute(#"SELECT type, partition, key, hex(tag) FROM "values""#)
-        #expect(rows == [["Other", "zone", "42", ""]])
+        #expect(try database.execute(#"SELECT type, key, hex(tag) FROM "values""#, in: "zone") == [["Other", "42", ""]])
+        #expect(try database.execute(#"SELECT * FROM "values""#).isEmpty)
     }
 
     @Test func replacesValueInSync() throws {
@@ -250,12 +250,6 @@ private func json(_ text: String) -> JSONRepresentation? {
 }
 
 private extension Database.Change {
-    var row: Database.Row {
-        switch self {
-        case .insert(let row), .remove(let row): row
-        }
-    }
-
     /// This change with the server's new `tag` set on its row.
     func tagged(_ tag: Data) -> Self {
         var row = self.row

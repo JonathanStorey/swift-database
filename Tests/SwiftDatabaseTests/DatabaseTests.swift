@@ -9,7 +9,7 @@ enum V1 { struct Item: Codable { var name: String } }
 enum V2 { struct Item: Codable { var name: Int } }
 
 struct DatabaseTests {
-    let url = URL.temporaryDirectory.appending(components: UUID().uuidString, "test.sqlite")
+    let url = URL.temporaryDirectory.appending(components: UUID().uuidString, "Database")
 
     @Test func opensInMemory() throws {
         let database = try Database(url: nil)
@@ -29,14 +29,14 @@ struct DatabaseTests {
 
     @Test func reportsOpenErrors() {
         let error = #expect(throws: Database.Error.self) {
-            try Database(url: URL(filePath: "/dev/null/test.sqlite"))
+            try Database(url: URL(filePath: "/dev/null/Database"))
         }
         #expect(error?.code == SQLITE_CANTOPEN)
     }
 
     @Test func createsMissingFolders() throws {
         _ = try Database(url: url)
-        #expect(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
+        #expect(FileManager.default.fileExists(atPath: url.appending(component: "_default.sqlite").path(percentEncoded: false)))
     }
 
     @Test func registersTypesFromVariadicAndArray() throws {
@@ -49,7 +49,7 @@ struct DatabaseTests {
     @Test func createsValuesTable() throws {
         let database = try Database(url: nil)
         let columns = try database.execute(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#)
-        #expect(columns == [["type"], ["partition"], ["key"], ["tag"], ["value"], ["revert"]])
+        #expect(columns == [["type"], ["key"], ["tag"], ["value"], ["revert"]])
     }
 
     @Test func keepsSchemasInMemoryOnly() throws {
@@ -58,4 +58,35 @@ struct DatabaseTests {
         #expect(database.schemas["Item"] == (try JSONSchema(for: V2.Item.self)))
         #expect(try database.execute("SELECT name FROM sqlite_schema WHERE name = '_schemas'").isEmpty)
     }
+
+    @Test func keepsEachPartitionInItsOwnFile() throws {
+        let database = try Database(url: url)
+        try database.save([.insert(Item(id: "1"), in: "work")])
+        #expect(FileManager.default.fileExists(atPath: url.appending(component: "work.sqlite").path(percentEncoded: false)))
+        #expect(try database.execute(#"SELECT key FROM "values""#, in: "work") == [["1"]])
+        #expect(try database.execute(#"SELECT key FROM "values""#).isEmpty)
+    }
+
+    @Test func findsPartitionsOnDiskWhenReopened() throws {
+        try Database(url: url).save([.insert(Item(id: "1"), in: "work"), .insert(Item(id: "2"))])
+        let changes = try Database(url: url).pendingChanges()
+        #expect(changes.map(\.row.id.partition).sorted { ($0 ?? "") < ($1 ?? "") } == [nil, "work"])
+    }
+
+    @Test func removalsAloneCreateNoFile() throws {
+        let database = try Database(url: url)
+        try database.save([.remove(Item(id: "1"), in: "work")])
+        try database.save(server: [.remove(type: "Item", key: "1", in: "home")])
+        #expect(!FileManager.default.fileExists(atPath: url.appending(component: "work.sqlite").path(percentEncoded: false)))
+        #expect(!FileManager.default.fileExists(atPath: url.appending(component: "home.sqlite").path(percentEncoded: false)))
+    }
+
+    @Test func checksPartitionNames() {
+        #expect(["work", "zone-1", "a_b", String(repeating: "a", count: 100)].allSatisfy(\.isPartitionName))
+        #expect(!["", "_default", "Work", "zone a", "zone/a", "é", String(repeating: "a", count: 101)].contains(where: \.isPartitionName))
+    }
+}
+
+private struct Item: Codable, Identifiable {
+    var id: String
 }
