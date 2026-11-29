@@ -82,8 +82,10 @@ struct DatabaseTests {
     }
 
     @Test func checksPartitionNames() {
-        #expect(["work", "zone-1", "a_b", String(repeating: "a", count: 100)].allSatisfy(\.isPartitionName))
-        #expect(!["", "_default", "Work", "zone a", "zone/a", "é", String(repeating: "a", count: 101)].contains(where: \.isPartitionName))
+        let valid = ["work", "zone-1", "a_b", String(repeating: "a", count: 100)]
+        let invalid = ["", "_default", "Work", "zone a", "zone/a", "é", String(repeating: "a", count: 101)]
+        #expect(valid.filter { !$0.isPartitionName }.isEmpty)
+        #expect(invalid.filter { $0.isPartitionName }.isEmpty)
     }
 }
 
