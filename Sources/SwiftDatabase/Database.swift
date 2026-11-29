@@ -14,8 +14,8 @@ public final class Database: Sendable {
     let folder: URL?
     /// Each open store's connection.
     let stores = Mutex<[Storage: Store]>([:])
-    /// The schema of each registered type, keyed by type name.
-    let schemas: Schemas
+    /// The schema of each registered type, keyed by type name, such as `"Note"`.
+    public let schemas: [String: JSONSchema]
     /// Each registered type's merge, keyed by type name. It knows the type's schema, its `Mergeable` values
     /// and its `Identifiable` elements, so their choices apply to server saves.
     let merges: [String: DefaultMerge<JSONRepresentation>]
