@@ -29,6 +29,7 @@ let package = Package(
     products: [
         .library(name: "SwiftDatabase", targets: ["SwiftDatabase"]),
         .library(name: "SwiftDatabaseCloudKit", targets: ["SwiftDatabaseCloudKit"]),
+        .library(name: "SwiftDatabaseCouchDB", targets: ["SwiftDatabaseCouchDB"]),
     ],
     dependencies: [
         .package(url: "https://github.com/JonathanStorey/swift-versioning", from: "0.4.0"),
@@ -52,6 +53,23 @@ let package = Package(
             name: "SwiftDatabaseCloudKit",
             dependencies: [
                 "SwiftDatabase",
+                .product(name: "Versioning", package: "swift-versioning"),
+            ],
+            swiftSettings: swiftSettings
+        ),
+        .target(
+            name: "SwiftDatabaseCouchDB",
+            dependencies: [
+                "SwiftDatabase",
+                .product(name: "Versioning", package: "swift-versioning"),
+            ],
+            swiftSettings: swiftSettings
+        ),
+        .testTarget(
+            name: "SwiftDatabaseCouchDBTests",
+            dependencies: [
+                "SwiftDatabase",
+                "SwiftDatabaseCouchDB",
                 .product(name: "Versioning", package: "swift-versioning"),
             ],
             swiftSettings: swiftSettings

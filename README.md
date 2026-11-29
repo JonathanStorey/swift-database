@@ -11,6 +11,7 @@ An easy-to-use SQLite wrapper for storing Swift structs, built for Swift 6 stric
 ```swift
 .product(name: "SwiftDatabase", package: "swift-database"),
 .product(name: "SwiftDatabaseCloudKit", package: "swift-database"),   // optional, for CloudKit
+.product(name: "SwiftDatabaseCouchDB", package: "swift-database"),    // optional, for CouchDB
 ```
 
 ## Usage
@@ -117,6 +118,25 @@ Each value is a record of its type's name, named `<type>:<key>`, with the value'
 are kept as records with `isDeleted` set to `1`, since the public database never reports deletions. In the CloudKit
 Dashboard, mark `modificationDate` queryable and sortable for each record type. To sync when another device saves,
 subscribe with a `CKQuerySubscription` and call `sync()` when its notification arrives.
+
+### CouchDB
+
+`SwiftDatabaseCouchDB` includes `CouchSyncServer`, which syncs every store with a CouchDB server, on Apple platforms
+and Linux:
+
+```swift
+import SwiftDatabaseCouchDB
+
+let server = CouchSyncServer(url: URL(string: "http://localhost:5984")!, username: "admin", password: "secret")
+let database = try Database(for: Note.self, server: server)
+try await database.sync()
+```
+
+Each store is its own CouchDB database: `swiftdb_default` for the default store, and `swiftdb-` followed by the name in
+lowercase base32 for each named one. Each value is a document named `<type>:<key>`, with the value's JSON in a `json`
+field and its `_rev` as the tag, so an upload made against an older revision is refused and merged on the next sync.
+The token is the database's `last_seq`. Deleting a store's CouchDB database removes that store on every device.
+CI runs two devices against a real CouchDB server on Linux.
 
 `Database` is a `Sendable` class whose calls are synchronous. A `Mutex` gives one caller at a time
 exclusive use of the connection, so it can be shared across threads and tasks.
