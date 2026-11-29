@@ -500,6 +500,32 @@ struct SaveTests {
         #expect(try synced(row) == json(#"{"id":"1","title":"A","color":"red"}"#))
     }
 
+    @Test func appSavesOverAValueItCannotReadAreIgnored() throws {
+        let database = try Database(for: [Note.self], root: nil)
+        try database.save(server: [server(#"{"id":"1","title":7,"color":"red"}"#, tag: tag)])
+        try database.save([.insert(Note(id: "1", title: "B"))])
+        try database.save([.insert(Note(id: "1", title: "C"))])
+        let row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":7,"color":"red"}"#))
+        #expect(row.revert == nil)
+        #expect(try database.pending(in: .default).isEmpty)
+    }
+
+    @Test func appRemovalsOfAValueItCannotReadStillApply() throws {
+        let database = try Database(for: [Note.self], root: nil)
+        try database.save(server: [server(#"{"id":"1","title":7}"#, tag: tag)])
+        try database.save([.remove(Note.self, id: "1")])
+        #expect(try database.row("1").value == nil)
+        #expect(try database.pending(in: .default).count == 1)
+    }
+
+    @Test func appSavesOverAnUnregisteredOrNeverSyncedValueStillApply() throws {
+        let unregistered = try Database(root: nil)
+        try unregistered.save(server: [server(#"{"id":"1","title":7}"#, tag: tag)])
+        try unregistered.save([.insert(Note(id: "1", title: "B"))])
+        #expect(try unregistered.row("1").value == json(#"{"id":"1","title":"B"}"#))
+    }
+
     @Test func unregisteredAppTypesReplaceTheWholeValue() throws {
         let database = try Database(root: nil)
         try database.save(server: [server(#"{"id":"1","title":"A","color":"red"}"#, tag: tag)])

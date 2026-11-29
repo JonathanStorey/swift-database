@@ -368,7 +368,7 @@ struct CouchSyncServerTests {
         #expect(try a.value(Page.self, "1") == Page(id: "1", title: "Title", body: "Fixed"))
     }
 
-    @Test func incompatibleJSONIsSavedAndAnOlderAppKeepsItsUnknownKeys() async throws {
+    @Test func anOlderAppNeverSavesOverAValueItCannotRead() async throws {
         try await couch.reset()
         let a = try couch.device(), b = try couch.device()
         try a.save([.insert(Page(id: "1", title: "Title", body: "Body"))])
@@ -379,16 +379,16 @@ struct CouchSyncServerTests {
         try await a.sync()
         // Saved as the server sent it, so `Page` cannot read it and the app sees it as missing.
         #expect(try a.value(Page.self, "1") == nil)
-        #expect(try a.object("1")?["title"] as? Int == 42)
-        // An edit from this app replaces what it declares and keeps what it does not.
+        #expect(try a.object("1")?["title"] as? NSNumber == 42)
+        // A blind save from this app is ignored and logged, so nothing goes up.
         try a.save([.insert(Page(id: "1", title: "Title again", body: "Body"))])
+        #expect(try a.pending(in: .default).isEmpty)
         try await a.sync()
         let server = try #require(try await couch.json("Page", key: "1"))
-        #expect(server["title"] as? String == "Title again")
+        #expect(server["title"] as? NSNumber == 42)
         #expect(server["pinned"] as? NSNumber == 1)
         try await b.sync()
-        #expect(try b.value(Page.self, "1") == Page(id: "1", title: "Title again", body: "Body"))
-        #expect(try b.object("1")?["pinned"] as? NSNumber == 1)
+        #expect(try b.object("1")?["title"] as? NSNumber == 42)
     }
 
     @Test func anIncompatibleValueMergesWithALocalEditThreeWays() async throws {

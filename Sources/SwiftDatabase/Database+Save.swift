@@ -119,11 +119,15 @@ extension Database {
     /// Stores an app value, pending against the last synced value, and keeps the tag.
     ///
     /// Top-level keys the registered type does not declare, such as a newer version's, are kept from the stored
-    /// value, so an older app never removes them.
+    /// value, so an older app never removes them. A save over a synced value the registered type cannot read, usually
+    /// another version's, is ignored, so this app never uploads its own shape over it.
     private func store(_ row: Row, json: Data, in connection: borrowing Connection) throws(Error) {
         guard var value = JSONRepresentation(object: json) else { return log("not a JSON object, ignored", for: row.id) }
         var synced = JSONRepresentation.null
         if let stored = try connection.stored(row.id) {
+            if let base = stored.synced, base != .null, let schema = schemas[row.id.type], !schema.contains(base) {
+                return log("not saved, since the server's value is another version's that this app cannot read", for: row.id)
+            }
             if let current = stored.current {
                 value = value.keeping(current, outside: schemas[row.id.type])
                 if let base = stored.synced { synced = base } else {

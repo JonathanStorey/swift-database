@@ -62,6 +62,8 @@ Only SQLite errors throw. Everything else is handled silently and logged:
 - Stored data that cannot be read gives way: the server's value wins, and an app edit is saved as new.
 - An app edit keeps top-level keys its registered type does not declare, so an older app never removes a
   newer version's data.
+- An app edit over a synced value its registered type cannot read is ignored, so an app never uploads its own shape
+  over another version's. A removal still applies.
 
 ### Syncing
 
