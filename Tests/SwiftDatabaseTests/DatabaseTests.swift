@@ -35,7 +35,7 @@ struct DatabaseTests {
     }
 
     @Test func keepsItsServer() throws {
-        struct Server: SyncableServer {}
+        struct Server: SyncableServer { typealias Token = Date }
         #expect(try Database(root: nil).server == nil)
         #expect(try Database(root: nil, server: Server()).server is Server)
     }
