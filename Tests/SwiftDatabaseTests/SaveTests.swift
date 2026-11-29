@@ -103,6 +103,17 @@ struct SaveTests {
         #expect(try unregistered.row("1").value == json(#"{"id":"1","title":"A","views":12,"extra":true}"#))
     }
 
+    @Test func aServerValueEqualToOursEndsOurChangesWithoutMerging() throws {
+        let database = try Database(for: [Post.self], root: nil)
+        try database.seed(synced: #"{"id":"1","title":"A","views":10}"#, local: #"{"id":"1","title":"B","views":12}"#, type: "Post")
+        // Our upload coming back: a sum would count our +2 again and make 14.
+        try database.save(server: [server(#"{"views":12,"title":"B","id":"1"}"#, type: "Post", tag: tag)])
+        let row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":"B","views":12}"#))
+        #expect(row.revert == nil)
+        #expect(row.tag == "010203")
+    }
+
     @Test func localDeletionStands() throws {
         let database = try Database(root: nil)
         try database.seed(synced: #"{"id":"1","title":"A"}"#, local: nil)

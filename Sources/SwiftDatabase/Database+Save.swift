@@ -21,7 +21,8 @@ extension Database {
     ///
     /// An insertion merges with any unsynced local changes: each type and property that conforms to `Mergeable`
     /// settles its own conflicts, and every remaining conflict keeps the `mergeStrategy` side. A local deletion
-    /// stands against a server edit. A removal deletes the value, even one with unsynced changes.
+    /// stands against a server edit. A value equal to ours, such as our own upload coming back, ends our unsynced
+    /// changes without merging. A removal deletes the value, even one with unsynced changes.
     ///
     /// A value the type cannot read, such as one from a newer version, is still saved and merged, so a newer
     /// server never loses data. JSON that is not an object is dropped, but its tag is kept, so the next upload of
@@ -133,6 +134,9 @@ extension Database {
                 // A local deletion stands, and still reverts to the server's latest value.
                 value = .null
                 revert = theirs.difference(from: .null)
+            } else if stored.current == theirs {
+                // The server already has our value, usually our own upload coming back. Merging it would apply our
+                // changes twice, such as a sum counting our increment again.
             } else if let ours = stored.current, let base = stored.synced {
                 var strategy = merges[row.id.type] ?? DefaultMerge<JSONRepresentation>(using: nil)
                 strategy.favoring = favoring
