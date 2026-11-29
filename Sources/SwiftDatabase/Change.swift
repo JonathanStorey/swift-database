@@ -25,9 +25,7 @@ extension Database.Change {
     ///
     /// - Precondition: `value` encodes as a JSON object whose `"id"` is a string or a number.
     public static func remove<T: Codable & Identifiable>(_ value: T, in partition: String? = nil) -> Self {
-        var row = Database.Row(value, in: partition)
-        row.json = nil
-        return .remove(row)
+        .remove(Database.Row(id: Database.Row(value, in: partition).id, json: nil, tag: nil, revert: nil, isFetched: false))
     }
 
     /// Inserts `json` from the server as the value with `key` of `type` in `partition`, with the server's `tag`.

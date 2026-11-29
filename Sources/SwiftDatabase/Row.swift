@@ -9,11 +9,11 @@ extension Database {
         /// Where a value is stored: its type, its key and its partition.
         public struct ID: Sendable, Hashable {
             /// The registered type's name, such as `"Item"`.
-            public var type: String
+            public let type: String
             /// The text of the value's `"id"`.
-            public var key: String
+            public let key: String
             /// An app-defined grouping, such as a server zone, or `nil` for the default partition.
-            public var partition: String?
+            public let partition: String?
 
             /// The location of the value with `key` of `type` in `partition`, or in the default partition when `nil`.
             init(type: String, key: String, in partition: String? = nil) {
@@ -23,9 +23,9 @@ extension Database {
             }
         }
 
-        public internal(set) var id: ID
+        public let id: ID
         /// The value encoded as JSON, or `nil` when it was deleted.
-        public internal(set) var json: Data?
+        public let json: Data?
         /// Opaque bytes from the server, such as an eTag or sync metadata, or `nil` when there are none.
         ///
         /// A sync engine sets the server's new tag on each row the database sent, then saves the row.
