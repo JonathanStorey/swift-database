@@ -29,11 +29,11 @@ struct RowTests {
     @Test func marksPendingRows() throws {
         let id = Database.Row.ID(type: "Note", key: "7")
         let app = Database.Row(Note(id: 7, text: "Hi"))
-        #expect(!app.isFetched && !app.isPending)
+        #expect(!app.isPending)
         let base = try #require(JSONRepresentation(text: #"{"id":7}"#))
         let ours = try #require(JSONRepresentation(text: #"{"id":7,"text":"Hi"}"#))
-        var sent = Database.Row(id: id, json: Data(ours.description.utf8), tag: nil, revert: base.difference(from: ours), isFetched: false)
+        var sent = Database.Row(id: id, json: Data(ours.description.utf8), tag: nil, revert: base.difference(from: ours))
         sent.tag = Data([2])
-        #expect(sent.isPending && !sent.isFetched)
+        #expect(sent.isPending)
     }
 }

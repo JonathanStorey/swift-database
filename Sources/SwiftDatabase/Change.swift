@@ -25,19 +25,19 @@ extension Database.Change {
     ///
     /// - Precondition: `value` encodes as a JSON object whose `"id"` is a string or a number.
     public static func remove<T: Codable & Identifiable>(_ value: T, in partition: String? = nil) -> Self {
-        .remove(Database.Row(id: Database.Row(value, in: partition).id, json: nil, tag: nil, revert: nil, isFetched: false))
+        .remove(Database.Row(id: Database.Row(value, in: partition).id, json: nil, tag: nil))
     }
 
-    /// Inserts `json` from the server as the value with `key` of `type` in `partition`, with the server's `tag`.
+    /// Inserts `json` from the server, saved with `save(server:)`, as the value with `key` of `type` in `partition`, with the server's `tag`.
     ///
     /// It merges with any unsynced local changes. Nothing is checked here: the database logs JSON it cannot read,
     /// or whose `"id"` disagrees with `key`, and stores it anyway.
     public static func insert(type: String, key: String, in partition: String? = nil, json: Data, tag: Data?) -> Self {
-        .insert(Database.Row(id: .init(type: type, key: key, in: partition), json: json, tag: tag, revert: nil, isFetched: true))
+        .insert(Database.Row(id: .init(type: type, key: key, in: partition), json: json, tag: tag))
     }
 
-    /// Removes the value with `key` of `type` in `partition` because the server deleted it.
+    /// Removes the value with `key` of `type` in `partition` because the server deleted it, saved with `save(server:)`.
     public static func remove(type: String, key: String, in partition: String? = nil) -> Self {
-        .remove(Database.Row(id: .init(type: type, key: key, in: partition), json: nil, tag: nil, revert: nil, isFetched: true))
+        .remove(Database.Row(id: .init(type: type, key: key, in: partition), json: nil, tag: nil))
     }
 }

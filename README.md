@@ -27,17 +27,24 @@ let scratch = try Database(for: Item.self, url: nil)       // in memory
 Each type's `JSONSchema` is kept in memory as `database.schemas`, keyed by the type's name.
 A stored value the current type cannot decode is treated as missing.
 
-### Saving from a server
+### Saving
+
+The app saves insertions and removals of its values:
 
 ```swift
-database.mergeStrategy = .ours   // the default
-try database.save(downloaded: responseBody, type: "Item", tag: eTag, partition: "zoneA")
+try database.save([.insert(note), .remove(oldNote)])
 ```
 
-The JSON's `"id"` identifies the value. When the stored value has unsynced local changes, the two merge:
-a registered type, and each of its properties that conforms to `Mergeable`, settles conflicts by its own
-rules, and anything left keeps the `mergeStrategy` side. Only SQLite errors throw. Invalid JSON, a missing
-`"id"` or JSON the type cannot read is logged instead.
+A sync engine saves what the server sent, and hands back each pending change once the server accepts it:
+
+```swift
+try database.save(server: [.insert(type: "Note", key: "42", in: "zoneA", json: body, tag: eTag)])
+for change in try database.pendingChanges() { /* send it, set its row's tag, then save(server:) it */ }
+```
+
+When a server value meets unsynced local changes, the two merge: a registered type, and each of its
+properties that conforms to `Mergeable`, settles conflicts by its own rules, and anything left keeps the
+`mergeStrategy` side. Only SQLite errors throw. Invalid JSON or JSON the type cannot read is logged instead.
 
 `Database` is a `Sendable` class whose calls are synchronous. A `Mutex` gives one caller at a time
 exclusive use of the connection, so it can be shared across threads and tasks.

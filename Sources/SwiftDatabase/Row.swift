@@ -35,22 +35,19 @@ extension Database {
         /// Only the database sets it, on each row it hands out to send, so a row saved with one is our own
         /// upload coming back.
         var revert: JSONDifference?
-        /// Whether the row came from the server.
-        let isFetched: Bool
 
-        init(id: ID, json: Data?, tag: Data?, revert: JSONDifference?, isFetched: Bool) {
+        init(id: ID, json: Data?, tag: Data?, revert: JSONDifference? = nil) {
             self.id = id
             self.json = json
             self.tag = tag
             self.revert = revert
-            self.isFetched = isFetched
         }
     }
 }
 
 extension Database.Row {
-    /// Whether the row has changes the server has not confirmed yet.
-    public var isPending: Bool { revert != nil }
+    /// Whether the row came from `pendingChanges()`, so saving it again confirms what was sent.
+    var isPending: Bool { revert != nil }
 }
 
 extension Database.Row {
@@ -65,7 +62,7 @@ extension Database.Row {
         guard let key = JSONRepresentation(data: json)?["id"]?.key else {
             preconditionFailure("\(T.self) does not encode its id as a string or number under \"id\"")
         }
-        self.init(id: ID(type: String(describing: T.self), key: key, in: partition), json: json, tag: nil, revert: nil, isFetched: false)
+        self.init(id: ID(type: String(describing: T.self), key: key, in: partition), json: json, tag: nil)
     }
 }
 
