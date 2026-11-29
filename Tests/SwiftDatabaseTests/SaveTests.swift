@@ -339,6 +339,15 @@ struct SaveTests {
         #expect(try database.execute(#"SELECT key FROM "values" WHERE key = '2'"#).isEmpty)
     }
 
+    @Test func serverRemovalKeepsAValueTheServerNeverHad() throws {
+        let database = try Database(root: nil)
+        try database.save([.insert(Note(id: "1", title: "New"))])
+        try database.save(server: [.remove(type: "Note", key: "1", store: .default)])
+        let row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":"New"}"#))
+        #expect(try synced(row) == .null)
+    }
+
     @Test func serverRemovalOfAMissingValueDoesNothing() throws {
         let database = try Database(root: nil)
         try database.save(server: [.remove(type: "Note", key: "1", store: .default)])

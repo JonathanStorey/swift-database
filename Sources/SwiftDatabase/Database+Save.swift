@@ -22,7 +22,8 @@ extension Database {
     /// An insertion merges with any unsynced local changes: each type and property that conforms to `Mergeable`
     /// settles its own conflicts, and every remaining conflict keeps the `mergeStrategy` side. A local deletion
     /// stands against a server edit. A value equal to ours, such as our own upload coming back, ends our unsynced
-    /// changes without merging. A removal deletes the value, even one with unsynced changes.
+    /// changes without merging. A removal deletes the value, even one with unsynced changes, but never one created
+    /// locally that the server has not had yet.
     ///
     /// A value the type cannot read, such as one from a newer version, is still saved and merged, so a newer
     /// server never loses data. JSON that is not an object is dropped, but its tag is kept, so the next upload of
@@ -101,7 +102,7 @@ extension Database {
                             }
                         case .remove(let row):
                             if fromServer {
-                                try connection.delete(row.id)
+                                try removeFromServer(row, in: connection)
                             } else {
                                 try remove(row, in: connection)
                             }
@@ -147,6 +148,15 @@ extension Database {
         } else {
             try connection.update(row.id, value: nil, revert: synced.difference(from: .null).text)
         }
+    }
+
+    /// Removes a value the server deleted, even one with unsynced changes, unless the server never had it: a value
+    /// created locally since, such as after our own removal came back, has nothing on the server to remove.
+    private func removeFromServer(_ row: Row, in connection: borrowing Connection) throws(Error) {
+        if let stored = try connection.stored(row.id), stored.value != nil, stored.revert != nil, stored.synced == .null {
+            return
+        }
+        try connection.delete(row.id)
     }
 
     /// Merges a server value with any unsynced local changes and stores the server's tag.
