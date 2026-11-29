@@ -28,11 +28,11 @@ extension Database {
         ///
         /// A sync engine sets the server's new tag on each row the database sent, then saves the row.
         public var tag: Data?
-        /// What changed since the last sync, or `nil` when in sync.
+        /// The difference that takes `json` back to the last synced value, or `nil` when in sync.
         ///
-        /// Only the database sets it, on each row it hands out to send, so a row saved with changes is our own
+        /// Only the database sets it, on each row it hands out to send, so a row saved with one is our own
         /// upload coming back.
-        var pending: JSONDifference?
+        var revert: JSONDifference?
         /// Whether the row came from the server, through `fetched(_:json:tag:)`.
         let isFetched: Bool
 
@@ -41,14 +41,14 @@ extension Database {
         /// Nothing is checked here. The database logs JSON it cannot read, or whose `"id"` disagrees with `id.key`,
         /// and stores it anyway.
         public init(id: ID, json: Data?) {
-            self.init(id: id, json: json, tag: nil, pending: nil, isFetched: false)
+            self.init(id: id, json: json, tag: nil, revert: nil, isFetched: false)
         }
 
-        init(id: ID, json: Data?, tag: Data?, pending: JSONDifference?, isFetched: Bool) {
+        init(id: ID, json: Data?, tag: Data?, revert: JSONDifference?, isFetched: Bool) {
             self.id = id
             self.json = json
             self.tag = tag
-            self.pending = pending
+            self.revert = revert
             self.isFetched = isFetched
         }
     }
@@ -59,11 +59,11 @@ extension Database.Row {
     ///
     /// When saved, it merges with any unsynced local changes.
     public static func fetched(_ id: ID, json: Data?, tag: Data?) -> Self {
-        Self(id: id, json: json, tag: tag, pending: nil, isFetched: true)
+        Self(id: id, json: json, tag: tag, revert: nil, isFetched: true)
     }
 
     /// Whether the row has changes the server has not confirmed yet.
-    public var isPending: Bool { pending != nil }
+    public var isPending: Bool { revert != nil }
 }
 
 extension Database.Row {

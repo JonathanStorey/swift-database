@@ -42,7 +42,7 @@ struct RowTests {
         #expect(fetched.isFetched && !fetched.isPending)
         let base = try #require(JSONRepresentation(text: #"{"id":7}"#))
         let ours = try #require(JSONRepresentation(text: #"{"id":7,"text":"Hi"}"#))
-        var sent = Database.Row(id: id, json: Data(ours.description.utf8), tag: nil, pending: ours.difference(from: base), isFetched: false)
+        var sent = Database.Row(id: id, json: Data(ours.description.utf8), tag: nil, revert: base.difference(from: ours), isFetched: false)
         sent.tag = Data([2])
         #expect(sent.isPending && !sent.isFetched)
     }

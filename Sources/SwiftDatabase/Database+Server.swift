@@ -42,33 +42,33 @@ extension Database {
         let isCorrupt = try connection.withLock { (connection) throws(Error) in
             try connection.transaction { (connection) throws(Error) in
                 let row = try connection.execute(
-                    #"SELECT value, pending FROM "values" WHERE type = ? AND partition = ? AND key = ?"#,
+                    #"SELECT value, revert FROM "values" WHERE type = ? AND partition = ? AND key = ?"#,
                     identity
                 ).first
                 // Without local changes, the server's value is stored as is.
-                var value: String? = theirs.description, pending: String? = nil, isCorrupt = false
+                var value: String? = theirs.description, revert: String? = nil, isCorrupt = false
                 if let local = row?[1] ?? nil {
                     if let text = row?[0] ?? nil {
-                        if let ours = JSONRepresentation(text: text), let base = ours.synced(before: local) {
+                        if let ours = JSONRepresentation(text: text), let base = ours.synced(reverting: local) {
                             // A value created locally and never synced has no common ancestor.
                             // With a side, the strategy settles every conflict, so keeping ours is only a guard.
                             let merged = (try? base == .null
                                 ? strategy.merge(ours: ours, theirs: theirs)
                                 : strategy.merge(base: base, ours: ours, theirs: theirs)) ?? ours
                             value = merged.description
-                            pending = merged.difference(from: theirs).text
+                            revert = theirs.difference(from: merged).text
                         } else {
                             isCorrupt = true
                         }
                     } else {
-                        // A local deletion stands, and stays pending against the server's latest value.
+                        // A local deletion stands, and still reverts to the server's latest value.
                         value = nil
-                        pending = JSONRepresentation.null.difference(from: theirs).text
+                        revert = theirs.difference(from: .null).text
                     }
                 }
                 try connection.execute(
-                    #"INSERT OR REPLACE INTO "values" (type, partition, key, tag, value, pending) VALUES (?, ?, ?, ?, ?, ?)"#,
-                    identity + [tag, value, pending]
+                    #"INSERT OR REPLACE INTO "values" (type, partition, key, tag, value, revert) VALUES (?, ?, ?, ?, ?, ?)"#,
+                    identity + [tag, value, revert]
                 )
                 return isCorrupt
             }
@@ -112,11 +112,11 @@ private extension JSONDifference {
 }
 
 private extension JSONRepresentation {
-    /// This value as it was at the last sync, before the `pending` changes, or `nil` when they cannot be read.
+    /// This value as it was at the last sync, after applying `revert`, or `nil` when it cannot be read.
     /// A value created locally and never synced was `null`.
-    func synced(before pending: String) -> JSONRepresentation? {
-        guard let difference = try? JSONDecoder().decode(JSONDifference.self, from: Data(pending.utf8)) else { return nil }
-        return applying(difference.inverted())
+    func synced(reverting revert: String) -> JSONRepresentation? {
+        guard let difference = try? JSONDecoder().decode(JSONDifference.self, from: Data(revert.utf8)) else { return nil }
+        return applying(difference)
     }
 }
 

@@ -26,7 +26,7 @@ struct ServerSaveTests {
         #expect(try database.save(downloaded: #"{"id":"1","title":"A","views":0}"#, type: "Post", tag: tag))
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"A","views":0}"#))
-        #expect(row.pending == nil)
+        #expect(row.revert == nil)
         #expect(row.tag == "010203")
     }
 
@@ -53,8 +53,8 @@ struct ServerSaveTests {
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B","body":"y"}"#))
         // The local title is still unsynced, now measured against the server's latest value.
-        let pending = try JSONDecoder().decode(JSONDifference.self, from: Data(#require(row.pending).utf8))
-        #expect(json(#"{"id":"1","title":"A","body":"y"}"#)?.applying(pending) == row.value)
+        let revert = try JSONDecoder().decode(JSONDifference.self, from: Data(#require(row.revert).utf8))
+        #expect(row.value?.applying(revert) == json(#"{"id":"1","title":"A","body":"y"}"#))
     }
 
     @Test func conflictsKeepTheMergeStrategySide() throws {
@@ -68,7 +68,7 @@ struct ServerSaveTests {
         try database.save(downloaded: #"{"id":"2","title":"Theirs"}"#, type: "Note", tag: tag)
         let row = try database.row("2")
         #expect(row.value == json(#"{"id":"2","title":"Theirs"}"#))
-        #expect(row.pending == nil)
+        #expect(row.revert == nil)
     }
 
     @Test func registeredTypesMergeByTheirMergeableRules() throws {
@@ -94,17 +94,17 @@ struct ServerSaveTests {
         try database.save(downloaded: #"{"id":"1","title":"B"}"#, type: "Note", tag: tag)
         let row = try database.row("1")
         #expect(row.value == nil)
-        #expect(row.pending != nil)
+        #expect(row.revert != nil)
         #expect(row.tag == "010203")
     }
 
     @Test func unreadableLocalChangesKeepTheServer() throws {
         let database = try Database(url: nil)
-        try database.execute(#"INSERT INTO "values" (type, key, value, pending) VALUES ('Note', '1', '{"id":"1"}', 'garbage')"#)
+        try database.execute(#"INSERT INTO "values" (type, key, value, revert) VALUES ('Note', '1', '{"id":"1"}', 'garbage')"#)
         #expect(try database.save(downloaded: #"{"id":"1","title":"B"}"#, type: "Note", tag: tag))
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B"}"#))
-        #expect(row.pending == nil)
+        #expect(row.revert == nil)
     }
 
     @Test func rejectsInvalidJSONAndMissingID() throws {
@@ -127,9 +127,9 @@ private func json(_ text: String) -> JSONRepresentation? {
 }
 
 private extension Database {
-    /// The stored value, pending difference and tag in hex for `key`.
-    func row(_ key: String) throws -> (value: JSONRepresentation?, pending: String?, tag: String?) {
-        let row = try #require(execute(#"SELECT value, pending, hex(tag) FROM "values" WHERE key = ?"#, [key]).first)
+    /// The stored value, revert difference and tag in hex for `key`.
+    func row(_ key: String) throws -> (value: JSONRepresentation?, revert: String?, tag: String?) {
+        let row = try #require(execute(#"SELECT value, revert, hex(tag) FROM "values" WHERE key = ?"#, [key]).first)
         return (row[0].flatMap(JSONRepresentation.init(text:)), row[1], row[2])
     }
 
@@ -137,11 +137,11 @@ private extension Database {
     func seed(synced: String, local: String?, type: String = "Note") throws {
         let base = try #require(JSONRepresentation(text: synced))
         let ours = try local.map { try #require(JSONRepresentation(text: $0)) }
-        let pending = String(decoding: try JSONEncoder().encode((ours ?? .null).difference(from: base)), as: UTF8.self)
+        let revert = String(decoding: try JSONEncoder().encode(base.difference(from: ours ?? .null)), as: UTF8.self)
         let key = try #require(base["id"].map { if case .string(let text) = $0 { text } else { "" } })
         try execute(
-            #"INSERT OR REPLACE INTO "values" (type, key, value, pending) VALUES (?, ?, ?, ?)"#,
-            [type, key, ours?.description, pending]
+            #"INSERT OR REPLACE INTO "values" (type, key, value, revert) VALUES (?, ?, ?, ?)"#,
+            [type, key, ours?.description, revert]
         )
     }
 }

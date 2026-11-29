@@ -34,7 +34,7 @@ extension Connection {
     /// - `key`: the text of the value's `"id"`.
     /// - `tag`: optional opaque bytes, such as an eTag or sync metadata.
     /// - `value`: the value encoded as JSON, or `NULL` for a deleted value whose deletion has not synced yet.
-    /// - `pending`: the `JSONDifference` from the last synced value, or `NULL` when in sync.
+    /// - `revert`: the `JSONDifference` that takes `value` back to the last synced value, or `NULL` when in sync.
     func configure() throws(Database.Error) {
         try execute("PRAGMA journal_mode = WAL")
         try execute("PRAGMA synchronous = NORMAL")
@@ -45,11 +45,11 @@ extension Connection {
                 key TEXT NOT NULL,
                 tag BLOB,
                 value TEXT,
-                pending TEXT,
+                revert TEXT,
                 PRIMARY KEY (type, partition, key)
             ) STRICT, WITHOUT ROWID
             """)
-        try execute(#"CREATE INDEX IF NOT EXISTS values_pending ON "values" (type) WHERE pending IS NOT NULL"#)
+        try execute(#"CREATE INDEX IF NOT EXISTS values_revert ON "values" (type) WHERE revert IS NOT NULL"#)
     }
 
     /// Runs one SQL statement with `arguments` bound in order and returns its rows as text.
