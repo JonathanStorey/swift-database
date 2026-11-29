@@ -39,11 +39,11 @@ private final class Uploader: SyncableServer {
         self.accepts = accepts
     }
 
-    func fetch(since token: Int?, in storage: Database.Storage, batch: @Sendable ([Database.Change], Int) throws -> Void) async throws {
+    func fetch(since token: Int?, in storage: Database.Storage, schemas: [String: JSONSchema], batch: @Sendable ([Database.Change], Int) throws -> Void) async throws {
         calls.withLock { $0.append("fetch") }
     }
 
-    func send(_ changes: [Database.Change], in storage: Database.Storage, batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {
+    func send(_ changes: [Database.Change], in storage: Database.Storage, schemas: [String: JSONSchema], batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {
         calls.withLock { $0.append("send") }
         sent.withLock { $0 += changes }
         try inFlight.withLock { $0 }?()

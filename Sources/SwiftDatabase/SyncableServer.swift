@@ -1,9 +1,11 @@
 public import Foundation
+public import Versioning
 
 /// A server a `Database` syncs with, such as CloudKit or a REST API.
 ///
 /// The app never calls a server directly. It calls `Database.sync(in:)`, and the database calls the server with the
-/// right token for each store.
+/// right token for each store. Both calls carry `schemas`, each registered type's `JSONSchema` keyed by type name,
+/// such as `"Note"`, so a server can shape its own records, or query one type at a time.
 public protocol SyncableServer: Sendable {
     /// The server's bookmark for what it has already sent, such as a `Date` or a cursor.
     ///
@@ -20,6 +22,7 @@ public protocol SyncableServer: Sendable {
     func fetch(
         since token: Token?,
         in storage: Database.Storage,
+        schemas: [String: JSONSchema],
         batch: @Sendable ([Database.Change], Token) throws -> Void
     ) async throws
 
@@ -32,6 +35,7 @@ public protocol SyncableServer: Sendable {
     func send(
         _ changes: [Database.Change],
         in storage: Database.Storage,
+        schemas: [String: JSONSchema],
         batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void
     ) async throws
 }

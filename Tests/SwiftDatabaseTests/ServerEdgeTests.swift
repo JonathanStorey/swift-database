@@ -7,6 +7,8 @@ import Versioning
 /// A server whose `fetch` and `send` run the closures each test gives it.
 private final class ScriptedServer<Token: Codable & Sendable>: SyncableServer {
     typealias Fetch = @Sendable (Token?, Database.Storage, @Sendable ([Database.Change], Token) throws -> Void) async throws -> Void
+    /// The schemas each call received, in order.
+    let schemas = Mutex<[[String: JSONSchema]]>([])
     typealias Send = @Sendable ([Database.Change], Database.Storage, @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws -> Void
 
     let onFetch: Fetch
@@ -21,13 +23,15 @@ private final class ScriptedServer<Token: Codable & Sendable>: SyncableServer {
         onSend = send
     }
 
-    func fetch(since token: Token?, in storage: Database.Storage, batch: @Sendable ([Database.Change], Token) throws -> Void) async throws {
+    func fetch(since token: Token?, in storage: Database.Storage, schemas: [String: JSONSchema], batch: @Sendable ([Database.Change], Token) throws -> Void) async throws {
         tokens.withLock { $0.append(token) }
+        self.schemas.withLock { $0.append(schemas) }
         try await onFetch(token, storage, batch)
     }
 
-    func send(_ changes: [Database.Change], in storage: Database.Storage, batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {
+    func send(_ changes: [Database.Change], in storage: Database.Storage, schemas: [String: JSONSchema], batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {
         sends.withLock { $0.append(changes) }
+        self.schemas.withLock { $0.append(schemas) }
         try await onSend(changes, storage, batch)
     }
 }
@@ -152,6 +156,16 @@ struct ServerEdgeTests {
         try database.removeAll(keepingValues: false, in: "a")
         #expect(try database.token(Int.self, in: "a") == nil)
         #expect(try database.token(Int.self, in: "b") == 7)
+    }
+
+    @Test func bothCallsCarryEveryRegisteredSchema() async throws {
+        let server = ScriptedServer<Int>()
+        let database = try Database(for: [Note.self], root: nil, server: server)
+        try database.save([.insert(Note(id: "1", title: "A"))])
+        try await database.sync()
+        let schemas = server.schemas.withLock { $0 }
+        #expect(schemas.count == 2)
+        #expect(schemas.allSatisfy { $0 == database.schemas && Array($0.keys) == ["Note"] })
     }
 
     // MARK: Fetch: pages

@@ -2,6 +2,7 @@ import Foundation
 @testable import SwiftDatabase
 import Synchronization
 import Testing
+import Versioning
 
 /// A server whose tokens count pages: token `n` covers the first `n` pages of a store.
 private final class PagedServer: SyncableServer {
@@ -18,7 +19,7 @@ private final class PagedServer: SyncableServer {
         self.failingPage = failingPage
     }
 
-    func fetch(since token: Int?, in storage: Database.Storage, batch: @Sendable ([Database.Change], Int) throws -> Void) async throws {
+    func fetch(since token: Int?, in storage: Database.Storage, schemas: [String: JSONSchema], batch: @Sendable ([Database.Change], Int) throws -> Void) async throws {
         fetches.withLock { $0.append((storage, token)) }
         let pages = pages[storage] ?? []
         for number in (token ?? 0)..<pages.count {
@@ -29,7 +30,7 @@ private final class PagedServer: SyncableServer {
         try batch([], pages.count)
     }
 
-    func send(_ changes: [Database.Change], in storage: Database.Storage, batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {}
+    func send(_ changes: [Database.Change], in storage: Database.Storage, schemas: [String: JSONSchema], batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {}
 
     func tokens(in storage: Database.Storage) -> [Int?] {
         fetches.withLock { $0.filter { $0.storage == storage }.map(\.token) }
@@ -38,8 +39,8 @@ private final class PagedServer: SyncableServer {
 
 /// A server whose token is text, to stand in for a token from another server type.
 private struct TextServer: SyncableServer {
-    func fetch(since token: String?, in storage: Database.Storage, batch: @Sendable ([Database.Change], String) throws -> Void) async throws {}
-    func send(_ changes: [Database.Change], in storage: Database.Storage, batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {}
+    func fetch(since token: String?, in storage: Database.Storage, schemas: [String: JSONSchema], batch: @Sendable ([Database.Change], String) throws -> Void) async throws {}
+    func send(_ changes: [Database.Change], in storage: Database.Storage, schemas: [String: JSONSchema], batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {}
 }
 
 private func note(_ key: String, in storage: Database.Storage) -> Database.Change {

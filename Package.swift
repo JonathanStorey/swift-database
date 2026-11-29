@@ -50,7 +50,10 @@ let package = Package(
         // Empty where CloudKit is unavailable, such as on Linux.
         .target(
             name: "SwiftDatabaseCloudKit",
-            dependencies: ["SwiftDatabase"],
+            dependencies: [
+                "SwiftDatabase",
+                .product(name: "Versioning", package: "swift-versioning"),
+            ],
             swiftSettings: swiftSettings
         ),
         .testTarget(
