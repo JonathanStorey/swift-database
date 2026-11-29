@@ -56,7 +56,9 @@ Only SQLite errors throw. Everything else is handled silently and logged:
 - A body that is not a JSON object is ignored. From a server, its tag is still kept, so the next upload
   does not conflict.
 - A server value with no `"id"`, or another one, is saved under the server's key.
-- A server value the registered type cannot read, such as an older or newer version's, is saved and merged.
+- A server value the registered type cannot read, with a declared key of another type or missing, such as an older or
+  newer version's, is saved as sent and replaces unsynced local changes, so an app never uploads its own shape over
+  another version's. Keys the type does not declare never stop a merge.
 - Stored data that cannot be read gives way: the server's value wins, and an app edit is saved as new.
 - An app edit keeps top-level keys its registered type does not declare, so an older app never removes a
   newer version's data.

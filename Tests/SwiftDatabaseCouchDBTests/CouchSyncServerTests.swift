@@ -368,7 +368,7 @@ struct CouchSyncServerTests {
         #expect(try a.value(Page.self, "1") == Page(id: "1", title: "Title", body: "Fixed"))
     }
 
-    @Test func incompatibleJSONIsMergedAndAnOlderAppKeepsItsUnknownKeys() async throws {
+    @Test func incompatibleJSONIsSavedAndAnOlderAppKeepsItsUnknownKeys() async throws {
         try await couch.reset()
         let a = try couch.device(), b = try couch.device()
         try a.save([.insert(Page(id: "1", title: "Title", body: "Body"))])
@@ -405,5 +405,20 @@ struct CouchSyncServerTests {
         #expect(server["body"] as? String == "B's body")
         #expect(server["pinned"] as? NSNumber == 1)
         #expect(try b.pending(in: .default).isEmpty)
+    }
+
+    @Test func anOlderDeviceNeverUploadsItsShapeOverANewerOne() async throws {
+        try await couch.reset()
+        let a = try couch.device(), b = try couch.device()
+        try a.save([.insert(Page(id: "1", title: "Title", body: "Body"))])
+        try await a.sync()
+        try await b.sync()
+        // B, an older version, edits the title while a newer version makes it a number.
+        try b.save([.insert(Page(id: "1", title: "B's title", body: "Body"))])
+        try await couch.overwrite("Page", key: "1", json: #"{"id":"1","title":42,"body":"Body"}"#)
+        try await b.sync()
+        #expect(try b.pending(in: .default).isEmpty)
+        #expect(try b.object("1")?["title"] as? NSNumber == 42)
+        #expect(try await couch.json("Page", key: "1")?["title"] as? NSNumber == 42)
     }
 }

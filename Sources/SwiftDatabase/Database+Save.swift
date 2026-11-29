@@ -163,6 +163,10 @@ extension Database {
     }
 
     /// Merges a server value with any unsynced local changes and stores the server's tag.
+    ///
+    /// A value the registered type cannot read, with a declared key of another type or missing, is usually a newer
+    /// or older version's. It replaces local changes instead of merging, so this app never uploads its own shape
+    /// over it. Keys the type does not declare never make a value unreadable, so they still merge.
     private func merge(_ row: Row, json: Data, favoring: KeepMerge<JSONRepresentation>, in connection: borrowing Connection) throws(Error) {
         guard let theirs = JSONRepresentation(object: json) else {
             // The tag still matters: without the server's latest one, our next upload of this value would conflict
@@ -175,15 +179,19 @@ extension Database {
         } else if theirs["id"]?.key != row.id.key {
             log("id does not match key, saved under the server's key", for: row.id)
         }
+        var readable = true
         if let schema = schemas[row.id.type] {
-            if !schema.contains(theirs) { log("incompatible with schema", for: row.id) }
+            readable = schema.contains(theirs)
+            if !readable { log("incompatible with schema", for: row.id) }
         } else {
             log("unregistered item saved", for: row.id)
         }
 
         var value = theirs, revert: JSONDifference? = nil
         if let stored = try connection.stored(row.id), stored.revert != nil {
-            if stored.value == nil {
+            if !readable {
+                log("replaced local changes, since this app cannot read the server's value", for: row.id)
+            } else if stored.value == nil {
                 // A local deletion stands, and still reverts to the server's latest value.
                 value = .null
                 revert = theirs.difference(from: .null)
