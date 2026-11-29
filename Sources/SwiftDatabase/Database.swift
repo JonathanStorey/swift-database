@@ -19,10 +19,14 @@ public final class Database: Sendable {
     /// Opens the database at `url`, or an in-memory database when `url` is `nil`,
     /// and registers `types`.
     ///
+    /// The default is `database.sqlite` in Application Support, inside a folder named for the app's bundle
+    /// identifier when it has one, since Application Support is shared by every app on macOS without a sandbox.
+    ///
     /// Schemas live only in memory. A stored value the current type cannot decode is treated as missing.
     public init(
         for types: [any Codable.Type],
-        url: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(component: "database.sqlite")
+        url: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appending(path: "\(Bundle.main.bundleIdentifier.map { $0 + "/" } ?? "")database.sqlite")
     ) throws(Error) {
         schemas = try types.schemas()
         merges = types.merges()
@@ -35,7 +39,8 @@ public final class Database: Sendable {
     /// and registers `types`.
     public convenience init(
         for types: any Codable.Type...,
-        url: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(component: "database.sqlite")
+        url: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appending(path: "\(Bundle.main.bundleIdentifier.map { $0 + "/" } ?? "")database.sqlite")
     ) throws(Error) {
         try self.init(for: types, url: url)
     }

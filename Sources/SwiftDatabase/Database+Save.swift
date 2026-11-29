@@ -30,9 +30,13 @@ extension Database {
         try save(changes, fromServer: true)
     }
 
-    /// Every change that has not synced, ready for a sync engine to send.
-    public func pendingChanges() throws(Error) -> [Change] {
-        try execute(#"SELECT type, partition, key, CASE WHEN tag IS NULL THEN NULL ELSE hex(tag) END, value, revert FROM "values" WHERE revert IS NOT NULL"#)
+    /// Up to `limit` changes that have not synced, or all of them when `limit` is `nil`, ready for a sync engine
+    /// to send.
+    public func pendingChanges(limit: Int? = nil) throws(Error) -> [Change] {
+        try execute(#"""
+            SELECT type, partition, key, CASE WHEN tag IS NULL THEN NULL ELSE hex(tag) END, value, revert
+            FROM "values" WHERE revert IS NOT NULL LIMIT \#(limit ?? -1)
+            """#)
             .compactMap { columns in
                 guard let type = columns[0], let partition = columns[1], let key = columns[2],
                       let revert = columns[5].flatMap(JSONDifference.init(text:)) else { return nil }

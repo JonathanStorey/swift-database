@@ -188,6 +188,13 @@ struct SaveTests {
         #expect(removed.isPending && removed.tag == tag && removed.id.partition == nil)
     }
 
+    @Test func pendingChangesHonorTheLimit() throws {
+        let database = try Database(url: nil)
+        try database.save([.insert(Note(id: "1", title: "A")), .insert(Note(id: "2", title: "B"))])
+        #expect(try database.pendingChanges(limit: 1).count == 1)
+        #expect(try database.pendingChanges().count == 2)
+    }
+
     @Test func confirmedInsertionStoresTagAndClearsRevert() throws {
         let database = try Database(url: nil)
         try database.save([.insert(Note(id: "1", title: "A"))])
