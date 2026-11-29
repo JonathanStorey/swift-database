@@ -37,4 +37,8 @@ struct ChangeTests {
         }
         #expect(row.json == nil && row.tag == nil)
     }
+
+    @Test func removesByTypeAndID() {
+        #expect(Database.Change.remove(Note.self, id: 1, in: "zone") == Database.Change.remove(Note(id: 1, text: "Hi"), in: "zone"))
+    }
 }

@@ -28,6 +28,17 @@ extension Database.Change {
         .remove(Database.Row(id: Database.Row(value, in: partition).id, json: nil, tag: nil))
     }
 
+    /// Removes the value of `type` with `id` from the app out of `partition`, or the default partition when `nil`.
+    ///
+    /// - Precondition: `id` encodes as a JSON string or number.
+    public static func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in partition: String? = nil) -> Self
+    where T.ID: Encodable {
+        guard let data = try? JSONEncoder().encode(id), let key = JSONRepresentation(data: data)?.key else {
+            preconditionFailure("\(T.self)'s id does not encode as a string or number")
+        }
+        return .remove(Database.Row(id: .init(type: String(describing: T.self), key: key, in: partition), json: nil, tag: nil))
+    }
+
     /// Inserts `json` from the server, saved with `save(server:)`, as the value with `key` of `type` in `partition`, with the server's `tag`.
     ///
     /// It merges with any unsynced local changes. Nothing is checked here: the database logs JSON it cannot read,
