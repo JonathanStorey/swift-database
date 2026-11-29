@@ -86,6 +86,11 @@ transaction as the page it covers, so a sync that stops partway resumes where it
 token that no longer decodes, such as one from another server type, is logged and fetches everything again.
 `removeAll` forgets it too.
 
+A server with accounts, such as a private CloudKit database, answers `account()` with the signed-in account. When it
+differs from the account last synced, such as after switching accounts or signing out, `sync` removes every store
+before fetching, since those values belong to the other account. Values saved before the first account are kept and
+sent to it. A server without accounts leaves `account()` out, and its default always answers `nil`.
+
 After fetching, `sync` hands the server every change it has not confirmed. The server batches, orders and retries
 them however it needs, and reports each accepted batch with each change's new tag. A confirmed value becomes the
 last synced one, and an edit made while the upload was in flight stays pending against it, so it is sent next and

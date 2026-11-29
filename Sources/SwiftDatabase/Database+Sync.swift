@@ -4,13 +4,17 @@ import Synchronization
 extension Database {
     /// Brings `storage`, or every store when `nil`, up to date with the server, syncing stores in parallel.
     ///
-    /// The server first fetches every store at once, since the token saved for that, for a server that cannot fetch
+    /// When the server's account differs from the one last synced, such as after switching or signing out, every
+    /// store is removed first, since its values belong to the other account.
+    ///
+    /// The server then fetches every store at once, since the token saved for that, for a server that cannot fetch
     /// less. Then each store fetches since its own saved token, and sends every change the server has not confirmed.
     /// Fetching first means each upload carries the server's latest tag. Every page and every confirmation is saved
     /// as it arrives, so when one store fails and the rest are cancelled, the next sync resumes each one where it
     /// stopped. Does nothing without a server, and never syncs `.inMemory`.
     public func sync(in storage: Storage? = nil) async throws {
         guard let server else { return }
+        try follow(account: try await server.account())
         try await server.fetch(into: self, in: nil)
         let fetched = (storage.map { [$0] } ?? storages()).filter { $0 != .inMemory }
         try await withThrowingTaskGroup(of: Void.self) { group in
@@ -21,6 +25,27 @@ extension Database {
                 }
             }
             try await group.waitForAll()
+        }
+    }
+
+    /// Removes every store when `account` differs from the account last synced, then remembers `account`.
+    ///
+    /// The first account keeps the values saved before it, so data made while signed out is sent to it.
+    func follow(account: String?) throws(Error) {
+        let synced = try store(ifExists: .default)?.connection.withLock { (connection) throws(Error) in
+            try connection.execute("SELECT value FROM token WHERE scope = 'account'").first?.first ?? nil
+        } ?? nil
+        guard synced != account else { return }
+        if synced != nil {
+            log("account changed, removed every store", in: .default)
+            try removeAll(keepingValues: false)
+        }
+        try store(.default).connection.withLock { (connection) throws(Error) in
+            if let account {
+                try connection.execute("INSERT OR REPLACE INTO token (scope, value) VALUES ('account', ?)", [account])
+            } else {
+                try connection.execute("DELETE FROM token WHERE scope = 'account'")
+            }
         }
     }
 

@@ -19,6 +19,10 @@ private final class ScriptedServer<Token: Codable & Sendable>: SyncableServer {
     let calls = Mutex<[String]>([])
     /// Each token the fetch of every store received, in order.
     let allTokens = Mutex<[Token?]>([])
+    /// The account `account()` answers, or `nil` when signed out.
+    let signedIn = Mutex<String?>(nil)
+    /// Whether `account()` throws.
+    let accountFails = Mutex(false)
     /// Each token `fetch` received, in order.
     let tokens = Mutex<[Token?]>([])
     /// Each array of changes `send` received, in order.
@@ -40,6 +44,12 @@ private final class ScriptedServer<Token: Codable & Sendable>: SyncableServer {
         tokens.withLock { $0.append(token) }
         self.schemas.withLock { $0.append(schemas) }
         try await onFetch(token, storage, batch)
+    }
+
+    func account() async throws -> String? {
+        if accountFails.withLock({ $0 }) { throw Failure() }
+        calls.withLock { $0.append("account") }
+        return signedIn.withLock { $0 }
     }
 
     func send(_ changes: [Database.Change], in storage: Database.Storage, schemas: [String: JSONSchema], batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {
@@ -182,6 +192,106 @@ struct ServerEdgeTests {
         #expect(schemas.allSatisfy { $0 == database.schemas && Array($0.keys) == ["Note"] })
     }
 
+    // MARK: Accounts
+
+    @Test func aServerWithoutAccountsNeverRemovesAnything() async throws {
+        struct Plain: SyncableServer {
+            func fetch(since token: Int?, in storage: Database.Storage?, schemas: [String: JSONSchema], batch: @Sendable ([Database.Change], Int) throws -> Void) async throws {}
+            func send(_ changes: [Database.Change], in storage: Database.Storage, schemas: [String: JSONSchema], batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {}
+        }
+        #expect(try await Plain().account() == nil)
+        let database = try Database(root: url, server: Plain())
+        try database.save([.insert(Note(id: "1", title: "A")), .insert(Note(id: "2", title: "B"), store: "zone")])
+        try await database.sync()
+        try await database.sync()
+        #expect(try database.keys() == ["1"])
+        #expect(try database.keys(in: "zone") == ["2"])
+    }
+
+    @Test func theAccountIsAskedBeforeFetching() async throws {
+        let server = ScriptedServer<Int>()
+        try await Database(root: nil, server: server).sync()
+        #expect(Array(server.calls.withLock { $0 }.prefix(2)) == ["account", "all"])
+    }
+
+    @Test func theFirstAccountKeepsValuesSavedBeforeIt() async throws {
+        let server = ScriptedServer<Int>()
+        let database = try Database(root: nil, server: server)
+        try database.save([.insert(Note(id: "1", title: "A"))])
+        server.signedIn.withLock { $0 = "alice" }
+        try await database.sync()
+        #expect(try database.keys() == ["1"])
+        #expect(try database.pendingKeys() == ["1"])
+    }
+
+    @Test func theSameAccountKeepsEverything() async throws {
+        let server = ScriptedServer<Int>()
+        server.signedIn.withLock { $0 = "alice" }
+        let database = try Database(root: nil, server: server)
+        try database.save([.insert(Note(id: "1", title: "A"))])
+        try await database.sync()
+        try await database.sync()
+        #expect(try database.keys() == ["1"])
+    }
+
+    @Test func switchingAccountsRemovesEveryStore() async throws {
+        let server = ScriptedServer<Int>(fetchAll: { _, batch in try batch([], 9) })
+        server.signedIn.withLock { $0 = "alice" }
+        let database = try Database(root: url, server: server)
+        try database.save([.insert(Note(id: "1", title: "A")), .insert(Note(id: "2", title: "B"), store: "zone")])
+        try await database.sync()
+        server.signedIn.withLock { $0 = "bob" }
+        try await database.sync()
+        #expect(try database.keys().isEmpty)
+        let zone = try #require(database.url(for: "zone")).path(percentEncoded: false)
+        #expect(!FileManager.default.fileExists(atPath: zone))
+        // Bob's server state starts over too.
+        #expect(server.allTokens.withLock { $0 } == [nil, nil])
+        #expect(server.sends.withLock { $0 }.count == 2)
+    }
+
+    @Test func signingOutRemovesEveryStoreAndTheNextAccountStartsClean() async throws {
+        let server = ScriptedServer<Int>()
+        server.signedIn.withLock { $0 = "alice" }
+        let database = try Database(root: nil, server: server)
+        try database.save([.insert(Note(id: "1", title: "A"))])
+        try await database.sync()
+        server.signedIn.withLock { $0 = nil }
+        try await database.sync()
+        #expect(try database.keys().isEmpty)
+        // Values saved while signed out go to the next account.
+        try database.save([.insert(Note(id: "2", title: "B"))])
+        server.signedIn.withLock { $0 = "bob" }
+        try await database.sync()
+        #expect(try database.keys() == ["2"])
+    }
+
+    @Test func theAccountSurvivesRelaunch() async throws {
+        let server = ScriptedServer<Int>()
+        server.signedIn.withLock { $0 = "alice" }
+        let first = try Database(root: url, server: server)
+        try first.save([.insert(Note(id: "1", title: "A"))])
+        try await first.sync()
+        try await Database(root: url, server: server).sync()
+        #expect(try Database(root: url).keys() == ["1"])
+        server.signedIn.withLock { $0 = "bob" }
+        try await Database(root: url, server: server).sync()
+        #expect(try Database(root: url).keys().isEmpty)
+    }
+
+    @Test func anAccountThatFailsStopsTheSyncAndKeepsEverything() async throws {
+        let server = ScriptedServer<Int>()
+        server.signedIn.withLock { $0 = "alice" }
+        let database = try Database(root: nil, server: server)
+        try database.save([.insert(Note(id: "1", title: "A"))])
+        try await database.sync()
+        server.accountFails.withLock { $0 = true }
+        server.calls.withLock { $0 = [] }
+        await #expect(throws: Failure.self) { try await database.sync() }
+        #expect(server.calls.withLock { $0 }.isEmpty)
+        #expect(try database.keys() == ["1"])
+    }
+
     // MARK: Fetch: every store at once
 
     @Test func theFetchOfEveryStoreRunsFirstOncePerSync() async throws {
@@ -189,7 +299,7 @@ struct ServerEdgeTests {
         let database = try Database(root: url, server: server)
         try database.save([.insert(Note(id: "1", title: "A"), store: "a")])
         try await database.sync()
-        let calls = server.calls.withLock { $0 }
+        let calls = server.calls.withLock { $0 }.filter { $0 != "account" }
         #expect(calls.first == "all")
         #expect(calls.filter { $0 == "all" }.count == 1)
         #expect(Set(calls.dropFirst()) == ["default", #""a""#, "send"])
@@ -198,7 +308,7 @@ struct ServerEdgeTests {
     @Test func syncingOneStoreStillFetchesEveryStoreFirst() async throws {
         let server = ScriptedServer<Int>()
         try await Database(root: nil, server: server).sync(in: "a")
-        #expect(server.calls.withLock { $0 } == ["all", #""a""#])
+        #expect(server.calls.withLock { $0 } == ["account", "all", #""a""#])
     }
 
     @Test func theTokenForEveryStoreIsKeptApartInTheDefaultStore() async throws {
@@ -227,7 +337,7 @@ struct ServerEdgeTests {
         let database = try Database(root: nil, server: server)
         try database.save([.insert(Note(id: "1", title: "A"))])
         await #expect(throws: Failure.self) { try await database.sync() }
-        #expect(server.calls.withLock { $0 } == ["all"])
+        #expect(server.calls.withLock { $0 } == ["account", "all"])
     }
 
     @Test func forgettingTheDefaultStoreForgetsTheTokenForEveryStore() async throws {

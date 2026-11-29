@@ -31,6 +31,13 @@ public protocol SyncableServer: Sendable {
         batch: @Sendable ([Database.Change], Token) throws -> Void
     ) async throws
 
+    /// The account signed in on the server, such as CloudKit's user record name, or `nil` when signed out.
+    ///
+    /// The database asks before each sync. When the answer differs from the account last synced, it removes every
+    /// store before fetching, since those values belong to the other account. A server without accounts keeps the
+    /// default, which is always `nil`.
+    func account() async throws -> String?
+
     /// Uploads `changes` in `storage`, every change there the server has not confirmed yet.
     ///
     /// Batch, order and retry them however the server needs. Hand each accepted batch to `batch`, with each
@@ -43,4 +50,9 @@ public protocol SyncableServer: Sendable {
         schemas: [String: JSONSchema],
         batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void
     ) async throws
+}
+
+extension SyncableServer {
+    /// No accounts: always `nil`, so a sync never removes anything for an account change.
+    public func account() async throws -> String? { nil }
 }
