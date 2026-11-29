@@ -13,6 +13,26 @@ private struct Note: Codable, Identifiable {
     var title: String
 }
 
+private struct Page: Codable, Equatable, Identifiable {
+    var id: String
+    var title: String
+    var body: String
+}
+
+/// A counter that merges by adding both sides' changes.
+private struct Count: RawRepresentable, Codable, Equatable, Sendable, Mergeable {
+    var rawValue: Int
+
+    func merging(with theirs: Count, from base: Count) throws(MergeConflict) -> Count {
+        try merging(with: theirs, from: base, using: .rawValue(.sum()))
+    }
+}
+
+private struct Tally: Codable, Identifiable {
+    var id: String
+    var count: Count
+}
+
 /// How every store and document maps to CouchDB, with no server.
 struct CouchMappingTests {
     @Test func everyStoreHasADatabaseNameThatMapsBack() {
@@ -87,9 +107,13 @@ private struct Couch {
 
     /// Sends one request straight to CouchDB, as another program would.
     @discardableResult
-    func send(_ method: String, _ path: String) async throws -> (data: Data, status: Int) {
-        var request = URLRequest(url: url.appending(path: path))
+    func send(_ method: String, _ path: String..., body: Data? = nil) async throws -> (data: Data, status: Int) {
+        var target = url
+        for component in path { target.append(path: component) }
+        var request = URLRequest(url: target)
         request.httpMethod = method
+        request.httpBody = body
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Basic " + Data("\(username):\(password)".utf8).base64EncodedString(), forHTTPHeaderField: "Authorization")
         let (data, response) = try await URLSession.shared.data(for: request)
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
@@ -108,9 +132,28 @@ private struct Couch {
         }
     }
 
+    /// Saves `json` as the text of the default store's document for `key` of `type`, as another program would,
+    /// over its current revision.
+    func overwrite(_ type: String, key: String, json: String) async throws {
+        let database = try #require(CouchSyncServer.databaseName(for: .default))
+        let id = "\(type):\(key)"
+        let current = try JSONSerialization.jsonObject(with: try await send("GET", database, id).data) as? [String: Any]
+        let document: [String: Any] = ["_id": id, "_rev": try #require(current?["_rev"] as? String), "type": type, "key": key, "json": json]
+        let status = try await send("PUT", database, id, body: try JSONSerialization.data(withJSONObject: document)).status
+        #expect(status == 201)
+    }
+
+    /// The JSON text the server holds for `key` of `type` in the default store.
+    func json(_ type: String, key: String) async throws -> [String: Any]? {
+        let database = try #require(CouchSyncServer.databaseName(for: .default))
+        let document = try JSONSerialization.jsonObject(with: try await send("GET", database, "\(type):\(key)").data) as? [String: Any]
+        guard let text = document?["json"] as? String else { return nil }
+        return try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+    }
+
     /// A new device: an empty database in its own folder, syncing with this server.
     func device() throws -> Database {
-        try Database(for: [Note.self], root: URL.temporaryDirectory.appending(components: UUID().uuidString, "Database"), server: server)
+        try Database(for: [Note.self, Page.self, Tally.self], root: URL.temporaryDirectory.appending(components: UUID().uuidString, "Database"), server: server)
     }
 }
 
@@ -123,6 +166,18 @@ private extension Database {
             titles[key] = note.title
         }
         return titles
+    }
+
+    /// The stored value for `key`, decoded as `type`, or `nil` when it is missing or cannot be decoded.
+    func value<T: Decodable>(_ type: T.Type, _ key: String) throws -> T? {
+        try execute(#"SELECT value FROM "values" WHERE key = ? AND value IS NOT NULL"#, [key]).first?[0]
+            .flatMap { try? JSONDecoder().decode(type, from: Data($0.utf8)) }
+    }
+
+    /// The stored JSON object for `key`, whatever its shape.
+    func object(_ key: String) throws -> [String: Any]? {
+        guard let text = try execute(#"SELECT value FROM "values" WHERE key = ?"#, [key]).first?[0] ?? nil else { return nil }
+        return try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
     }
 
     /// Whether `storage` has a file.
@@ -237,5 +292,118 @@ struct CouchSyncServerTests {
         try await b.sync()
         #expect(try b.token(String.self, in: .default) != first)
         #expect(try b.titles() == ["1": "A", "2": "B"])
+    }
+
+    // MARK: Merging
+
+    @Test func editsToDifferentPropertiesCombineOnBothDevices() async throws {
+        try await couch.reset()
+        let a = try couch.device(), b = try couch.device()
+        try a.save([.insert(Page(id: "1", title: "Title", body: "Body"))])
+        try await a.sync()
+        try await b.sync()
+        try a.save([.insert(Page(id: "1", title: "A's title", body: "Body"))])
+        try await a.sync()
+        // B edits the body against the older revision. Its fetch merges A's title in, three ways from the base.
+        try b.save([.insert(Page(id: "1", title: "Title", body: "B's body"))])
+        try await b.sync()
+        try await a.sync()
+        let merged = Page(id: "1", title: "A's title", body: "B's body")
+        #expect(try a.value(Page.self, "1") == merged)
+        #expect(try b.value(Page.self, "1") == merged)
+        #expect(try a.pending(in: .default).isEmpty)
+        #expect(try b.pending(in: .default).isEmpty)
+    }
+
+    @Test func theSameValueCreatedOnBothDevicesConvergesWithNoBase() async throws {
+        try await couch.reset()
+        let a = try couch.device(), b = try couch.device()
+        // Neither device has synced, so B's merge has no base: a two-way merge.
+        try a.save([.insert(Page(id: "1", title: "Shared", body: "From A"))])
+        try b.save([.insert(Page(id: "1", title: "Shared", body: "From B"))])
+        try await a.sync()
+        try await b.sync()
+        try await a.sync()
+        // What both agree on stays, and the conflicting body keeps the merge strategy's side, B's own.
+        let merged = Page(id: "1", title: "Shared", body: "From B")
+        #expect(try a.value(Page.self, "1") == merged)
+        #expect(try b.value(Page.self, "1") == merged)
+        #expect(try b.pending(in: .default).isEmpty)
+    }
+
+    @Test func aMergeableCountAddsBothDevicesIncrements() async throws {
+        try await couch.reset()
+        let a = try couch.device(), b = try couch.device()
+        try a.save([.insert(Tally(id: "1", count: Count(rawValue: 10)))])
+        try await a.sync()
+        try await b.sync()
+        try a.save([.insert(Tally(id: "1", count: Count(rawValue: 11)))])
+        try await a.sync()
+        try b.save([.insert(Tally(id: "1", count: Count(rawValue: 12)))])
+        try await b.sync()
+        try await a.sync()
+        #expect(try a.value(Tally.self, "1")?.count.rawValue == 13)
+        #expect(try b.value(Tally.self, "1")?.count.rawValue == 13)
+        #expect(try await couch.json("Tally", key: "1")?["count"] as? Int == 13)
+    }
+
+    // MARK: Bad data
+
+    @Test func malformedJSONIsNeverMergedAndTheNextUploadRepairsIt() async throws {
+        try await couch.reset()
+        let a = try couch.device(), b = try couch.device()
+        try a.save([.insert(Page(id: "1", title: "Title", body: "Body"))])
+        try await a.sync()
+        try await b.sync()
+        try await couch.overwrite("Page", key: "1", json: "{broken")
+        // A has no edits: the broken body is ignored and its value stays.
+        try await a.sync()
+        #expect(try a.value(Page.self, "1") == Page(id: "1", title: "Title", body: "Body"))
+        // B has an edit: the broken body is ignored, but its revision is kept, so B's upload is accepted.
+        try b.save([.insert(Page(id: "1", title: "Title", body: "Fixed"))])
+        try await b.sync()
+        #expect(try b.pending(in: .default).isEmpty)
+        #expect(try await couch.json("Page", key: "1")?["body"] as? String == "Fixed")
+        try await a.sync()
+        #expect(try a.value(Page.self, "1") == Page(id: "1", title: "Title", body: "Fixed"))
+    }
+
+    @Test func incompatibleJSONIsMergedAndAnOlderAppKeepsItsUnknownKeys() async throws {
+        try await couch.reset()
+        let a = try couch.device(), b = try couch.device()
+        try a.save([.insert(Page(id: "1", title: "Title", body: "Body"))])
+        try await a.sync()
+        try await b.sync()
+        // A newer version, say, changed `title` to a number and added a key this app does not know.
+        try await couch.overwrite("Page", key: "1", json: #"{"id":"1","title":42,"body":"Body","pinned":true}"#)
+        try await a.sync()
+        // Saved as the server sent it, so `Page` cannot read it and the app sees it as missing.
+        #expect(try a.value(Page.self, "1") == nil)
+        #expect(try a.object("1")?["title"] as? Int == 42)
+        // An edit from this app replaces what it declares and keeps what it does not.
+        try a.save([.insert(Page(id: "1", title: "Title again", body: "Body"))])
+        try await a.sync()
+        let server = try #require(try await couch.json("Page", key: "1"))
+        #expect(server["title"] as? String == "Title again")
+        #expect(server["pinned"] as? NSNumber == 1)
+        try await b.sync()
+        #expect(try b.value(Page.self, "1") == Page(id: "1", title: "Title again", body: "Body"))
+        #expect(try b.object("1")?["pinned"] as? NSNumber == 1)
+    }
+
+    @Test func anIncompatibleValueMergesWithALocalEditThreeWays() async throws {
+        try await couch.reset()
+        let a = try couch.device(), b = try couch.device()
+        try a.save([.insert(Page(id: "1", title: "Title", body: "Body"))])
+        try await a.sync()
+        try await b.sync()
+        try await couch.overwrite("Page", key: "1", json: #"{"id":"1","title":"Title","body":"Body","pinned":true}"#)
+        // B's edit to the body meets the server's added key: both survive the merge.
+        try b.save([.insert(Page(id: "1", title: "Title", body: "B's body"))])
+        try await b.sync()
+        let server = try #require(try await couch.json("Page", key: "1"))
+        #expect(server["body"] as? String == "B's body")
+        #expect(server["pinned"] as? NSNumber == 1)
+        #expect(try b.pending(in: .default).isEmpty)
     }
 }
