@@ -427,7 +427,7 @@ struct ServerEdgeTests {
         let database = try Database(root: url, server: server)
         try await database.sync()
         #expect(try database.keys(in: "remote") == ["1"])
-        #expect(server.tokens.withLock { $0 } == [nil])
+        #expect(server.calls.withLock { $0 }.contains(#""remote""#))
     }
 
     @Test func syncingOneStoreNeverFetchesAnUnlistedStoreWithNothingToSend() async throws {
