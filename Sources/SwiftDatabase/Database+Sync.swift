@@ -24,7 +24,8 @@ extension Database {
         var fetched: [Storage] = []
         for each in Set(storage.map { [$0] } ?? storages() + (listed ?? [])) where each != .inMemory {
             // A store the server does not have is visited only for what the app saved there.
-            if each == .default || listed?.contains(each) ?? true || (try store(ifExists: each)) != nil {
+            let listedOrDefault = each == .default || listed?.contains(each) ?? true
+            if try listedOrDefault || store(ifExists: each) != nil {
                 fetched.append(each)
             }
         }
