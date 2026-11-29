@@ -34,6 +34,12 @@ struct DatabaseTests {
         #expect(error?.code == SQLITE_CANTOPEN)
     }
 
+    @Test func keepsItsServer() throws {
+        struct Server: SyncableServer {}
+        #expect(try Database(root: nil).server == nil)
+        #expect(try Database(root: nil, server: Server()).server is Server)
+    }
+
     @Test func defaultsToDatabaseFolder() {
         #expect(Database.rootURL.lastPathComponent == "Database")
     }

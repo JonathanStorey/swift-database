@@ -20,24 +20,27 @@ public final class Database: Sendable {
     /// and its `Identifiable` elements, so their choices apply to server saves.
     let merges: [String: DefaultMerge<JSONRepresentation>]
     let strategy = Mutex(KeepMerge<JSONRepresentation>.ours)
+    /// The server values sync with, or `nil` to keep everything local.
+    public let server: (any SyncableServer)?
 
-    /// Opens the database in `rootURL` and registers `types`.
+    /// Opens the database in `rootURL`, registers `types`, and syncs with `server` when there is one.
     ///
     /// The default store is `_default.sqlite`, and each named store is `<name>.sqlite`.
     ///
     /// Schemas live only in memory. A stored value the current type cannot decode is treated as missing.
-    public convenience init(for types: [any Codable.Type]) throws(Error) {
-        try self.init(for: types, root: Database.rootURL)
+    public convenience init(for types: [any Codable.Type], server: (any SyncableServer)? = nil) throws(Error) {
+        try self.init(for: types, root: Database.rootURL, server: server)
     }
 
-    /// Opens the database in `rootURL` and registers `types`.
-    public convenience init(for types: any Codable.Type...) throws(Error) {
-        try self.init(for: types, root: Database.rootURL)
+    /// Opens the database in `rootURL`, registers `types`, and syncs with `server` when there is one.
+    public convenience init(for types: any Codable.Type..., server: (any SyncableServer)? = nil) throws(Error) {
+        try self.init(for: types, root: Database.rootURL, server: server)
     }
 
-    /// Opens the database in the folder at `root`, or with every store in memory when `root` is `nil`, and registers
-    /// `types`.
-    init(for types: [any Codable.Type] = [], root: URL?) throws(Error) {
+    /// Opens the database in the folder at `root`, or with every store in memory when `root` is `nil`, registers
+    /// `types`, and syncs with `server` when there is one.
+    init(for types: [any Codable.Type] = [], root: URL?, server: (any SyncableServer)? = nil) throws(Error) {
+        self.server = server
         schemas = try types.schemas()
         merges = types.merges()
         if let root {
