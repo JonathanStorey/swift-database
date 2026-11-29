@@ -149,11 +149,11 @@ struct SyncTests {
     @Test func removingAllForgetsTheToken() async throws {
         let server = PagedServer(["zone": [[note("1", in: "zone")]]])
         let database = try Database(root: url, server: server)
-        try await database.sync()
+        try await database.sync(in: "zone")
         try database.removeAll(keepingValues: true)
         #expect(try database.token(Int.self, in: "zone") == nil)
         #expect(try database.keys(in: "zone") == ["1"])
-        try await database.sync()
+        try await database.sync(in: "zone")
         try database.removeAll(keepingValues: false)
         #expect(try database.token(Int.self, in: "zone") == nil)
         #expect(server.tokens(in: "zone") == [nil, nil])
