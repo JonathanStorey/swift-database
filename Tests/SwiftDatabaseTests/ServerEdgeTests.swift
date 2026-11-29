@@ -7,29 +7,43 @@ import Versioning
 /// A server whose `fetch` and `send` run the closures each test gives it.
 private final class ScriptedServer<Token: Codable & Sendable>: SyncableServer {
     typealias Fetch = @Sendable (Token?, Database.Storage, @Sendable ([Database.Change], Token) throws -> Void) async throws -> Void
-    /// The schemas each call received, in order.
-    let schemas = Mutex<[[String: JSONSchema]]>([])
+    typealias FetchAll = @Sendable (Token?, @Sendable ([Database.Change], Token) throws -> Void) async throws -> Void
     typealias Send = @Sendable ([Database.Change], Database.Storage, @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws -> Void
 
+    let onFetchAll: FetchAll
     let onFetch: Fetch
     let onSend: Send
+    /// The schemas each store's fetch and each send received, in order.
+    let schemas = Mutex<[[String: JSONSchema]]>([])
+    /// Each call, `"all"`, a store's log text, or `"send"`, in order.
+    let calls = Mutex<[String]>([])
+    /// Each token the fetch of every store received, in order.
+    let allTokens = Mutex<[Token?]>([])
     /// Each token `fetch` received, in order.
     let tokens = Mutex<[Token?]>([])
     /// Each array of changes `send` received, in order.
     let sends = Mutex<[[Database.Change]]>([])
 
-    init(fetch: @escaping Fetch = { _, _, _ in }, send: @escaping Send = { _, _, _ in }) {
+    init(fetchAll: @escaping FetchAll = { _, _ in }, fetch: @escaping Fetch = { _, _, _ in }, send: @escaping Send = { _, _, _ in }) {
+        onFetchAll = fetchAll
         onFetch = fetch
         onSend = send
     }
 
-    func fetch(since token: Token?, in storage: Database.Storage, schemas: [String: JSONSchema], batch: @Sendable ([Database.Change], Token) throws -> Void) async throws {
+    func fetch(since token: Token?, in storage: Database.Storage?, schemas: [String: JSONSchema], batch: @Sendable ([Database.Change], Token) throws -> Void) async throws {
+        guard let storage else {
+            calls.withLock { $0.append("all") }
+            allTokens.withLock { $0.append(token) }
+            return try await onFetchAll(token, batch)
+        }
+        calls.withLock { $0.append(storage.logText) }
         tokens.withLock { $0.append(token) }
         self.schemas.withLock { $0.append(schemas) }
         try await onFetch(token, storage, batch)
     }
 
     func send(_ changes: [Database.Change], in storage: Database.Storage, schemas: [String: JSONSchema], batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {
+        calls.withLock { $0.append("send") }
         sends.withLock { $0.append(changes) }
         self.schemas.withLock { $0.append(schemas) }
         try await onSend(changes, storage, batch)
@@ -166,6 +180,67 @@ struct ServerEdgeTests {
         let schemas = server.schemas.withLock { $0 }
         #expect(schemas.count == 2)
         #expect(schemas.allSatisfy { $0 == database.schemas && Array($0.keys) == ["Note"] })
+    }
+
+    // MARK: Fetch: every store at once
+
+    @Test func theFetchOfEveryStoreRunsFirstOncePerSync() async throws {
+        let server = ScriptedServer<Int>()
+        let database = try Database(root: url, server: server)
+        try database.save([.insert(Note(id: "1", title: "A"), store: "a")])
+        try await database.sync()
+        let calls = server.calls.withLock { $0 }
+        #expect(calls.first == "all")
+        #expect(calls.filter { $0 == "all" }.count == 1)
+        #expect(Set(calls.dropFirst()) == ["default", #""a""#, "send"])
+    }
+
+    @Test func syncingOneStoreStillFetchesEveryStoreFirst() async throws {
+        let server = ScriptedServer<Int>()
+        try await Database(root: nil, server: server).sync(in: "a")
+        #expect(server.calls.withLock { $0 } == ["all", #""a""#])
+    }
+
+    @Test func theTokenForEveryStoreIsKeptApartInTheDefaultStore() async throws {
+        let server = ScriptedServer<Int>(fetchAll: { _, batch in try batch([], 5) }, fetch: { _, _, batch in try batch([], 1) })
+        try await Database(root: url, server: server).sync()
+        let database = try Database(root: url, server: server)
+        #expect(try database.token(Int.self, in: nil) == 5)
+        #expect(try database.token(Int.self, in: .default) == 1)
+        try await database.sync()
+        #expect(server.allTokens.withLock { $0 } == [nil, 5])
+        #expect(server.tokens.withLock { $0 } == [nil, 1])
+    }
+
+    @Test func theFetchOfEveryStoreCanFillAnyStore() async throws {
+        let server = ScriptedServer<Int>(fetchAll: { _, batch in try batch([note("1"), note("2", store: "zone")], 1) })
+        let database = try Database(root: url, server: server)
+        try await database.sync()
+        #expect(try database.keys() == ["1"])
+        #expect(try database.keys(in: "zone") == ["2"])
+        #expect(try database.token(Int.self, in: nil) == 1)
+        #expect(try database.token(Int.self, in: "zone") == nil)
+    }
+
+    @Test func aFetchOfEveryStoreThatFailsStopsTheSync() async throws {
+        let server = ScriptedServer<Int>(fetchAll: { _, _ in throw Failure() })
+        let database = try Database(root: nil, server: server)
+        try database.save([.insert(Note(id: "1", title: "A"))])
+        await #expect(throws: Failure.self) { try await database.sync() }
+        #expect(server.calls.withLock { $0 } == ["all"])
+    }
+
+    @Test func forgettingTheDefaultStoreForgetsTheTokenForEveryStore() async throws {
+        let server = ScriptedServer<Int>(fetchAll: { _, batch in try batch([], 5) })
+        let database = try Database(root: url, server: server)
+        try await database.sync()
+        try database.removeAll(keepingValues: true, in: "other")
+        #expect(try database.token(Int.self, in: nil) == 5)
+        try database.removeAll(keepingValues: true, in: .default)
+        #expect(try database.token(Int.self, in: nil) == nil)
+        try await database.sync()
+        try database.removeAll(keepingValues: false)
+        #expect(try database.token(Int.self, in: nil) == nil)
     }
 
     // MARK: Fetch: pages

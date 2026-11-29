@@ -48,8 +48,9 @@ extension Connection {
             ) STRICT, WITHOUT ROWID
             """)
         try execute(#"CREATE INDEX IF NOT EXISTS values_revert ON "values" (type) WHERE revert IS NOT NULL"#)
-        // The server's token for this store, encoded as JSON: at most one row.
-        try execute("CREATE TABLE IF NOT EXISTS token (id INTEGER PRIMARY KEY CHECK (id = 0), value TEXT NOT NULL) STRICT")
+        // The server's tokens, encoded as JSON: `store` for this store, and in the default store's file, `all` for a
+        // fetch of every store at once.
+        try execute("CREATE TABLE IF NOT EXISTS token (scope TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID")
     }
 
     /// Runs one SQL statement with `arguments` bound in order and returns its rows as text.

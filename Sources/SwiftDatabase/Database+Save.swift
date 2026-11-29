@@ -38,7 +38,7 @@ extension Database {
     /// Without values kept, each store's file is deleted along with SQLite's `-wal` and `-shm` files, as a sync
     /// engine needs after an account change or a deleted zone. A store opens empty when next used.
     ///
-    /// Keeping values clears every tag and the server's token, makes every value pending as new, and drops local
+    /// Keeping values clears every tag and the server's tokens, makes every value pending as new, and drops local
     /// deletions, since the server has nothing left for them to delete, as a sync engine needs after CloudKit's
     /// encrypted data reset.
     public func removeAll(keepingValues: Bool, in storage: Storage? = nil) throws(Error) {
@@ -72,7 +72,7 @@ extension Database {
     ///
     /// When one store fails, those before it stay saved. Saving the same changes again is harmless, so a sync
     /// engine that retries the whole batch ends in the same state.
-    func save(_ changes: [Change], fromServer: Bool, token: (text: String, storage: Storage)? = nil) throws(Error) {
+    func save(_ changes: [Change], fromServer: Bool, token: (text: String, storage: Storage, scope: String)? = nil) throws(Error) {
         let favoring = mergeStrategy
         var storages: [Storage] = [], groups: [Storage: [Change]] = [:]
         for change in changes {
@@ -90,7 +90,9 @@ extension Database {
             guard let store = try inserts ? self.store(storage) : self.store(ifExists: storage) else { continue }
             try store.connection.withLock { (connection) throws(Error) in
                 try connection.transaction { (connection) throws(Error) in
-                    if let tokenText { try connection.execute("INSERT OR REPLACE INTO token (id, value) VALUES (0, ?)", [tokenText]) }
+                    if let tokenText, let token {
+                        try connection.execute("INSERT OR REPLACE INTO token (scope, value) VALUES (?, ?)", [token.scope, tokenText])
+                    }
                     for change in changes {
                         switch change {
                         case .insert(let row):

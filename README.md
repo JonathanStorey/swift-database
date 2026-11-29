@@ -79,7 +79,9 @@ try await database.sync()                 // every store, in parallel
 try await database.sync(in: "zone-a")     // one store
 ```
 
-The app never handles tokens. Each store keeps its server's latest token inside its own file, saved in the same
+Each sync first calls `fetch` with `storage` set to `nil`, for every store at once, then once per store. A server
+does its work in whichever call fits it: one with no stores, or one that fetches every store together, handles `nil`,
+and one with a feed per store handles each named store. The app never handles tokens. Each store keeps its server's latest token inside its own file, and the token for every store lives in the default store's file, saved in the same
 transaction as the page it covers, so a sync that stops partway resumes where it left off, even after relaunch. A
 token that no longer decodes, such as one from another server type, is logged and fetches everything again.
 `removeAll` forgets it too.

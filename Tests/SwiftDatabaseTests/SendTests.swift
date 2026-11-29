@@ -39,7 +39,8 @@ private final class Uploader: SyncableServer {
         self.accepts = accepts
     }
 
-    func fetch(since token: Int?, in storage: Database.Storage, schemas: [String: JSONSchema], batch: @Sendable ([Database.Change], Int) throws -> Void) async throws {
+    func fetch(since token: Int?, in storage: Database.Storage?, schemas: [String: JSONSchema], batch: @Sendable ([Database.Change], Int) throws -> Void) async throws {
+        guard storage != nil else { return }
         calls.withLock { $0.append("fetch") }
     }
 

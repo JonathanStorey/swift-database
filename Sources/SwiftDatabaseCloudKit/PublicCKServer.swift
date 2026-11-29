@@ -29,8 +29,9 @@ public struct PublicCKServer: SyncableServer {
     /// Pages keep the starting token, so a fetch that stops partway starts over from it, and only the last call
     /// moves the token to the newest `modificationDate` seen. Querying at or after it, rather than after it, never
     /// skips two records saved in the same instant. The overlap comes back as values already saved.
-    public func fetch(since token: Date?, in storage: Database.Storage, schemas: [String: JSONSchema], batch: @Sendable ([Database.Change], Date) throws -> Void) async throws {
-        guard storage == .default else { return }
+    public func fetch(since token: Date?, in storage: Database.Storage?, schemas: [String: JSONSchema], batch: @Sendable ([Database.Change], Date) throws -> Void) async throws {
+        // One zone: everything comes in the fetch of every store, saved in the default store.
+        guard storage == nil else { return }
         let start = token ?? .distantPast
         var latest = start
         for recordType in schemas.keys.sorted() {
