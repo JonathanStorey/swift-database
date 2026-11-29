@@ -23,6 +23,15 @@ private struct Note: Codable, Identifiable {
     var title: String
 }
 
+private struct Draft: Codable, Identifiable {
+    var id: String
+    var title: String
+    var subtitle: String?
+}
+
+/// Every server body that is not a JSON object.
+private let notObjects = ["", "not json", "{", "null", "[]", #"[{"id":"1"}]"#, #""text""#, "5", "true"]
+
 struct SaveTests {
     let tag = Data([1, 2, 3])
 
@@ -113,14 +122,10 @@ struct SaveTests {
         #expect(row.revert == nil)
     }
 
-    @Test func storesInvalidJSONAndValuesTheTypeCannotRead() throws {
+    @Test func storesValuesTheTypeCannotRead() throws {
         let database = try Database(for: [V1.Item.self], root: nil)
-        try database.save(server: [
-            server(#"{"id":"1","name":5}"#, type: "Item", tag: tag),
-            .insert(type: "Item", key: "2", store: .default, json: Data("not json".utf8), tag: tag),
-        ])
+        try database.save(server: [server(#"{"id":"1","name":5}"#, type: "Item", tag: tag)])
         #expect(try database.row("1").value == json(#"{"id":"1","name":5}"#))
-        #expect(try database.execute(#"SELECT value FROM "values" WHERE key = '2'"#) == [["not json"]])
     }
 
     @Test func serverRemovalWinsOverLocalChanges() throws {
@@ -171,6 +176,245 @@ struct SaveTests {
         #expect(row.value == nil)
         #expect(try synced(row) == json(#"{"id":"1","title":"A"}"#))
         #expect(row.tag == "010203")
+    }
+
+    // MARK: Bad server data
+
+    @Test func ignoresServerBodiesThatAreNotObjects() throws {
+        let database = try Database(root: nil)
+        for (index, text) in notObjects.enumerated() {
+            try database.save(server: [.insert(type: "Note", key: "\(index)", store: .default, json: Data(text.utf8), tag: tag)])
+        }
+        #expect(try database.execute(#"SELECT * FROM "values""#).isEmpty)
+    }
+
+    @Test func serverBodiesThatAreNotObjectsLeaveLocalValuesAlone() throws {
+        let database = try Database(root: nil)
+        try database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: tag)])
+        try database.save([.insert(Note(id: "1", title: "B"))])
+        let before = try database.row("1")
+        for text in notObjects {
+            try database.save(server: [.insert(type: "Note", key: "1", store: .default, json: Data(text.utf8), tag: Data([9]))])
+        }
+        let after = try database.row("1")
+        #expect(after.value == before.value && after.revert == before.revert && after.tag == before.tag)
+    }
+
+    @Test func savesServerValuesWithoutOrWithAnotherID() throws {
+        let database = try Database(root: nil)
+        try database.save(server: [
+            .insert(type: "Note", key: "1", store: .default, json: Data(#"{"title":"A"}"#.utf8), tag: tag),
+            .insert(type: "Note", key: "2", store: .default, json: Data(#"{"id":"3","title":"B"}"#.utf8), tag: tag),
+            .insert(type: "Note", key: "4", store: .default, json: Data(#"{"id":{"n":4}}"#.utf8), tag: tag),
+            .insert(type: "Note", key: "5", store: .default, json: Data("{}".utf8), tag: tag),
+        ])
+        #expect(try database.row("1").value == json(#"{"title":"A"}"#))
+        #expect(try database.row("2").value == json(#"{"id":"3","title":"B"}"#))
+        #expect(try database.row("4").value == json(#"{"id":{"n":4}}"#))
+        #expect(try database.row("5").value == json("{}"))
+        #expect(try database.execute(#"SELECT key FROM "values" WHERE key = '3'"#).isEmpty)
+    }
+
+    @Test func matchesNumberIDsToTheirKeyText() throws {
+        let database = try Database(root: nil)
+        try database.save(server: [.insert(type: "Note", key: "42", store: .default, json: Data(#"{"id":42}"#.utf8), tag: tag)])
+        try database.save([.remove(Note.self, id: "42")])
+        #expect(try database.row("42").value == nil)
+    }
+
+    @Test func serverValueWithoutTagClearsTheTag() throws {
+        let database = try Database(root: nil)
+        try database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: tag)])
+        try database.save(server: [.insert(type: "Note", key: "1", store: .default, json: Data(#"{"id":"1","title":"B"}"#.utf8), tag: nil)])
+        let row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":"B"}"#))
+        #expect(row.tag == nil)
+    }
+
+    @Test func savesOlderAndNewerShapesOfARegisteredType() throws {
+        let database = try Database(for: [Post.self], root: nil)
+        try database.save(server: [
+            server(#"{"id":"1","title":"A"}"#, type: "Post", tag: tag),
+            server(#"{"id":"2","title":"B","views":1,"color":"red"}"#, type: "Post", tag: tag),
+            server(#"{"id":"3","title":7,"views":"many"}"#, type: "Post", tag: tag),
+        ])
+        #expect(try database.row("1").value == json(#"{"id":"1","title":"A"}"#))
+        #expect(try database.row("2").value == json(#"{"id":"2","title":"B","views":1,"color":"red"}"#))
+        #expect(try database.row("3").value == json(#"{"id":"3","title":7,"views":"many"}"#))
+    }
+
+    @Test func mergesAServerValueOfAnotherShapeWithLocalChanges() throws {
+        let database = try Database(for: [Post.self], root: nil)
+        try database.seed(synced: #"{"id":"1","title":"A","views":10}"#, local: #"{"id":"1","title":"B","views":10}"#, type: "Post")
+        try database.save(server: [server(#"{"id":"1","title":"A","views":"many"}"#, type: "Post", tag: tag)])
+        #expect(try database.row("1").value == json(#"{"id":"1","title":"B","views":"many"}"#))
+    }
+
+    @Test func conflictsOverAFieldOfAnotherShapeStillSave() throws {
+        let database = try Database(for: [Post.self], root: nil)
+        try database.seed(synced: #"{"id":"1","title":"A","views":10}"#, local: #"{"id":"1","title":"B","views":12}"#, type: "Post")
+        try database.save(server: [server(#"{"id":"1","title":"A","views":"many"}"#, type: "Post", tag: tag)])
+        let value = try #require(database.row("1").value)
+        #expect(value["title"] == "B")
+        #expect(value["views"] == 12 || value["views"] == "many")
+    }
+
+    @Test func mergesWithAValueCreatedLocallyThatNeverSynced() throws {
+        let database = try Database(root: nil)
+        try database.save([.insert(Note(id: "1", title: "Ours"))])
+        try database.save(server: [server(#"{"id":"1","title":"Theirs"}"#, tag: tag)])
+        let row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":"Ours"}"#))
+        #expect(try synced(row) == json(#"{"id":"1","title":"Theirs"}"#))
+        #expect(row.tag == "010203")
+    }
+
+    @Test func appliesABatchInOrder() throws {
+        let database = try Database(root: nil)
+        try database.save(server: [
+            server(#"{"id":"1","title":"A"}"#, tag: tag),
+            server(#"{"id":"1","title":"B"}"#, tag: Data([9])),
+            server(#"{"id":"2","title":"A"}"#, tag: tag),
+            .remove(type: "Note", key: "2", store: .default),
+        ])
+        let row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":"B"}"#) && row.tag == "09")
+        #expect(try database.execute(#"SELECT key FROM "values" WHERE key = '2'"#).isEmpty)
+    }
+
+    @Test func serverRemovalOfAMissingValueDoesNothing() throws {
+        let database = try Database(root: nil)
+        try database.save(server: [.remove(type: "Note", key: "1", store: .default)])
+        try database.save(server: [.remove(type: "Note", key: "1", store: "zone")])
+        #expect(try database.execute(#"SELECT * FROM "values""#).isEmpty)
+    }
+
+    // MARK: Bad stored data
+
+    @Test func serverWinsOverUnreadableLocalValues() throws {
+        let database = try Database(root: nil)
+        let revert = #"[{"remove":{"path":"/title"}}]"#
+        for (key, value) in [("1", "oops"), ("2", "5"), ("3", "[1]"), ("4", #""text""#)] {
+            try database.execute(#"INSERT INTO "values" (type, key, value, revert) VALUES ('Note', ?, ?, ?)"#, [key, value, revert])
+            try database.save(server: [server(#"{"id":"\#(key)","title":"B"}"#, tag: tag)])
+            let row = try database.row(key)
+            #expect(row.value == json(#"{"id":"\#(key)","title":"B"}"#))
+            #expect(row.revert == nil)
+        }
+    }
+
+    @Test func serverWinsOverUnreadableLocalChanges() throws {
+        let database = try Database(root: nil)
+        for (key, revert) in [("1", "garbage"), ("2", "{}"), ("3", "[]"), ("4", #""x""#), ("5", "[1,2]")] {
+            try database.execute(#"INSERT INTO "values" (type, key, value, revert) VALUES ('Note', ?, ?, ?)"#, [key, #"{"id":"\#(key)","title":"A"}"#, revert])
+            try database.save(server: [server(#"{"id":"\#(key)","title":"B"}"#, tag: tag)])
+            let row = try database.row(key)
+            #expect(row.value == json(#"{"id":"\#(key)","title":"B"}"#))
+            #expect(row.revert == nil)
+        }
+    }
+
+    @Test func localDeletionWithUnreadableChangesStillStands() throws {
+        let database = try Database(root: nil)
+        try database.execute(#"INSERT INTO "values" (type, key, value, revert) VALUES ('Note', '1', NULL, 'garbage')"#)
+        try database.save(server: [server(#"{"id":"1","title":"B"}"#, tag: tag)])
+        let row = try database.row("1")
+        #expect(row.value == nil)
+        #expect(try synced(row) == json(#"{"id":"1","title":"B"}"#))
+    }
+
+    @Test func appEditReplacesAnUnreadableStoredValueAsNew() throws {
+        let database = try Database(root: nil)
+        for (key, value) in [("1", "oops"), ("2", "5"), ("3", "[1]")] {
+            try database.execute(#"INSERT INTO "values" (type, key, tag, value) VALUES ('Note', ?, X'01', ?)"#, [key, value])
+            try database.save([.insert(Note(id: key, title: "B"))])
+            let row = try database.row(key)
+            #expect(row.value == json(#"{"id":"\#(key)","title":"B"}"#))
+            #expect(try synced(row) == .null)
+            #expect(row.tag == "01")
+        }
+    }
+
+    @Test func appEditOverUnreadableChangesMeasuresFromTheStoredValue() throws {
+        let database = try Database(root: nil)
+        try database.execute(#"INSERT INTO "values" (type, key, value, revert) VALUES ('Note', '1', '{"id":"1","title":"A"}', 'garbage')"#)
+        try database.save([.insert(Note(id: "1", title: "B"))])
+        let row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":"B"}"#))
+        #expect(try synced(row) == json(#"{"id":"1","title":"A"}"#))
+    }
+
+    @Test func appRemovalOfAnUnreadableValueDeletesIt() throws {
+        let database = try Database(root: nil)
+        try database.execute(#"INSERT INTO "values" (type, key, tag, value) VALUES ('Note', '1', X'01', 'oops')"#)
+        try database.save([.remove(Note(id: "1", title: "A"))])
+        #expect(try database.execute(#"SELECT * FROM "values""#).isEmpty)
+    }
+
+    @Test func appRemovalOverUnreadableChangesLeavesADeletion() throws {
+        let database = try Database(root: nil)
+        try database.execute(#"INSERT INTO "values" (type, key, value, revert) VALUES ('Note', '1', '{"id":"1","title":"A"}', 'garbage')"#)
+        try database.save([.remove(Note(id: "1", title: "A"))])
+        let row = try database.row("1")
+        #expect(row.value == nil)
+        #expect(try synced(row) == json(#"{"id":"1","title":"A"}"#))
+    }
+
+    @Test func appRemovalOfAMissingOrDeletedValueDoesNothing() throws {
+        let database = try Database(root: nil)
+        try database.save([.remove(Note(id: "1", title: "A"))])
+        #expect(try database.execute(#"SELECT * FROM "values""#).isEmpty)
+
+        try database.seed(synced: #"{"id":"2","title":"A"}"#, local: nil)
+        let before = try database.row("2")
+        try database.save([.remove(Note(id: "2", title: "A"))])
+        let after = try database.row("2")
+        #expect(after.value == nil && after.revert == before.revert)
+    }
+
+    // MARK: Bad app data and older apps
+
+    @Test func ignoresAppChangesThatAreNotObjects() throws {
+        let database = try Database(root: nil)
+        try database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: tag)])
+        for text in notObjects {
+            try database.save([.insert(type: "Note", key: "1", store: .default, json: Data(text.utf8), tag: nil)])
+        }
+        let row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":"A"}"#) && row.revert == nil)
+    }
+
+    @Test func appSavesAreIdempotent() throws {
+        let database = try Database(root: nil)
+        try database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: tag)])
+        try database.save([.insert(Note(id: "1", title: "B"))])
+        let once = try database.row("1")
+        try database.save([.insert(Note(id: "1", title: "B"))])
+        let twice = try database.row("1")
+        #expect(once.value == twice.value && once.revert == twice.revert && once.tag == twice.tag)
+    }
+
+    @Test func olderAppKeepsKeysItsTypeDoesNotDeclare() throws {
+        let database = try Database(for: [Note.self], root: nil)
+        try database.save(server: [server(#"{"id":"1","title":"A","color":"red"}"#, tag: tag)])
+        try database.save([.insert(Note(id: "1", title: "B"))])
+        let row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":"B","color":"red"}"#))
+        #expect(try synced(row) == json(#"{"id":"1","title":"A","color":"red"}"#))
+    }
+
+    @Test func unregisteredAppTypesReplaceTheWholeValue() throws {
+        let database = try Database(root: nil)
+        try database.save(server: [server(#"{"id":"1","title":"A","color":"red"}"#, tag: tag)])
+        try database.save([.insert(Note(id: "1", title: "B"))])
+        #expect(try database.row("1").value == json(#"{"id":"1","title":"B"}"#))
+    }
+
+    @Test func appCanClearAnOptionalItsTypeDeclares() throws {
+        let database = try Database(for: [Draft.self], root: nil)
+        try database.save(server: [server(#"{"id":"1","title":"A","subtitle":"x"}"#, type: "Draft", tag: tag)])
+        try database.save([.insert(Draft(id: "1", title: "A", subtitle: nil))])
+        #expect(try database.row("1").value == json(#"{"id":"1","title":"A"}"#))
     }
 }
 

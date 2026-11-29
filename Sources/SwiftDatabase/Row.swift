@@ -27,9 +27,7 @@ extension Database {
         /// The value encoded as JSON, or `nil` when it was deleted.
         public let json: Data?
         /// Opaque bytes from the server, such as an eTag or sync metadata, or `nil` when there are none.
-        ///
-        /// A sync engine sets the server's new tag on each row the database sent, then saves the row.
-        public var tag: Data?
+        public let tag: Data?
         init(id: ID, json: Data?, tag: Data?) {
             self.id = id
             self.json = json

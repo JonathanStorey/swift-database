@@ -47,7 +47,16 @@ try database.save(server: [.insert(type: "Note", key: "42", store: "zone-a", jso
 
 When a server value meets unsynced local changes, the two merge: a registered type, and each of its
 properties that conforms to `Mergeable`, settles conflicts by its own rules, and anything left keeps the
-`mergeStrategy` side. Only SQLite errors throw. Invalid JSON or JSON the type cannot read is logged instead.
+`mergeStrategy` side.
+
+Only SQLite errors throw. Everything else is handled silently and logged:
+
+- A body that is not a JSON object, from either side, is ignored.
+- A server value with no `"id"`, or another one, is saved under the server's key.
+- A server value the registered type cannot read, such as an older or newer version's, is saved and merged.
+- Stored data that cannot be read gives way: the server's value wins, and an app edit is saved as new.
+- An app edit keeps top-level keys its registered type does not declare, so an older app never removes a
+  newer version's data.
 
 `Database` is a `Sendable` class whose calls are synchronous. A `Mutex` gives one caller at a time
 exclusive use of the connection, so it can be shared across threads and tasks.

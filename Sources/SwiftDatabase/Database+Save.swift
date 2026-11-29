@@ -23,7 +23,8 @@ extension Database {
     /// settles its own conflicts, and every remaining conflict keeps the `mergeStrategy` side. A local deletion
     /// stands against a server edit. A removal deletes the value, even one with unsynced changes.
     ///
-    /// JSON the type cannot read is still saved, so a newer server never loses data. Problems are logged, not thrown.
+    /// A value the type cannot read, such as one from a newer version, is still saved and merged, so a newer
+    /// server never loses data. JSON that is not an object is ignored. Problems are logged, not thrown.
     public func save(server changes: [Change]) throws(Error) {
         try save(changes, fromServer: true)
     }
@@ -70,13 +71,21 @@ extension Database {
     }
 
     /// Stores an app value, pending against the last synced value, and keeps the tag.
+    ///
+    /// Top-level keys the registered type does not declare, such as a newer version's, are kept from the stored
+    /// value, so an older app never removes them.
     private func store(_ row: Row, json: Data, in connection: borrowing Connection) throws(Error) {
-        guard let value = JSONRepresentation(data: json) else { return log("invalid JSON", for: row.id) }
+        guard var value = JSONRepresentation(object: json) else { return log("not a JSON object, ignored", for: row.id) }
         var synced = JSONRepresentation.null
         if let stored = try connection.stored(row.id) {
-            if let base = stored.synced { synced = base } else {
-                log("unreadable local changes, measured from the stored value", for: row.id)
-                synced = stored.current ?? .null
+            if let current = stored.current {
+                value = value.keeping(current, outside: schemas[row.id.type])
+                if let base = stored.synced { synced = base } else {
+                    log("unreadable local changes, measured from the stored value", for: row.id)
+                    synced = current
+                }
+            } else {
+                log("unreadable stored value replaced, saved as new", for: row.id)
             }
         }
         try connection.update(row.id, value: value.storedText, revert: synced.difference(from: value).text)
@@ -90,6 +99,7 @@ extension Database {
             return try connection.delete(row.id)
         }
         let synced = stored.synced ?? current
+        if stored.synced == nil { log("unreadable local changes, measured from the stored value", for: row.id) }
         if synced == .null {
             try connection.delete(row.id)
         } else {
@@ -99,11 +109,12 @@ extension Database {
 
     /// Merges a server value with any unsynced local changes and stores the server's tag.
     private func merge(_ row: Row, json: Data, favoring: KeepMerge<JSONRepresentation>, in connection: borrowing Connection) throws(Error) {
-        guard let theirs = JSONRepresentation(data: json) else {
-            log("invalid JSON stored as is", for: row.id)
-            return try connection.replace(row.id, tag: row.tag, value: String(decoding: json, as: UTF8.self), revert: nil)
+        guard let theirs = JSONRepresentation(object: json) else { return log("not a JSON object, ignored", for: row.id) }
+        if theirs["id"] == nil {
+            log("no id, saved under the server's key", for: row.id)
+        } else if theirs["id"]?.key != row.id.key {
+            log("id does not match key, saved under the server's key", for: row.id)
         }
-        if theirs["id"]?.key != row.id.key { log("id does not match key", for: row.id) }
         if let schema = schemas[row.id.type] {
             if !schema.contains(theirs) { log("incompatible with schema", for: row.id) }
         } else {
@@ -149,10 +160,10 @@ private struct Stored {
     let value: String?
     let revert: String?
 
-    /// The current value, `null` for a deletion, or `nil` when the stored text is not valid JSON.
+    /// The current value, `null` for a deletion, or `nil` when the stored text is not a JSON object.
     var current: JSONRepresentation? {
         guard let value else { return .null }
-        return JSONRepresentation(text: value)
+        return JSONRepresentation(object: Data(value.utf8))
     }
 
     /// The value at the last sync, `null` when it never synced, or `nil` when it cannot be read.
@@ -203,8 +214,26 @@ extension JSONRepresentation {
 }
 
 private extension JSONRepresentation {
+    /// The JSON object `data` parses to, or `nil` when it is not valid JSON or not an object.
+    init?(object data: Data) {
+        guard let value = JSONRepresentation(data: data), case .object = value else { return nil }
+        self = value
+    }
+
     /// The text stored for this value: `NULL` for a deletion.
     var storedText: String? { self == .null ? nil : description }
+
+    /// This object with each top-level key of `stored` that `schema` does not declare and this object lacks.
+    ///
+    /// With no object schema, every key is declared, so nothing is kept.
+    func keeping(_ stored: JSONRepresentation, outside schema: JSONSchema?) -> JSONRepresentation {
+        guard case .object(var object) = self, case .object(let old) = stored, case .object(let properties)? = schema
+        else { return self }
+        for (key, value) in old where !properties.contains(where: { $0.key == key }) && !object.contains(where: { $0.key == key }) {
+            object.append((key: key, value: value))
+        }
+        return .object(object)
+    }
 }
 
 private extension JSONDifference {
