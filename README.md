@@ -23,10 +23,10 @@ let database = try Database(for: Item.self)   // Database.rootURL: Application S
 ```
 
 Every change names a `Database.Storage`, which defaults to `.default`. Each store is its own SQLite file in
-that folder: `_default.sqlite` for the default store and `<name>.sqlite` for each named one, such as
-`store: "work"`. `.inMemory` keeps values in memory only, and a sync engine never sees them. A store name is
-1 to 100 lowercase letters, digits, `-` or `_`, and
-cannot start with `_`.
+that folder: `_default.sqlite` for the default store, and the hex of the name's UTF-8 bytes for each named one,
+such as `store: "Work"` in `576f726b.sqlite`. Names are kept exactly, so one can match a server zone's name, and
+`database.url(for:)` gives any store's file. `.inMemory` keeps values in memory only, and a sync engine never
+sees them. A store name is 1 to 124 UTF-8 bytes.
 
 Each type's `JSONSchema` is kept in memory as `database.schemas`, keyed by the type's name.
 A stored value the current type cannot decode is treated as missing.

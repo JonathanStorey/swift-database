@@ -64,7 +64,7 @@ struct DatabaseTests {
     @Test func keepsEachStoreInItsOwnFile() throws {
         let database = try Database(root: url)
         try database.save([.insert(Item(id: "1"), store: "work")])
-        #expect(FileManager.default.fileExists(atPath: url.appending(component: "work.sqlite").path(percentEncoded: false)))
+        #expect(FileManager.default.fileExists(atPath: url.appending(component: "776f726b.sqlite").path(percentEncoded: false)))
         #expect(try database.execute(#"SELECT key FROM "values""#, in: "work") == [["1"]])
         #expect(try database.execute(#"SELECT key FROM "values""#).isEmpty)
     }
@@ -79,15 +79,28 @@ struct DatabaseTests {
         let database = try Database(root: url)
         try database.save([.remove(Item(id: "1"), store: "work")])
         try database.save(server: [.remove(type: "Item", key: "1", store: "home")])
-        #expect(!FileManager.default.fileExists(atPath: url.appending(component: "work.sqlite").path(percentEncoded: false)))
-        #expect(!FileManager.default.fileExists(atPath: url.appending(component: "home.sqlite").path(percentEncoded: false)))
+        #expect(!FileManager.default.fileExists(atPath: url.appending(component: "776f726b.sqlite").path(percentEncoded: false)))
+        #expect(!FileManager.default.fileExists(atPath: url.appending(component: "686f6d65.sqlite").path(percentEncoded: false)))
     }
 
-    @Test func checksStoreNames() {
-        let valid = ["work", "zone-1", "a_b", String(repeating: "a", count: 100)]
-        let invalid = ["", "_default", "Work", "zone a", "zone/a", "é", String(repeating: "a", count: 101)]
-        #expect(valid.filter { !$0.isStorageName }.isEmpty)
-        #expect(invalid.filter { $0.isStorageName }.isEmpty)
+    @Test func encodesStoreFileNames() throws {
+        let database = try Database(root: url)
+        #expect(database.url(for: .default)?.lastPathComponent == "_default.sqlite")
+        #expect(database.url(for: "Work")?.lastPathComponent == "576f726b.sqlite")
+        #expect(database.url(for: .inMemory) == nil)
+        #expect(Database.Storage.default != "_default")
+        let names = ["work", "Work", "_default", "_memory", "zone a/é", String(repeating: "a", count: 124)]
+        let decoded = names.map { name in Database.Storage(name).fileName.flatMap { Database.Storage(fileName: $0) } }
+        #expect(decoded == names.map { name in Optional(Database.Storage(name)) })
+        #expect(Database.Storage(fileName: "_default") == .default)
+        let invalid = ["", "abc", "XY", "zz", "+a", "776F"].compactMap { Database.Storage(fileName: $0) }
+        #expect(invalid.isEmpty)
+    }
+
+    @Test func keepsNamesExactlyAcrossReopening() throws {
+        try Database(root: url).save([.insert(Item(id: "1"), store: "Zone A")])
+        let stores = try Database(root: url).pendingChanges().map { change in change.row.id.store }
+        #expect(stores == ["Zone A"])
     }
 
     @Test func keepsInMemoryValuesOutOfFilesAndPendingChanges() throws {
