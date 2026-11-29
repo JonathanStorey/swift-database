@@ -2,7 +2,9 @@ public import Foundation
 import Versioning
 
 extension Database {
-    /// One stored value, as a sync engine sends and receives it.
+    /// One stored value, as the database hands it to a sync engine inside a `Change`.
+    ///
+    /// Only the database and `Change` build rows, so a row's bookkeeping always matches its data.
     public struct Row: Identifiable, Sendable, Hashable {
         /// Where a value is stored: its type, its key and its partition.
         public struct ID: Sendable, Hashable {
@@ -21,9 +23,9 @@ extension Database {
             }
         }
 
-        public var id: ID
+        public internal(set) var id: ID
         /// The value encoded as JSON, or `nil` when it was deleted.
-        public var json: Data?
+        public internal(set) var json: Data?
         /// Opaque bytes from the server, such as an eTag or sync metadata, or `nil` when there are none.
         ///
         /// A sync engine sets the server's new tag on each row the database sent, then saves the row.
@@ -33,17 +35,8 @@ extension Database {
         /// Only the database sets it, on each row it hands out to send, so a row saved with one is our own
         /// upload coming back.
         var revert: JSONDifference?
-        /// Whether the row came from the server, through `init(type:key:in:json:tag:)`.
+        /// Whether the row came from the server.
         let isFetched: Bool
-
-        /// A row from the server: the value with `key` of `type` in `partition` as `json`, or a server deletion when
-        /// `json` is `nil`, and the server's `tag`. When saved, it merges with any unsynced local changes.
-        ///
-        /// Nothing is checked here. The database logs JSON it cannot read, or whose `"id"` disagrees with `key`,
-        /// and stores it anyway.
-        public init(type: String, key: String, in partition: String? = nil, json: Data?, tag: Data?) {
-            self.init(id: ID(type: type, key: key, in: partition), json: json, tag: tag, revert: nil, isFetched: true)
-        }
 
         init(id: ID, json: Data?, tag: Data?, revert: JSONDifference?, isFetched: Bool) {
             self.id = id
@@ -61,12 +54,12 @@ extension Database.Row {
 }
 
 extension Database.Row {
-    /// A row for `value` in `partition`, which has never synced.
+    /// A row from the app for `value` in `partition`.
     ///
     /// The key is read back from the encoded `"id"`, so it always matches the stored JSON.
     ///
     /// - Precondition: `value` encodes as a JSON object whose `"id"` is a string or a number.
-    public init<T: Codable & Identifiable>(_ value: T, in partition: String? = nil) {
+    init<T: Codable & Identifiable>(_ value: T, in partition: String? = nil) {
         let json: Data
         do { json = try JSONEncoder().encode(value) } catch { preconditionFailure("Cannot encode \(T.self): \(error)") }
         guard let key = JSONRepresentation(data: json)?["id"]?.key else {
