@@ -24,7 +24,9 @@ extension Database {
         public var id: ID
         /// The value encoded as JSON, or `nil` when it was deleted.
         public var json: Data?
-        /// Opaque bytes from the server, such as an eTag or sync metadata, or `nil` when never synced.
+        /// Opaque bytes from the server, such as an eTag or sync metadata, or `nil` for a row from the app.
+        ///
+        /// A row from a server always has a tag. When the server has none, a sync engine passes empty `Data()`.
         public var tag: Data?
         /// What changed since the last sync, or `nil` when in sync.
         ///
@@ -62,16 +64,21 @@ extension Database.Row {
 }
 
 extension Database.Row {
-    /// Where a row handed to the database came from.
-    enum Origin {
-        /// From the server. It merges with any unsynced local changes.
-        case downloaded
+    /// What a server did with a row handed to the database.
+    enum Status {
+        /// Fetched from the server. It merges with any unsynced local changes.
+        case fetched
         /// Sent by the database and accepted by the server. Only its tag and pending changes update.
-        case uploaded
+        case sent
     }
 
+    /// How the server was involved, or `nil` for a row from the app.
+    ///
     /// Only the database sends rows with pending changes, and a server never knows them.
-    var origin: Origin { pending == nil ? .downloaded : .uploaded }
+    /// A row from a server always has a tag, and a row from the app never does.
+    var status: Status? {
+        if pending != nil { .sent } else if tag != nil { .fetched } else { nil }
+    }
 }
 
 extension JSONRepresentation {
