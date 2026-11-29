@@ -134,7 +134,7 @@ private extension Database {
 /// Two devices syncing through a real CouchDB server, run one test at a time since they share it.
 @Suite(.serialized, .enabled(if: Couch.isAvailable))
 struct CouchSyncServerTests {
-    let couch = Couch()
+    private let couch = Couch()
 
     @Test func aValueReachesTheOtherDevice() async throws {
         try await couch.reset()
