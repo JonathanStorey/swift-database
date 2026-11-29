@@ -29,7 +29,7 @@ struct SaveTests {
     // MARK: Server
 
     @Test func insertsServerValue() throws {
-        let database = try Database(for: Post.self, store: .inMemory)
+        let database = try Database(for: [Post.self], root: nil)
         try database.save(server: [server(#"{"id":"1","title":"A","views":0}"#, type: "Post", tag: tag)])
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"A","views":0}"#))
@@ -38,14 +38,14 @@ struct SaveTests {
     }
 
     @Test func savesPartitionAndEmptyTag() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         try database.save(server: [.insert(type: "Other", key: "42", in: "zone", json: Data(#"{"id":42}"#.utf8), tag: Data())])
         #expect(try database.execute(#"SELECT type, key, hex(tag) FROM "values""#, in: "zone") == [["Other", "42", ""]])
         #expect(try database.execute(#"SELECT * FROM "values""#).isEmpty)
     }
 
     @Test func replacesValueInSync() throws {
-        let database = try Database(for: Post.self, store: .inMemory)
+        let database = try Database(for: [Post.self], root: nil)
         try database.save(server: [server(#"{"id":"1","title":"A","views":0}"#, type: "Post", tag: tag)])
         try database.save(server: [server(#"{"id":"1","title":"B","views":0}"#, type: "Post", tag: Data([9]))])
         let row = try database.row("1")
@@ -54,7 +54,7 @@ struct SaveTests {
     }
 
     @Test func keepsChangesFromBothSides() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         try database.seed(synced: #"{"id":"1","title":"A","body":"x"}"#, local: #"{"id":"1","title":"B","body":"x"}"#)
         try database.save(server: [server(#"{"id":"1","title":"A","body":"y"}"#, tag: tag)])
         let row = try database.row("1")
@@ -64,7 +64,7 @@ struct SaveTests {
     }
 
     @Test func conflictsKeepTheMergeStrategySide() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         try database.seed(synced: #"{"id":"1","title":"A"}"#, local: #"{"id":"1","title":"Ours"}"#)
         try database.save(server: [server(#"{"id":"1","title":"Theirs"}"#, tag: tag)])
         #expect(try database.row("1").value == json(#"{"id":"1","title":"Ours"}"#))
@@ -82,20 +82,20 @@ struct SaveTests {
         let local = #"{"id":"1","title":"A","views":12}"#
         let theirs = #"{"id":"1","title":"A","views":15,"extra":true}"#
 
-        let registered = try Database(for: Post.self, store: .inMemory)
+        let registered = try Database(for: [Post.self], root: nil)
         try registered.seed(synced: synced, local: local, type: "Post")
         try registered.save(server: [server(theirs, type: "Post", tag: tag)])
         // Views sums both sides' changes, and the key `Post` does not know survives.
         #expect(try registered.row("1").value == json(#"{"id":"1","title":"A","views":17,"extra":true}"#))
 
-        let unregistered = try Database(store: .inMemory)
+        let unregistered = try Database(root: nil)
         try unregistered.seed(synced: synced, local: local, type: "Post")
         try unregistered.save(server: [server(theirs, type: "Post", tag: tag)])
         #expect(try unregistered.row("1").value == json(#"{"id":"1","title":"A","views":12,"extra":true}"#))
     }
 
     @Test func localDeletionStands() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         try database.seed(synced: #"{"id":"1","title":"A"}"#, local: nil)
         try database.save(server: [server(#"{"id":"1","title":"B"}"#, tag: tag)])
         let row = try database.row("1")
@@ -105,7 +105,7 @@ struct SaveTests {
     }
 
     @Test func unreadableLocalChangesKeepTheServer() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         try database.execute(#"INSERT INTO "values" (type, key, value, revert) VALUES ('Note', '1', '{"id":"1"}', 'garbage')"#)
         try database.save(server: [server(#"{"id":"1","title":"B"}"#, tag: tag)])
         let row = try database.row("1")
@@ -114,7 +114,7 @@ struct SaveTests {
     }
 
     @Test func storesInvalidJSONAndValuesTheTypeCannotRead() throws {
-        let database = try Database(for: V1.Item.self, store: .inMemory)
+        let database = try Database(for: [V1.Item.self], root: nil)
         try database.save(server: [
             server(#"{"id":"1","name":5}"#, type: "Item", tag: tag),
             .insert(type: "Item", key: "2", json: Data("not json".utf8), tag: tag),
@@ -124,7 +124,7 @@ struct SaveTests {
     }
 
     @Test func serverRemovalWinsOverLocalChanges() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         try database.seed(synced: #"{"id":"1","title":"A"}"#, local: #"{"id":"1","title":"B"}"#)
         try database.save(server: [.remove(type: "Note", key: "1")])
         #expect(try database.execute(#"SELECT * FROM "values""#).isEmpty)
@@ -133,7 +133,7 @@ struct SaveTests {
     // MARK: App
 
     @Test func appInsertIsPendingFromNothing() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         try database.save([.insert(Note(id: "1", title: "A"))])
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"A"}"#))
@@ -142,7 +142,7 @@ struct SaveTests {
     }
 
     @Test func appEditKeepsTagAndMeasuresFromSynced() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         try database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: tag)])
         try database.save([.insert(Note(id: "1", title: "B"))])
         var row = try database.row("1")
@@ -157,14 +157,14 @@ struct SaveTests {
     }
 
     @Test func appRemovalOfUnsyncedValueDeletesIt() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         try database.save([.insert(Note(id: "1", title: "A"))])
         try database.save([.remove(Note(id: "1", title: "A"))])
         #expect(try database.execute(#"SELECT * FROM "values""#).isEmpty)
     }
 
     @Test func appRemovalOfSyncedValueLeavesDeletion() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         try database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: tag)])
         try database.save([.remove(Note(id: "1", title: "stale"))])
         let row = try database.row("1")
@@ -176,7 +176,7 @@ struct SaveTests {
     // MARK: Pending changes
 
     @Test func pendingChangesListInsertionsAndRemovals() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         try database.save(server: [server(#"{"id":"2","title":"A"}"#, tag: tag)])
         try database.save([.insert(Note(id: "1", title: "A")), .remove(Note(id: "2", title: "A"))])
         let changes = try database.pendingChanges().sorted { $0.row.id.key < $1.row.id.key }
@@ -189,14 +189,14 @@ struct SaveTests {
     }
 
     @Test func pendingChangesHonorTheLimit() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         try database.save([.insert(Note(id: "1", title: "A")), .insert(Note(id: "2", title: "B"))])
         #expect(try database.pendingChanges(limit: 1).count == 1)
         #expect(try database.pendingChanges().count == 2)
     }
 
     @Test func confirmedInsertionStoresTagAndClearsRevert() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         try database.save([.insert(Note(id: "1", title: "A"))])
         try database.save(server: database.pendingChanges().map { $0.tagged(tag) })
         let row = try database.row("1")
@@ -206,7 +206,7 @@ struct SaveTests {
     }
 
     @Test func confirmedInsertionKeepsLaterEdits() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         try database.save([.insert(Note(id: "1", title: "B"))])
         let sent = try database.pendingChanges()
         try database.save([.insert(Note(id: "1", title: "C"))])
@@ -218,7 +218,7 @@ struct SaveTests {
     }
 
     @Test func confirmedRemovalDeletesTheRow() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         try database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: tag)])
         try database.save([.remove(Note(id: "1", title: "A"))])
         try database.save(server: database.pendingChanges())
@@ -226,7 +226,7 @@ struct SaveTests {
     }
 
     @Test func confirmedRemovalKeepsAValueCreatedAgain() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         try database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: tag)])
         try database.save([.remove(Note(id: "1", title: "A"))])
         let sent = try database.pendingChanges()

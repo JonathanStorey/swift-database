@@ -21,28 +21,31 @@ public final class Database: Sendable {
     let merges: [String: DefaultMerge<JSONRepresentation>]
     let strategy = Mutex(KeepMerge<JSONRepresentation>.ours)
 
-    /// Opens the database kept in `store` and registers `types`.
+    /// Opens the database in `rootURL` and registers `types`.
     ///
     /// The default partition is `_default.sqlite`, and each named partition is `<name>.sqlite`.
     ///
     /// Schemas live only in memory. A stored value the current type cannot decode is treated as missing.
-    public init(for types: [any Codable.Type], store: Storage = .applicationSupport) throws(Error) {
-        schemas = try types.schemas()
-        merges = types.merges()
-        if case .folder(let url) = store {
-            do { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) } catch {
-                throw Error(code: SQLITE_CANTOPEN, message: "\(error)")
-            }
-            folder = url
-        } else {
-            folder = nil
-        }
-        _ = try partition(nil)
+    public convenience init(for types: [any Codable.Type]) throws(Error) {
+        try self.init(for: types, root: Database.rootURL)
     }
 
-    /// Opens the database kept in `store` and registers `types`.
-    public convenience init(for types: any Codable.Type..., store: Storage = .applicationSupport) throws(Error) {
-        try self.init(for: types, store: store)
+    /// Opens the database in `rootURL` and registers `types`.
+    public convenience init(for types: any Codable.Type...) throws(Error) {
+        try self.init(for: types, root: Database.rootURL)
+    }
+
+    /// Opens the database in the folder at `root`, or in memory when `root` is `nil`, and registers `types`.
+    init(for types: [any Codable.Type] = [], root: URL?) throws(Error) {
+        schemas = try types.schemas()
+        merges = types.merges()
+        if let root {
+            do { try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true) } catch {
+                throw Error(code: SQLITE_CANTOPEN, message: "\(error)")
+            }
+        }
+        folder = root
+        _ = try partition(nil)
     }
 }
 
@@ -50,20 +53,11 @@ extension Database {
     /// Schemas keyed by type name, the type's `String(describing:)`, such as `"Item"`.
     public typealias Schemas = [String: JSONSchema]
 
-    /// Where a database keeps its partitions.
-    public enum Storage: Sendable, Hashable {
-        /// One SQLite file per partition in the folder at the URL, created when missing.
-        case folder(URL)
-        /// No files: every partition lives in memory and is gone when the database is released.
-        case inMemory
-
-        /// `Database` in Application Support, inside a folder named for the app's bundle identifier when it has one,
-        /// since Application Support is shared by every app on macOS without a sandbox.
-        public static var applicationSupport: Self {
-            .folder(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appending(path: "\(Bundle.main.bundleIdentifier.map { $0 + "/" } ?? "")Database"))
-        }
-    }
+    /// The folder holding one file per partition: `Database` in Application Support, inside a folder named for the
+    /// app's bundle identifier when it has one, since Application Support is shared by every app on macOS without
+    /// a sandbox.
+    public static let rootURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appending(path: "\(Bundle.main.bundleIdentifier.map { $0 + "/" } ?? "")Database")
 
     /// The side kept wherever a server save and unsynced local changes both changed a value differently.
     ///

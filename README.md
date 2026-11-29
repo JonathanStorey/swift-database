@@ -19,13 +19,10 @@ import SwiftDatabase
 
 struct Item: Codable { var id: String; var name: String }
 
-let database = try Database(for: Item.self)                          // Application Support/<bundle id>/Database/
-let other = try Database(for: [Item.self], store: .folder(someURL))  // your own folder
-let scratch = try Database(for: Item.self, store: .inMemory)         // in memory
+let database = try Database(for: Item.self)   // Database.rootURL: Application Support/<bundle id>/Database/
 ```
 
-An app can open several databases at once, in memory and on disk side by side. Each partition is its own
-SQLite file in that folder: `_default.sqlite` for the default partition and
+Each partition is its own SQLite file in that folder: `_default.sqlite` for the default partition and
 `<name>.sqlite` for each named one. A partition name is 1 to 100 lowercase letters, digits, `-` or `_`, and
 cannot start with `_`.
 

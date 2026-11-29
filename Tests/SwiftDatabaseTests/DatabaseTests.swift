@@ -12,14 +12,14 @@ struct DatabaseTests {
     let url = URL.temporaryDirectory.appending(components: UUID().uuidString, "Database")
 
     @Test func opensInMemory() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         try database.execute("CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT)")
         try database.execute("INSERT INTO item (name) VALUES (?)", ["first"])
         #expect(try database.execute("SELECT name FROM item") == [["first"]])
     }
 
     @Test func reportsSQLErrors() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         let error = #expect(throws: Database.Error.self) {
             try database.execute("NOT VALID SQL")
         }
@@ -29,38 +29,40 @@ struct DatabaseTests {
 
     @Test func reportsOpenErrors() {
         let error = #expect(throws: Database.Error.self) {
-            try Database(store: .folder(URL(filePath: "/dev/null/Database")))
+            try Database(root: URL(filePath: "/dev/null/Database"))
         }
         #expect(error?.code == SQLITE_CANTOPEN)
     }
 
+    @Test func defaultsToDatabaseFolder() {
+        #expect(Database.rootURL.lastPathComponent == "Database")
+    }
+
     @Test func createsMissingFolders() throws {
-        _ = try Database(store: .folder(url))
+        _ = try Database(root: url)
         #expect(FileManager.default.fileExists(atPath: url.appending(component: "_default.sqlite").path(percentEncoded: false)))
     }
 
-    @Test func registersTypesFromVariadicAndArray() throws {
-        let variadic = try Database(for: V1.Item.self, store: .inMemory)
-        let array = try Database(for: [V1.Item.self], store: .inMemory)
-        #expect(variadic.schemas.keys.sorted() == ["Item"])
-        #expect(array.schemas == variadic.schemas)
+    @Test func registersTypes() throws {
+        let database = try Database(for: [V1.Item.self], root: nil)
+        #expect(database.schemas.keys.sorted() == ["Item"])
     }
 
     @Test func createsValuesTable() throws {
-        let database = try Database(store: .inMemory)
+        let database = try Database(root: nil)
         let columns = try database.execute(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#)
         #expect(columns == [["type"], ["key"], ["tag"], ["value"], ["revert"]])
     }
 
     @Test func keepsSchemasInMemoryOnly() throws {
-        _ = try Database(for: V1.Item.self, store: .folder(url))
-        let database = try Database(for: V2.Item.self, store: .folder(url))
+        _ = try Database(for: [V1.Item.self], root: url)
+        let database = try Database(for: [V2.Item.self], root: url)
         #expect(database.schemas["Item"] == (try JSONSchema(for: V2.Item.self)))
         #expect(try database.execute("SELECT name FROM sqlite_schema WHERE name = '_schemas'").isEmpty)
     }
 
     @Test func keepsEachPartitionInItsOwnFile() throws {
-        let database = try Database(store: .folder(url))
+        let database = try Database(root: url)
         try database.save([.insert(Item(id: "1"), in: "work")])
         #expect(FileManager.default.fileExists(atPath: url.appending(component: "work.sqlite").path(percentEncoded: false)))
         #expect(try database.execute(#"SELECT key FROM "values""#, in: "work") == [["1"]])
@@ -68,13 +70,13 @@ struct DatabaseTests {
     }
 
     @Test func findsPartitionsOnDiskWhenReopened() throws {
-        try Database(store: .folder(url)).save([.insert(Item(id: "1"), in: "work"), .insert(Item(id: "2"))])
-        let changes = try Database(store: .folder(url)).pendingChanges()
+        try Database(root: url).save([.insert(Item(id: "1"), in: "work"), .insert(Item(id: "2"))])
+        let changes = try Database(root: url).pendingChanges()
         #expect(changes.map(\.row.id.partition).sorted { ($0 ?? "") < ($1 ?? "") } == [nil, "work"])
     }
 
     @Test func removalsAloneCreateNoFile() throws {
-        let database = try Database(store: .folder(url))
+        let database = try Database(root: url)
         try database.save([.remove(Item(id: "1"), in: "work")])
         try database.save(server: [.remove(type: "Item", key: "1", in: "home")])
         #expect(!FileManager.default.fileExists(atPath: url.appending(component: "work.sqlite").path(percentEncoded: false)))
