@@ -19,20 +19,20 @@ extension Database {
         public var json: Data?
         /// Opaque bytes from the server, such as an eTag or sync metadata, or `nil` when never synced.
         public var tag: Data?
+
+        /// A row with `json`, or a deleted row when `json` is `nil`, and the server's `tag`.
+        ///
+        /// Nothing is checked here. The database logs JSON it cannot read, or whose `"id"` disagrees with `id.key`,
+        /// and stores it anyway.
+        public init(id: ID, json: Data?, tag: Data?) {
+            self.id = id
+            self.json = json
+            self.tag = tag
+        }
     }
 }
 
 extension Database.Row {
-    /// A row with `json`, or a deleted row when `json` is `nil`, and the server's `tag`.
-    ///
-    /// Nothing is checked here. The database logs JSON it cannot read, or whose `"id"` disagrees with `id.key`,
-    /// and stores it anyway.
-    public init(id: ID, json: Data?, tag: Data?) {
-        self.id = id
-        self.json = json
-        self.tag = tag
-    }
-
     /// A row for `value` in `partition`, which has never synced.
     ///
     /// The key is read back from the encoded `"id"`, so it always matches the stored JSON.
