@@ -15,7 +15,7 @@ extension Database {
 
     /// The partition named `name`, or the default partition when `nil`, opening or creating its file.
     func partition(_ name: String?) throws(Error) -> Partition {
-        guard let partition = try partition(name, creating: true) else { preconditionFailure("A partition was not created") }
+        guard let partition = try self.partition(name, creating: true) else { preconditionFailure("A partition was not created") }
         return partition
     }
 
