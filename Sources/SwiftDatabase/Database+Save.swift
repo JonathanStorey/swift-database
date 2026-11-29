@@ -187,7 +187,7 @@ extension Database {
 
     /// Reports a problem with one item, in the form `(type: "Item", id: "42", store: "work") message`.
     func log(_ message: String, for id: Row.ID) {
-        let text = "(type: \"\(id.type)\", id: \"\(id.key)\", store: \"\(id.store.name)\") \(message)"
+        let text = "(type: \"\(id.type)\", id: \"\(id.key)\", store: \(id.store.logText)) \(message)"
         #if canImport(os)
         logger.debug("\(text, privacy: .public)")
         #else

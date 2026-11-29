@@ -6,55 +6,67 @@ extension Database {
     ///
     /// Each store is its own SQLite file, so stores never block or slow each other, and a query limited to one
     /// store reads only its file.
-    public struct Storage: Sendable, Hashable, ExpressibleByStringLiteral {
-        /// The store's name, such as a server zone's name, kept exactly as given.
-        public let name: String
-        /// Whether this is a built-in store, so a named store can never be mistaken for one.
-        private let builtIn: Bool
-
-        /// The store named `name`, kept exactly, so it can match a server's name for it, such as a zone name.
+    public enum Storage: Sendable, Hashable, ExpressibleByStringLiteral {
+        /// The store used when none is named, kept in `_default.sqlite`.
+        case `default`
+        /// A store with no file, gone when the database is released. A sync engine never sees its changes.
+        case inMemory
+        /// The store with this name, kept exactly, so it can match a server's name for it, such as a zone name.
         ///
         /// The file name is the hex of the name's UTF-8 bytes, so any name is safe on every file system.
         ///
-        /// - Precondition: `name` is 1 to 124 UTF-8 bytes, so its file name fits the usual 255-byte limit.
-        public init(_ name: String) {
-            precondition((1...124).contains(name.utf8.count), "A store name must be 1 to 124 UTF-8 bytes: \(name)")
-            self.name = name
-            builtIn = false
-        }
+        /// - Precondition: The name is 1 to 124 UTF-8 bytes, so its file name fits the usual 255-byte limit.
+        case named(String)
 
+        /// The store named `name`.
+        ///
+        /// - Precondition: `name` is 1 to 124 UTF-8 bytes.
         public init(stringLiteral name: String) {
-            self.init(name)
+            precondition(name.isStorageName, "A store name must be 1 to 124 UTF-8 bytes: \(name)")
+            self = .named(name)
         }
-
-        private init(builtIn name: String) {
-            self.name = name
-            builtIn = true
-        }
-
-        /// The store used when none is named, kept in `_default.sqlite`.
-        public static let `default` = Storage(builtIn: "_default")
-        /// A store with no file, gone when the database is released. A sync engine never sees its changes.
-        public static let inMemory = Storage(builtIn: "_memory")
 
         /// The file's name without its extension, or `nil` in memory.
         ///
         /// Hex never contains `_`, so a named store's file can never be `_default.sqlite`.
         var fileName: String? {
-            guard builtIn else { return name.utf8.map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined() }
-            return self == .default ? name : nil
+            switch self {
+            case .default: return "_default"
+            case .inMemory: return nil
+            case .named(let name):
+                precondition(name.isStorageName, "A store name must be 1 to 124 UTF-8 bytes: \(name)")
+                return name.utf8.map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined()
+            }
         }
 
         /// The store kept in the file named `fileName`, or `nil` when no store has that file name.
         init?(fileName: String) {
-            if fileName == Storage.default.name { self = .default; return }
+            if fileName == "_default" { self = .default; return }
             let digits = Array(fileName.utf8)
             guard !digits.isEmpty, digits.count.isMultiple(of: 2),
                   digits.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) || (UInt8(ascii: "a")...UInt8(ascii: "f")).contains($0) })
             else { return nil }
             let bytes = stride(from: 0, to: digits.count, by: 2).compactMap { UInt8(String(decoding: digits[$0...$0 + 1], as: UTF8.self), radix: 16) }
-            guard let name = String(bytes: bytes, encoding: .utf8), (1...124).contains(name.utf8.count) else { return nil }
-            self.init(name)
+            guard let name = String(bytes: bytes, encoding: .utf8), name.isStorageName else { return nil }
+            self = .named(name)
+        }
+
+        /// The store as it appears in logs: `default`, `inMemory`, or its name in quotes.
+        var logText: String {
+            switch self {
+            case .default: "default"
+            case .inMemory: "inMemory"
+            case .named(let name): "\"\(name)\""
+            }
+        }
+
+        /// The order stores are visited in: the default store, then named stores by name, then memory.
+        var sortKey: (Int, String) {
+            switch self {
+            case .default: (0, "")
+            case .named(let name): (1, name)
+            case .inMemory: (2, "")
+            }
         }
     }
 
@@ -94,7 +106,7 @@ extension Database {
                 if let storage = Storage(fileName: String(file.dropLast(".sqlite".count))) { storages.insert(storage) }
             }
         }
-        return storages.sorted { ($0 == .default ? "" : $0.name) < ($1 == .default ? "" : $1.name) }
+        return storages.sorted { $0.sortKey < $1.sortKey }
     }
 
     private func store(_ storage: Storage, creating: Bool) throws(Error) -> Store? {
@@ -113,4 +125,9 @@ extension Database {
             return store
         }
     }
+}
+
+extension String {
+    /// Whether this can name a store: 1 to 124 UTF-8 bytes, so its hex file name fits in 255 bytes.
+    var isStorageName: Bool { (1...124).contains(utf8.count) }
 }

@@ -72,7 +72,7 @@ struct DatabaseTests {
     @Test func findsStoresOnDiskWhenReopened() throws {
         try Database(root: url).save([.insert(Item(id: "1"), store: "work"), .insert(Item(id: "2"))])
         let changes = try Database(root: url).pendingChanges()
-        #expect(changes.map(\.row.id.store.name).sorted() == ["_default", "work"])
+        #expect(Set(changes.map { change in change.row.id.store }) == [.default, "work"])
     }
 
     @Test func removalsAloneCreateNoFile() throws {
@@ -88,10 +88,10 @@ struct DatabaseTests {
         #expect(database.url(for: .default)?.lastPathComponent == "_default.sqlite")
         #expect(database.url(for: "Work")?.lastPathComponent == "576f726b.sqlite")
         #expect(database.url(for: .inMemory) == nil)
-        #expect(Database.Storage.default != "_default")
+        #expect(Database.Storage.default != "_default" && Database.Storage.inMemory != "_memory")
         let names = ["work", "Work", "_default", "_memory", "zone a/é", String(repeating: "a", count: 124)]
-        let decoded = names.map { name in Database.Storage(name).fileName.flatMap { Database.Storage(fileName: $0) } }
-        #expect(decoded == names.map { name in Optional(Database.Storage(name)) })
+        let decoded = names.map { name in Database.Storage.named(name).fileName.flatMap { Database.Storage(fileName: $0) } }
+        #expect(decoded == names.map { name in Optional(Database.Storage.named(name)) })
         #expect(Database.Storage(fileName: "_default") == .default)
         let invalid = ["", "abc", "XY", "zz", "+a", "776F"].compactMap { Database.Storage(fileName: $0) }
         #expect(invalid.isEmpty)
