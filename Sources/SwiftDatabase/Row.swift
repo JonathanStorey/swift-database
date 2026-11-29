@@ -6,24 +6,20 @@ extension Database {
     ///
     /// Only the database and `Change` build rows, so a row's bookkeeping always matches its data.
     public struct Row: Identifiable, Sendable, Hashable {
-        /// Where a value is stored: its type, its key and its partition.
+        /// Where a value is stored: its type, its key and its store.
         public struct ID: Sendable, Hashable {
             /// The registered type's name, such as `"Item"`.
             public let type: String
             /// The text of the value's `"id"`.
             public let key: String
-            /// An app-defined grouping, such as a server zone, or `nil` for the default partition. Each partition is
-            /// its own file.
-            public let partition: String?
+            /// Where the value is kept, such as a store for one server zone.
+            public let store: Database.Storage
 
-            /// The location of the value with `key` of `type` in `partition`, or in the default partition when `nil`.
-            ///
-            /// - Precondition: `partition` is 1 to 100 lowercase letters, digits, `-` or `_`, not starting with `_`.
-            init(type: String, key: String, in partition: String? = nil) {
-                precondition(partition?.isPartitionName ?? true, "Invalid partition name: \(partition ?? "")")
+            /// The location of the value with `key` of `type` in `store`.
+            init(type: String, key: String, store: Database.Storage = .default) {
                 self.type = type
                 self.key = key
-                self.partition = partition
+                self.store = store
             }
         }
 
@@ -55,18 +51,18 @@ extension Database.Row {
 }
 
 extension Database.Row {
-    /// A row from the app for `value` in `partition`.
+    /// A row from the app for `value` in `store`.
     ///
     /// The key is read back from the encoded `"id"`, so it always matches the stored JSON.
     ///
     /// - Precondition: `value` encodes as a JSON object whose `"id"` is a string or a number.
-    init<T: Codable & Identifiable>(_ value: T, in partition: String? = nil) {
+    init<T: Codable & Identifiable>(_ value: T, store: Database.Storage = .default) {
         let json: Data
         do { json = try JSONEncoder().encode(value) } catch { preconditionFailure("Cannot encode \(T.self): \(error)") }
         guard let key = JSONRepresentation(data: json)?["id"]?.key else {
             preconditionFailure("\(T.self) does not encode its id as a string or number under \"id\"")
         }
-        self.init(id: ID(type: String(describing: T.self), key: key, in: partition), json: json, tag: nil)
+        self.init(id: ID(type: String(describing: T.self), key: key, store: store), json: json, tag: nil)
     }
 }
 

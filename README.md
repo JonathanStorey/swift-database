@@ -22,8 +22,10 @@ struct Item: Codable { var id: String; var name: String }
 let database = try Database(for: Item.self)   // Database.rootURL: Application Support/<bundle id>/Database/
 ```
 
-Each partition is its own SQLite file in that folder: `_default.sqlite` for the default partition and
-`<name>.sqlite` for each named one. A partition name is 1 to 100 lowercase letters, digits, `-` or `_`, and
+Every change names a `Database.Storage`, which defaults to `.default`. Each store is its own SQLite file in
+that folder: `_default.sqlite` for the default store and `<name>.sqlite` for each named one, such as
+`store: "work"`. `.inMemory` keeps values in memory only, and a sync engine never sees them. A store name is
+1 to 100 lowercase letters, digits, `-` or `_`, and
 cannot start with `_`.
 
 Each type's `JSONSchema` is kept in memory as `database.schemas`, keyed by the type's name.
@@ -40,7 +42,7 @@ try database.save([.insert(note), .remove(oldNote)])
 A sync engine saves what the server sent, and hands back each pending change once the server accepts it:
 
 ```swift
-try database.save(server: [.insert(type: "Note", key: "42", in: "zoneA", json: body, tag: eTag)])
+try database.save(server: [.insert(type: "Note", key: "42", store: "zone-a", json: body, tag: eTag)])
 for change in try database.pendingChanges() { /* send it, set its row's tag, then save(server:) it */ }
 ```
 

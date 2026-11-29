@@ -34,11 +34,12 @@ extension Database {
     /// to send.
     public func pendingChanges(limit: Int? = nil) throws(Error) -> [Change] {
         var changes: [Change] = []
-        for name in partitionNames() {
+        // Values in memory are never sent.
+        for storage in storages() where storage != .inMemory {
             let remaining = limit.map { $0 - changes.count } ?? -1
             if remaining == 0 { break }
-            guard let partition = try self.partition(ifExists: name) else { continue }
-            let rows = try partition.connection.withLock { (connection) throws(Error) in
+            guard let store = try self.store(ifExists: storage) else { continue }
+            let rows = try store.connection.withLock { (connection) throws(Error) in
                 try connection.execute(#"""
                     SELECT type, key, CASE WHEN tag IS NULL THEN NULL ELSE hex(tag) END, value, revert
                     FROM "values" WHERE revert IS NOT NULL LIMIT \#(remaining)
@@ -48,7 +49,7 @@ extension Database {
                 guard let type = columns[0], let key = columns[1],
                       let revert = columns[4].flatMap(JSONDifference.init(text:)) else { return nil }
                 let row = Row(
-                    id: Row.ID(type: type, key: key, in: name),
+                    id: Row.ID(type: type, key: key, store: storage),
                     json: columns[3].map { Data($0.utf8) },
                     tag: columns[2].flatMap(Data.init(hex:)),
                     revert: revert
@@ -59,24 +60,24 @@ extension Database {
         return changes
     }
 
-    /// Saves `changes` with one transaction per partition, in the order each partition first appears.
+    /// Saves `changes` with one transaction per store, in the order each store first appears.
     ///
-    /// When one partition fails, those before it stay saved. Saving the same changes again is harmless, so a sync
+    /// When one store fails, those before it stay saved. Saving the same changes again is harmless, so a sync
     /// engine that retries the whole batch ends in the same state.
     private func save(_ changes: [Change], fromServer: Bool) throws(Error) {
         let favoring = mergeStrategy
-        var names: [String?] = [], groups: [String?: [Change]] = [:]
+        var storages: [Storage] = [], groups: [Storage: [Change]] = [:]
         for change in changes {
-            let name = change.row.id.partition
-            if groups[name] == nil { names.append(name) }
-            groups[name, default: []].append(change)
+            let storage = change.row.id.store
+            if groups[storage] == nil { storages.append(storage) }
+            groups[storage, default: []].append(change)
         }
-        for name in names {
-            let changes = groups[name] ?? []
+        for storage in storages {
+            let changes = groups[storage] ?? []
             let inserts = changes.contains { if case .insert = $0 { true } else { false } }
-            // Removals alone never create a partition's file.
-            guard let partition = try inserts ? self.partition(name) : self.partition(ifExists: name) else { continue }
-            try partition.connection.withLock { (connection) throws(Error) in
+            // Removals alone never create a store's file.
+            guard let store = try inserts ? self.store(storage) : self.store(ifExists: storage) else { continue }
+            try store.connection.withLock { (connection) throws(Error) in
                 try connection.transaction { (connection) throws(Error) in
                     for change in changes {
                         switch change {
@@ -184,9 +185,9 @@ extension Database {
         try connection.replace(row.id, tag: nil, value: stored.value, revert: JSONRepresentation.null.difference(from: current).text)
     }
 
-    /// Reports a problem with one item, in the form `(type: "Item", id: "42", partition: nil) message`.
+    /// Reports a problem with one item, in the form `(type: "Item", id: "42", store: "work") message`.
     func log(_ message: String, for id: Row.ID) {
-        let text = "(type: \"\(id.type)\", id: \"\(id.key)\", partition: \(id.partition.quoted)) \(message)"
+        let text = "(type: \"\(id.type)\", id: \"\(id.key)\", store: "\(id.store.name)") \(message)"
         #if canImport(os)
         logger.debug("\(text, privacy: .public)")
         #else
@@ -215,7 +216,7 @@ private struct Stored {
 }
 
 private extension Connection {
-    /// The identity of `id` within its partition as statement arguments.
+    /// The identity of `id` within its store as statement arguments.
     func arguments(_ id: Database.Row.ID) -> [(any Sendable)?] {
         [id.type, id.key]
     }
@@ -285,9 +286,4 @@ private extension Data {
         }
         self.init(bytes)
     }
-}
-
-private extension String? {
-    /// The text in quotes, or `nil`.
-    var quoted: String { map { "\"\($0)\"" } ?? "nil" }
 }

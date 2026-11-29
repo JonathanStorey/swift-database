@@ -37,9 +37,9 @@ struct SaveTests {
         #expect(row.tag == "010203")
     }
 
-    @Test func savesPartitionAndEmptyTag() throws {
+    @Test func savesStoreAndEmptyTag() throws {
         let database = try Database(root: nil)
-        try database.save(server: [.insert(type: "Other", key: "42", in: "zone", json: Data(#"{"id":42}"#.utf8), tag: Data())])
+        try database.save(server: [.insert(type: "Other", key: "42", store: "zone", json: Data(#"{"id":42}"#.utf8), tag: Data())])
         #expect(try database.execute(#"SELECT type, key, hex(tag) FROM "values""#, in: "zone") == [["Other", "42", ""]])
         #expect(try database.execute(#"SELECT * FROM "values""#).isEmpty)
     }
@@ -185,7 +185,7 @@ struct SaveTests {
             Issue.record("expected an insertion and a removal"); return
         }
         #expect(inserted.isPending && inserted.tag == nil)
-        #expect(removed.isPending && removed.tag == tag && removed.id.partition == nil)
+        #expect(removed.isPending && removed.tag == tag && removed.id.store == .default)
     }
 
     @Test func pendingChangesHonorTheLimit() throws {

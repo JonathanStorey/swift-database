@@ -5,15 +5,15 @@ public import Versioning
 
 /// A SQLite database that stores Swift values.
 ///
-/// Each partition is its own SQLite file in one folder, so partitions never block or slow each other.
+/// Each `Storage` is its own SQLite file in one folder, so stores never block or slow each other.
 ///
-/// Every call is synchronous. A `Mutex` gives one caller at a time exclusive use of each partition's connection,
+/// Every call is synchronous. A `Mutex` gives one caller at a time exclusive use of each store's connection,
 /// so a `Database` can be shared freely across threads and tasks.
 public final class Database: Sendable {
-    /// The folder holding one file per partition, or `nil` in memory.
+    /// The folder holding one file per store, or `nil` to keep every store in memory.
     let folder: URL?
-    /// Each open partition's connection, keyed by name, with `nil` for the default partition.
-    let partitions = Mutex<[String?: Partition]>([:])
+    /// Each open store's connection.
+    let stores = Mutex<[Storage: Store]>([:])
     /// The schema of each registered type, keyed by type name.
     public let schemas: Schemas
     /// Each registered type's merge, keyed by type name. It knows the type's schema, its `Mergeable` values
@@ -23,7 +23,7 @@ public final class Database: Sendable {
 
     /// Opens the database in `rootURL` and registers `types`.
     ///
-    /// The default partition is `_default.sqlite`, and each named partition is `<name>.sqlite`.
+    /// The default store is `_default.sqlite`, and each named store is `<name>.sqlite`.
     ///
     /// Schemas live only in memory. A stored value the current type cannot decode is treated as missing.
     public convenience init(for types: [any Codable.Type]) throws(Error) {
@@ -35,7 +35,8 @@ public final class Database: Sendable {
         try self.init(for: types, root: Database.rootURL)
     }
 
-    /// Opens the database in the folder at `root`, or in memory when `root` is `nil`, and registers `types`.
+    /// Opens the database in the folder at `root`, or with every store in memory when `root` is `nil`, and registers
+    /// `types`.
     init(for types: [any Codable.Type] = [], root: URL?) throws(Error) {
         schemas = try types.schemas()
         merges = types.merges()
@@ -45,7 +46,7 @@ public final class Database: Sendable {
             }
         }
         folder = root
-        _ = try partition(nil)
+        _ = try store(.default)
     }
 }
 
@@ -53,7 +54,7 @@ extension Database {
     /// Schemas keyed by type name, the type's `String(describing:)`, such as `"Item"`.
     public typealias Schemas = [String: JSONSchema]
 
-    /// The folder holding one file per partition: `Database` in Application Support, inside a folder named for the
+    /// The folder holding one file per store: `Database` in Application Support, inside a folder named for the
     /// app's bundle identifier when it has one, since Application Support is shared by every app on macOS without
     /// a sandbox.
     public static let rootURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -75,10 +76,10 @@ extension Database {
         public let message: String
     }
 
-    /// Runs one SQL statement with `arguments` bound in order in `partition`, and returns its rows.
+    /// Runs one SQL statement with `arguments` bound in order in `storage`, and returns its rows.
     @discardableResult
-    func execute(_ sql: String, _ arguments: [(any Sendable)?] = [], in partition: String? = nil) throws(Error) -> [[String?]] {
-        try self.partition(partition).connection.withLock { (connection) throws(Error) in
+    func execute(_ sql: String, _ arguments: [(any Sendable)?] = [], in storage: Storage = .default) throws(Error) -> [[String?]] {
+        try store(storage).connection.withLock { (connection) throws(Error) in
             try connection.execute(sql, arguments)
         }
     }
