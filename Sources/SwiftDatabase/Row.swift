@@ -12,6 +12,13 @@ extension Database {
             public var key: String
             /// An app-defined grouping, such as a server zone, or `nil` for the default partition.
             public var partition: String?
+
+            /// The location of the value with `key` of `type` in `partition`, or in the default partition when `nil`.
+            public init(type: String, key: String, in partition: String? = nil) {
+                self.type = type
+                self.key = key
+                self.partition = partition
+            }
         }
 
         public var id: ID
@@ -45,15 +52,6 @@ extension Database.Row {
             preconditionFailure("\(T.self) does not encode its id as a string or number under \"id\"")
         }
         self.init(id: ID(type: String(describing: T.self), key: key, in: partition), json: json, tag: nil)
-    }
-}
-
-extension Database.Row.ID {
-    /// The location of the value with `key` of `type` in `partition`, or in the default partition when `nil`.
-    public init(type: String, key: String, in partition: String? = nil) {
-        self.type = type
-        self.key = key
-        self.partition = partition
     }
 }
 
