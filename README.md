@@ -91,6 +91,12 @@ differs from the account last synced, such as after switching accounts or signin
 before fetching, since those values belong to the other account. Values saved before the first account are kept and
 sent to it. A server without accounts leaves `account()` out, and its default always answers `nil`.
 
+A server with stores of its own, such as zones, answers `stores()` with every one it has. A store that synced before
+but is missing from the list was removed on the server, so `sync` removes it too, along with any changes not sent
+yet. A store the app has never seen is fetched by `sync()`, and one that never synced is kept and sent, so the server
+creates it. The default store is never removed. A server without stores leaves `stores()` out, and its default always
+answers `nil`.
+
 After fetching, `sync` hands the server every change it has not confirmed. The server batches, orders and retries
 them however it needs, and reports each accepted batch with each change's new tag. A confirmed value becomes the
 last synced one, and an edit made while the upload was in flight stays pending against it, so it is sent next and

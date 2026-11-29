@@ -23,6 +23,10 @@ private final class ScriptedServer<Token: Codable & Sendable>: SyncableServer {
     let signedIn = Mutex<String?>(nil)
     /// Whether `account()` throws.
     let accountFails = Mutex(false)
+    /// The stores `stores()` answers, or `nil` for a server without stores.
+    let listed = Mutex<Set<Database.Storage>?>(nil)
+    /// Whether `stores()` throws.
+    let storesFail = Mutex(false)
     /// Each token `fetch` received, in order.
     let tokens = Mutex<[Token?]>([])
     /// Each array of changes `send` received, in order.
@@ -50,6 +54,13 @@ private final class ScriptedServer<Token: Codable & Sendable>: SyncableServer {
         if accountFails.withLock({ $0 }) { throw Failure() }
         calls.withLock { $0.append("account") }
         return signedIn.withLock { $0 }
+    }
+
+    func stores() async throws -> Set<Database.Storage>? {
+        if storesFail.withLock({ $0 }) { throw Failure() }
+        guard let listed = listed.withLock({ $0 }) else { return nil }
+        calls.withLock { $0.append("stores") }
+        return listed
     }
 
     func send(_ changes: [Database.Change], in storage: Database.Storage, schemas: [String: JSONSchema], batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {
@@ -100,6 +111,11 @@ private extension Database {
 
     func pendingKeys(in storage: Database.Storage = .default) throws -> [String] {
         try pending(in: storage).map(\.row.id.key)
+    }
+
+    /// Whether `storage` has a file.
+    func hasFile(_ storage: Database.Storage) throws -> Bool {
+        FileManager.default.fileExists(atPath: try #require(url(for: storage)).path(percentEncoded: false))
     }
 }
 
@@ -290,6 +306,170 @@ struct ServerEdgeTests {
         await #expect(throws: Failure.self) { try await database.sync() }
         #expect(server.calls.withLock { $0 }.isEmpty)
         #expect(try database.keys() == ["1"])
+    }
+
+    // MARK: Stores
+
+    /// A server whose fetch hands over one value in `"zone"`, so that store has synced.
+    private func zoneServer() -> ScriptedServer<Int> {
+        ScriptedServer<Int>(fetch: { _, storage, batch in
+            guard storage == "zone" else { return }
+            try batch([note("1", store: "zone")], 1)
+        })
+    }
+
+    @Test func aServerWithoutStoresNeverAddsOrRemovesOne() async throws {
+        struct Plain: SyncableServer {
+            func fetch(since token: Int?, in storage: Database.Storage?, schemas: [String: JSONSchema], batch: @Sendable ([Database.Change], Int) throws -> Void) async throws {
+                guard storage == "zone" else { return }
+                try batch([note("1", store: "zone")], 1)
+            }
+            func send(_ changes: [Database.Change], in storage: Database.Storage, schemas: [String: JSONSchema], batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {}
+        }
+        #expect(try await Plain().stores() == nil)
+        let database = try Database(root: url, server: Plain())
+        try await database.sync(in: "zone")
+        try await database.sync()
+        #expect(try database.keys(in: "zone") == ["1"])
+    }
+
+    @Test func theStoresAreAskedAfterTheAccountAndBeforeFetching() async throws {
+        let server = ScriptedServer<Int>()
+        server.listed.withLock { $0 = [] }
+        try await Database(root: url, server: server).sync()
+        #expect(Array(server.calls.withLock { $0 }.prefix(3)) == ["account", "stores", "all"])
+    }
+
+    @Test func aListedStoreIsKept() async throws {
+        let server = zoneServer()
+        server.listed.withLock { $0 = ["zone"] }
+        let database = try Database(root: url, server: server)
+        try await database.sync(in: "zone")
+        try await database.sync()
+        #expect(try database.keys(in: "zone") == ["1"])
+    }
+
+    @Test func aSyncedStoreMissingFromTheListIsRemovedWithItsUnsentChanges() async throws {
+        let server = zoneServer()
+        let database = try Database(root: url, server: server)
+        try await database.sync(in: "zone")
+        try database.save([.insert(Note(id: "2", title: "B"), store: "zone")])
+        server.listed.withLock { $0 = [] }
+        server.sends.withLock { $0 = [] }
+        try await database.sync()
+        #expect(try !database.hasFile("zone"))
+        #expect(server.sends.withLock { $0 }.isEmpty)
+    }
+
+    @Test func aStoreSyncedOnlyByTheFetchOfEveryStoreIsRemovedToo() async throws {
+        let server = ScriptedServer<Int>(fetchAll: { _, batch in try batch([note("1", store: "zone")], 1) })
+        server.listed.withLock { $0 = ["zone"] }
+        let database = try Database(root: url, server: server)
+        try await database.sync()
+        #expect(try database.keys(in: "zone") == ["1"])
+        // The server still fetching that store would refill it, so a second one that has nothing.
+        let emptied = ScriptedServer<Int>()
+        emptied.listed.withLock { $0 = [] }
+        try await Database(root: url, server: emptied).sync()
+        #expect(try !database.hasFile("zone"))
+    }
+
+    @Test func aStoreWhoseUploadWasConfirmedIsRemovedWhenMissing() async throws {
+        let server = ScriptedServer<Int>(send: { changes, _, batch in try acceptAll(changes, batch) })
+        let database = try Database(root: url, server: server)
+        try database.save([.insert(Note(id: "1", title: "A"), store: "zone")])
+        try await database.sync()
+        server.listed.withLock { $0 = [] }
+        try await database.sync()
+        #expect(try !database.hasFile("zone"))
+    }
+
+    @Test func aStoreThatNeverSyncedIsKeptAndSent() async throws {
+        let server = ScriptedServer<Int>()
+        server.listed.withLock { $0 = [] }
+        let database = try Database(root: url, server: server)
+        try database.save([.insert(Note(id: "1", title: "A"), store: "new")])
+        try await database.sync()
+        #expect(try database.keys(in: "new") == ["1"])
+        #expect(server.sends.withLock { $0 }.map { $0.map(\.row.id.key) } == [["1"]])
+    }
+
+    @Test func aStoreWhoseUploadFailedIsKeptNextTime() async throws {
+        // The fetch saves a token, but the server never received anything.
+        let server = ScriptedServer<Int>(fetch: { _, _, batch in try batch([], 1) }, send: { _, _, _ in throw Failure() })
+        server.listed.withLock { $0 = [] }
+        let database = try Database(root: url, server: server)
+        try database.save([.insert(Note(id: "1", title: "A"), store: "new")])
+        await #expect(throws: Failure.self) { try await database.sync() }
+        #expect(try database.token(Int.self, in: "new") == 1)
+        await #expect(throws: Failure.self) { try await database.sync() }
+        #expect(try database.pendingKeys(in: "new") == ["1"])
+    }
+
+    @Test func theDefaultStoreIsNeverRemoved() async throws {
+        let server = ScriptedServer<Int>(fetch: { _, storage, batch in
+            guard storage == .default else { return }
+            try batch([note("1")], 1)
+        })
+        let database = try Database(root: url, server: server)
+        try await database.sync(in: .default)
+        server.listed.withLock { $0 = [] }
+        try await database.sync()
+        #expect(try database.keys() == ["1"])
+    }
+
+    @Test func aListedStoreTheAppHasNeverSeenIsFetched() async throws {
+        let server = ScriptedServer<Int>(fetch: { _, storage, batch in
+            guard storage == "remote" else { return }
+            try batch([note("1", store: "remote")], 1)
+        })
+        server.listed.withLock { $0 = ["remote"] }
+        let database = try Database(root: url, server: server)
+        try await database.sync()
+        #expect(try database.keys(in: "remote") == ["1"])
+        #expect(server.tokens.withLock { $0 } == [nil])
+    }
+
+    @Test func syncingOneStoreNeverFetchesAnUnlistedStoreWithNothingToSend() async throws {
+        let server = zoneServer()
+        let database = try Database(root: url, server: server)
+        try await database.sync(in: "zone")
+        server.listed.withLock { $0 = [] }
+        server.calls.withLock { $0 = [] }
+        try await database.sync(in: "zone")
+        #expect(try !database.hasFile("zone"))
+        #expect(server.calls.withLock { $0 } == ["account", "stores", "all"])
+    }
+
+    @Test func syncingOneUnlistedStoreThatNeverSyncedStillSendsIt() async throws {
+        let server = ScriptedServer<Int>()
+        server.listed.withLock { $0 = [] }
+        let database = try Database(root: url, server: server)
+        try database.save([.insert(Note(id: "1", title: "A"), store: "new")])
+        try await database.sync(in: "new")
+        #expect(server.sends.withLock { $0 }.count == 1)
+    }
+
+    @Test func storesThatFailStopTheSyncAndKeepEverything() async throws {
+        let server = zoneServer()
+        let database = try Database(root: url, server: server)
+        try await database.sync(in: "zone")
+        server.storesFail.withLock { $0 = true }
+        server.calls.withLock { $0 = [] }
+        await #expect(throws: Failure.self) { try await database.sync() }
+        #expect(server.calls.withLock { $0 } == ["account"])
+        #expect(try database.keys(in: "zone") == ["1"])
+    }
+
+    @Test func forgettingTheServerKeepsAStoreMissingFromTheList() async throws {
+        let server = zoneServer()
+        let database = try Database(root: url, server: server)
+        try await database.sync(in: "zone")
+        try database.removeAll(keepingValues: true)
+        server.listed.withLock { $0 = [] }
+        try await database.sync()
+        // Kept and fetched again: a removed store would have been skipped.
+        #expect(try database.keys(in: "zone") == ["1"])
     }
 
     // MARK: Fetch: every store at once

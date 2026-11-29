@@ -38,6 +38,15 @@ public protocol SyncableServer: Sendable {
     /// default, which is always `nil`.
     func account() async throws -> String?
 
+    /// Every store the server has, such as one per zone, or `nil` when it has no stores of its own.
+    ///
+    /// The database asks before each sync, after `account()`. A store that synced before but is missing from the
+    /// list was removed on the server, so it is removed here too, along with any changes not sent yet. A listed store
+    /// the app has never seen is fetched by a sync of every store. A store that never synced is kept and sent, so
+    /// the server creates it. `.default` is never removed. A server without stores keeps the default, which is
+    /// always `nil`.
+    func stores() async throws -> Set<Database.Storage>?
+
     /// Uploads `changes` in `storage`, every change there the server has not confirmed yet.
     ///
     /// Batch, order and retry them however the server needs. Hand each accepted batch to `batch`, with each
@@ -55,4 +64,7 @@ public protocol SyncableServer: Sendable {
 extension SyncableServer {
     /// No accounts: always `nil`, so a sync never removes anything for an account change.
     public func account() async throws -> String? { nil }
+
+    /// No stores of its own: always `nil`, so a sync never adds or removes a store for it.
+    public func stores() async throws -> Set<Database.Storage>? { nil }
 }

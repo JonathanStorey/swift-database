@@ -93,6 +93,7 @@ extension Database {
                     if let tokenText, let token {
                         try connection.execute("INSERT OR REPLACE INTO token (scope, value) VALUES (?, ?)", [token.scope, tokenText])
                     }
+                    if fromServer, !changes.isEmpty { try markSynced(connection) }
                     for change in changes {
                         switch change {
                         case .insert(let row):
@@ -234,6 +235,7 @@ extension Database {
         guard !tags.isEmpty, let store = try store(ifExists: storage) else { return }
         try store.connection.withLock { (connection) throws(Error) in
             try connection.transaction { (connection) throws(Error) in
+                try markSynced(connection)
                 for (id, tag) in tags {
                     guard let change = sent[id] else {
                         log("confirmed but never sent, ignored", for: id)
@@ -243,6 +245,12 @@ extension Database {
                 }
             }
         }
+    }
+
+    /// Remembers that this store holds something the server has, so when the server's list of stores leaves it out,
+    /// it was removed there rather than never sent.
+    private func markSynced(_ connection: borrowing Connection) throws(Error) {
+        try connection.execute("INSERT OR IGNORE INTO token (scope, value) VALUES ('synced', '')")
     }
 
     /// Makes what `change` sent the last synced value, with the server's `tag`.

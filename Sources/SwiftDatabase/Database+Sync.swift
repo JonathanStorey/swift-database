@@ -12,11 +12,22 @@ extension Database {
     /// Fetching first means each upload carries the server's latest tag. Every page and every confirmation is saved
     /// as it arrives, so when one store fails and the rest are cancelled, the next sync resumes each one where it
     /// stopped. Does nothing without a server, and never syncs `.inMemory`.
+    ///
+    /// A server that lists its stores also removes each store it no longer has, and adds each one the app has never
+    /// seen to a sync of every store.
     public func sync(in storage: Storage? = nil) async throws {
         guard let server else { return }
         try follow(account: try await server.account())
+        let listed = try await server.stores()
+        if let listed { try follow(stores: listed) }
         try await server.fetch(into: self, in: nil)
-        let fetched = (storage.map { [$0] } ?? storages()).filter { $0 != .inMemory }
+        var fetched: [Storage] = []
+        for each in Set(storage.map { [$0] } ?? storages() + (listed ?? [])) where each != .inMemory {
+            // A store the server does not have is visited only for what the app saved there.
+            if each == .default || listed?.contains(each) ?? true || (try store(ifExists: each)) != nil {
+                fetched.append(each)
+            }
+        }
         try await withThrowingTaskGroup(of: Void.self) { group in
             for each in fetched {
                 group.addTask {
@@ -46,6 +57,22 @@ extension Database {
             } else {
                 try connection.execute("DELETE FROM token WHERE scope = 'account'")
             }
+        }
+    }
+
+    /// Removes each named store that synced before but is missing from the server's `listed` stores, since it was
+    /// removed there, along with any changes the app had not sent.
+    ///
+    /// A store that never synced is kept, so its values are sent and the server creates it.
+    func follow(stores listed: Set<Storage>) throws(Error) {
+        for each in storages() where each != .default && each != .inMemory && !listed.contains(each) {
+            guard let store = try store(ifExists: each) else { continue }
+            let synced = try store.connection.withLock { (connection) throws(Error) in
+                try !connection.execute("SELECT 1 FROM token WHERE scope = 'synced'").isEmpty
+            }
+            guard synced else { continue }
+            log("removed on the server, removed here", in: each)
+            try removeFiles(of: each)
         }
     }
 
