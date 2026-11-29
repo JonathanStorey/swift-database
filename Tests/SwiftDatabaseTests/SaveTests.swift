@@ -391,7 +391,8 @@ struct SaveTests {
         let once = try database.row("1")
         try database.save([.insert(Note(id: "1", title: "B"))])
         let twice = try database.row("1")
-        #expect(once.value == twice.value && once.revert == twice.revert && once.tag == twice.tag)
+        #expect(once.value == twice.value && once.tag == twice.tag)
+        #expect(try synced(once) == synced(twice))
     }
 
     @Test func olderAppKeepsKeysItsTypeDoesNotDeclare() throws {

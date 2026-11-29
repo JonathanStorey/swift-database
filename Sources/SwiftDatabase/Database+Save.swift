@@ -243,9 +243,12 @@ private extension JSONDifference {
         self = value
     }
 
-    /// The difference encoded as JSON text, or `nil` when it is empty.
+    /// The difference encoded as JSON text with sorted keys, so equal differences store the same text, or `nil`
+    /// when it is empty.
     var text: String? {
-        guard !isEmpty, let data = try? JSONEncoder().encode(self) else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard !isEmpty, let data = try? encoder.encode(self) else { return nil }
         return String(decoding: data, as: UTF8.self)
     }
 }
