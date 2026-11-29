@@ -28,20 +28,22 @@ struct RowTests {
 
     @Test func buildsDeletedRowFromID() {
         let id = Database.Row.ID(type: "Note", key: "7", in: "zone")
-        let row = Database.Row(id: id, json: nil, tag: Data([1]))
+        let row = Database.Row.fetched(id, json: nil, tag: Data([1]))
         #expect(row.id.partition == "zone")
         #expect(row.json == nil)
         #expect(row.tag == Data([1]))
     }
 
-    @Test func statusFollowsTagAndPending() throws {
+    @Test func marksFetchedAndPendingRows() throws {
         let id = Database.Row.ID(type: "Note", key: "7")
-        #expect(Database.Row(Note(id: 7, text: "Hi")).status == nil)
-        #expect(Database.Row(id: id, json: nil, tag: nil).status == nil)
-        #expect(Database.Row(id: id, json: Data("{}".utf8), tag: Data()).status == .fetched)
+        let app = Database.Row(id: id, json: nil)
+        #expect(!app.isFetched && !app.isPending)
+        let fetched = Database.Row.fetched(id, json: Data("{}".utf8), tag: nil)
+        #expect(fetched.isFetched && !fetched.isPending)
         let base = try #require(JSONRepresentation(text: #"{"id":7}"#))
         let ours = try #require(JSONRepresentation(text: #"{"id":7,"text":"Hi"}"#))
-        let row = Database.Row(id: id, json: Data(ours.description.utf8), tag: Data([2]), pending: ours.difference(from: base))
-        #expect(row.status == .sent)
+        var sent = Database.Row(id: id, json: Data(ours.description.utf8), tag: nil, pending: ours.difference(from: base), isFetched: false)
+        sent.tag = Data([2])
+        #expect(sent.isPending && !sent.isFetched)
     }
 }

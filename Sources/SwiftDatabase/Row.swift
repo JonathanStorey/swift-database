@@ -1,5 +1,5 @@
 public import Foundation
-public import Versioning
+import Versioning
 
 extension Database {
     /// One stored value, as a sync engine sends and receives it.
@@ -24,27 +24,46 @@ extension Database {
         public var id: ID
         /// The value encoded as JSON, or `nil` when it was deleted.
         public var json: Data?
-        /// Opaque bytes from the server, such as an eTag or sync metadata, or `nil` for a row from the app.
+        /// Opaque bytes from the server, such as an eTag or sync metadata, or `nil` when there are none.
         ///
-        /// A row from a server always has a tag. When the server has none, a sync engine passes empty `Data()`.
+        /// A sync engine sets the server's new tag on each row the database sent, then saves the row.
         public var tag: Data?
         /// What changed since the last sync, or `nil` when in sync.
         ///
-        /// A row the database sends always has changes. A sync engine hands it back unchanged, apart from its new
-        /// `tag`, once the server accepts it. A row from the server has none.
-        public var pending: JSONDifference?
+        /// Only the database sets it, on each row it hands out to send, so a row saved with changes is our own
+        /// upload coming back.
+        var pending: JSONDifference?
+        /// Whether the row came from the server, through `fetched(_:json:tag:)`.
+        let isFetched: Bool
 
-        /// A row with `json`, or a deleted row when `json` is `nil`, the server's `tag` and any `pending` changes.
+        /// A row from the app with `json`, or a deleted row when `json` is `nil`.
         ///
         /// Nothing is checked here. The database logs JSON it cannot read, or whose `"id"` disagrees with `id.key`,
         /// and stores it anyway.
-        public init(id: ID, json: Data?, tag: Data?, pending: JSONDifference? = nil) {
+        public init(id: ID, json: Data?) {
+            self.init(id: id, json: json, tag: nil, pending: nil, isFetched: false)
+        }
+
+        init(id: ID, json: Data?, tag: Data?, pending: JSONDifference?, isFetched: Bool) {
             self.id = id
             self.json = json
             self.tag = tag
             self.pending = pending
+            self.isFetched = isFetched
         }
     }
+}
+
+extension Database.Row {
+    /// A row from the server with `json`, or a server deletion when `json` is `nil`, and the server's `tag`.
+    ///
+    /// When saved, it merges with any unsynced local changes.
+    public static func fetched(_ id: ID, json: Data?, tag: Data?) -> Self {
+        Self(id: id, json: json, tag: tag, pending: nil, isFetched: true)
+    }
+
+    /// Whether the row has changes the server has not confirmed yet.
+    public var isPending: Bool { pending != nil }
 }
 
 extension Database.Row {
@@ -59,25 +78,7 @@ extension Database.Row {
         guard let key = JSONRepresentation(data: json)?["id"]?.key else {
             preconditionFailure("\(T.self) does not encode its id as a string or number under \"id\"")
         }
-        self.init(id: ID(type: String(describing: T.self), key: key, in: partition), json: json, tag: nil)
-    }
-}
-
-extension Database.Row {
-    /// What a server did with a row handed to the database.
-    enum Status {
-        /// Fetched from the server. It merges with any unsynced local changes.
-        case fetched
-        /// Sent by the database and accepted by the server. Only its tag and pending changes update.
-        case sent
-    }
-
-    /// How the server was involved, or `nil` for a row from the app.
-    ///
-    /// Only the database sends rows with pending changes, and a server never knows them.
-    /// A row from a server always has a tag, and a row from the app never does.
-    var status: Status? {
-        if pending != nil { .sent } else if tag != nil { .fetched } else { nil }
+        self.init(id: ID(type: String(describing: T.self), key: key, in: partition), json: json)
     }
 }
 
