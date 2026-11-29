@@ -33,4 +33,13 @@ struct RowTests {
         #expect(row.json == nil)
         #expect(row.tag == Data([1]))
     }
+
+    @Test func pendingMarksUploadedRows() throws {
+        let id = Database.Row.ID(type: "Note", key: "7")
+        #expect(Database.Row(id: id, json: Data("{}".utf8), tag: nil).origin == .downloaded)
+        let base = try #require(JSONRepresentation(text: #"{"id":7}"#))
+        let ours = try #require(JSONRepresentation(text: #"{"id":7,"text":"Hi"}"#))
+        let row = Database.Row(id: id, json: Data(ours.description.utf8), tag: Data([2]), pending: ours.difference(from: base))
+        #expect(row.origin == .uploaded)
+    }
 }

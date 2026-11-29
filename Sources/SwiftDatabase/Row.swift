@@ -1,5 +1,5 @@
 public import Foundation
-import Versioning
+public import Versioning
 
 extension Database {
     /// One stored value, as a sync engine sends and receives it.
@@ -26,15 +26,21 @@ extension Database {
         public var json: Data?
         /// Opaque bytes from the server, such as an eTag or sync metadata, or `nil` when never synced.
         public var tag: Data?
+        /// What changed since the last sync, or `nil` when in sync.
+        ///
+        /// A row the database sends always has changes. A sync engine hands it back unchanged, apart from its new
+        /// `tag`, once the server accepts it. A row from the server has none.
+        public var pending: JSONDifference?
 
-        /// A row with `json`, or a deleted row when `json` is `nil`, and the server's `tag`.
+        /// A row with `json`, or a deleted row when `json` is `nil`, the server's `tag` and any `pending` changes.
         ///
         /// Nothing is checked here. The database logs JSON it cannot read, or whose `"id"` disagrees with `id.key`,
         /// and stores it anyway.
-        public init(id: ID, json: Data?, tag: Data?) {
+        public init(id: ID, json: Data?, tag: Data?, pending: JSONDifference? = nil) {
             self.id = id
             self.json = json
             self.tag = tag
+            self.pending = pending
         }
     }
 }
@@ -53,6 +59,19 @@ extension Database.Row {
         }
         self.init(id: ID(type: String(describing: T.self), key: key, in: partition), json: json, tag: nil)
     }
+}
+
+extension Database.Row {
+    /// Where a row handed to the database came from.
+    enum Origin {
+        /// From the server. It merges with any unsynced local changes.
+        case downloaded
+        /// Sent by the database and accepted by the server. Only its tag and pending changes update.
+        case uploaded
+    }
+
+    /// Only the database sends rows with pending changes, and a server never knows them.
+    var origin: Origin { pending == nil ? .downloaded : .uploaded }
 }
 
 extension JSONRepresentation {
