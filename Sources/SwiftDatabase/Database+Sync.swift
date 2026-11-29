@@ -15,12 +15,19 @@ extension Database {
     ///
     /// A server that lists its stores also removes each store it no longer has, and adds each one the app has never
     /// seen to a sync of every store.
+    ///
+    /// Overlapping calls share work: while a store syncs, every call for it waits for one more sync that starts after
+    /// the current one ends, so ten calls at once sync a store at most twice. Each call returns once a sync that
+    /// started after the call was made has finished.
     public func sync(in storage: Storage? = nil) async throws {
         guard let server else { return }
-        try follow(account: try await server.account())
-        let listed = try await server.stores()
-        if let listed { try follow(stores: listed) }
-        try await server.fetch(into: self, in: nil)
+        let listed = try await coalesced(nil) { [self] in
+            try follow(account: try await server.account())
+            let listed = try await server.stores()
+            if let listed { try follow(stores: listed) }
+            try await server.fetch(into: self, in: nil)
+            return listed
+        }
         var fetched: [Storage] = []
         for each in Set(storage.map { [$0] } ?? storages() + (listed ?? [])) where each != .inMemory {
             // A store the server does not have is visited only for what the app saved there.
@@ -32,12 +39,58 @@ extension Database {
         try await withThrowingTaskGroup(of: Void.self) { group in
             for each in fetched {
                 group.addTask {
-                    try await server.fetch(into: self, in: each)
-                    try await server.send(from: self, in: each)
+                    _ = try await self.coalesced(each) {
+                        try await server.fetch(into: self, in: each)
+                        try await server.send(from: self, in: each)
+                        return nil
+                    }
                 }
             }
             try await group.waitForAll()
         }
+    }
+
+    /// Runs `work` for `key`, or, while a run for `key` is in progress, waits for the one run queued after it.
+    ///
+    /// Every caller that arrives during a run shares the next one, which starts once the current one ends, so it sees
+    /// everything saved before the caller arrived. Its result or error goes to each of them.
+    func coalesced(_ key: Storage?, _ work: @escaping @Sendable () async throws -> Set<Storage>?) async throws -> Set<Storage>? {
+        let task = runs.withLock { runs in
+            if let next = runs.queued[key] { return next.task }
+            runs.count += 1
+            let id = runs.count
+            let previous = runs.running[key]?.task
+            let task = Task { [self] in
+                defer { finish(key, id) }
+                _ = await previous?.result
+                return try await work()
+            }
+            if previous == nil {
+                runs.running[key] = (id, task)
+            } else {
+                runs.queued[key] = (id, task)
+            }
+            return task
+        }
+        return try await task.value
+    }
+
+    /// Ends the run `id` for `key`, making the queued run, if any, the running one.
+    private func finish(_ key: Storage?, _ id: Int) {
+        runs.withLock { runs in
+            guard runs.running[key]?.id == id else { return }
+            runs.running[key] = runs.queued.removeValue(forKey: key)
+        }
+    }
+
+    /// The syncs in progress: at most one running and one queued for each store, and for every store at once under
+    /// `nil`.
+    struct Runs {
+        typealias Run = (id: Int, task: Task<Set<Storage>?, any Swift.Error>)
+
+        var count = 0
+        var running: [Storage?: Run] = [:]
+        var queued: [Storage?: Run] = [:]
     }
 
     /// Removes every store when `account` differs from the account last synced, then remembers `account`.

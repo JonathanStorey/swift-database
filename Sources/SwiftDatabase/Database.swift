@@ -22,6 +22,8 @@ public final class Database: Sendable {
     let strategy = Mutex(KeepMerge<JSONRepresentation>.ours)
     /// The server values sync with, or `nil` to keep everything local.
     public let server: (any SyncableServer)?
+    /// The sync running for each store, and for every store at once under `nil`, with the one queued after it.
+    let runs = Mutex(Runs())
 
     /// Opens the database in `rootURL`, registers `types`, and syncs with `server` when there is one.
     ///
