@@ -15,7 +15,7 @@ public final class Database: Sendable {
     /// Each open store's connection.
     let stores = Mutex<[Storage: Store]>([:])
     /// The schema of each registered type, keyed by type name.
-    public let schemas: Schemas
+    let schemas: Schemas
     /// Each registered type's merge, keyed by type name. It knows the type's schema, its `Mergeable` values
     /// and its `Identifiable` elements, so their choices apply to server saves.
     let merges: [String: DefaultMerge<JSONRepresentation>]
@@ -52,7 +52,7 @@ public final class Database: Sendable {
 
 extension Database {
     /// Schemas keyed by type name, the type's `String(describing:)`, such as `"Item"`.
-    public typealias Schemas = [String: JSONSchema]
+    typealias Schemas = [String: JSONSchema]
 
     /// The folder holding one file per store: `Database` in Application Support, inside a folder named for the
     /// app's bundle identifier when it has one, since Application Support is shared by every app on macOS without

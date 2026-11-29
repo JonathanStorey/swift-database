@@ -32,7 +32,7 @@ struct ChangeTests {
     }
 
     @Test func removesFromServer() {
-        guard case .remove(let row) = Database.Change.remove(type: "Note", key: "1") else {
+        guard case .remove(let row) = Database.Change.remove(type: "Note", key: "1", store: .default) else {
             Issue.record("expected remove"); return
         }
         #expect(row.json == nil && row.tag == nil)

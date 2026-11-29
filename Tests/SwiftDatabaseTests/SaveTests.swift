@@ -117,7 +117,7 @@ struct SaveTests {
         let database = try Database(for: [V1.Item.self], root: nil)
         try database.save(server: [
             server(#"{"id":"1","name":5}"#, type: "Item", tag: tag),
-            .insert(type: "Item", key: "2", json: Data("not json".utf8), tag: tag),
+            .insert(type: "Item", key: "2", store: .default, json: Data("not json".utf8), tag: tag),
         ])
         #expect(try database.row("1").value == json(#"{"id":"1","name":5}"#))
         #expect(try database.execute(#"SELECT value FROM "values" WHERE key = '2'"#) == [["not json"]])
@@ -126,7 +126,7 @@ struct SaveTests {
     @Test func serverRemovalWinsOverLocalChanges() throws {
         let database = try Database(root: nil)
         try database.seed(synced: #"{"id":"1","title":"A"}"#, local: #"{"id":"1","title":"B"}"#)
-        try database.save(server: [.remove(type: "Note", key: "1")])
+        try database.save(server: [.remove(type: "Note", key: "1", store: .default)])
         #expect(try database.execute(#"SELECT * FROM "values""#).isEmpty)
     }
 
@@ -242,7 +242,7 @@ struct SaveTests {
 /// A server insertion whose key is the JSON's `"id"`.
 private func server(_ text: String, type: String = "Note", tag: Data) -> Database.Change {
     let key = JSONRepresentation(text: text)?["id"]?.key ?? ""
-    return .insert(type: type, key: key, json: Data(text.utf8), tag: tag)
+    return .insert(type: type, key: key, store: .default, json: Data(text.utf8), tag: tag)
 }
 
 private func json(_ text: String) -> JSONRepresentation? {

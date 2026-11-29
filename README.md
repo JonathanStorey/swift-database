@@ -28,7 +28,7 @@ such as `store: "Work"` in `576f726b.sqlite`. Names are kept exactly, so one can
 `database.url(for:)` gives any store's file. `.inMemory` keeps values in memory only, and a sync engine never
 sees them. A store name is 1 to 124 UTF-8 bytes.
 
-Each type's `JSONSchema` is kept in memory as `database.schemas`, keyed by the type's name.
+Each registered type's `JSONSchema` is kept in memory.
 A stored value the current type cannot decode is treated as missing.
 
 ### Saving

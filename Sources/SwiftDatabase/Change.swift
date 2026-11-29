@@ -51,12 +51,12 @@ extension Database.Change {
     ///
     /// It merges with any unsynced local changes. Nothing is checked here: the database logs JSON it cannot read,
     /// or whose `"id"` disagrees with `key`, and stores it anyway.
-    public static func insert(type: String, key: String, store: Database.Storage = .default, json: Data, tag: Data?) -> Self {
+    public static func insert(type: String, key: String, store: Database.Storage, json: Data, tag: Data?) -> Self {
         .insert(Database.Row(id: .init(type: type, key: key, store: store), json: json, tag: tag))
     }
 
     /// Removes the value with `key` of `type` in `store` because the server deleted it, saved with `save(server:)`.
-    public static func remove(type: String, key: String, store: Database.Storage = .default) -> Self {
+    public static func remove(type: String, key: String, store: Database.Storage) -> Self {
         .remove(Database.Row(id: .init(type: type, key: key, store: store), json: nil, tag: nil))
     }
 }
