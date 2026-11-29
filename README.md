@@ -67,7 +67,7 @@ what changed in one store since a token, handing over each page with the token t
 ```swift
 struct NotesServer: SyncableServer {
     func fetch(since token: Date?, in storage: Database.Storage,
-               changes: @Sendable ([Database.Change], Date) throws -> Void) async throws { ... }
+               batch: @Sendable ([Database.Change], Date) throws -> Void) async throws { ... }
 }
 
 let database = try Database(for: Note.self, server: NotesServer())

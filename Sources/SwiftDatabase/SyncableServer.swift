@@ -11,13 +11,13 @@ public protocol SyncableServer: Sendable {
 
     /// Fetches what changed in `storage` since `token`, or everything when `token` is `nil`.
     ///
-    /// Hand each page to `changes` in order, with the token that covers everything up to and including that page.
+    /// Hand each page to `batch` in order, with the token that covers everything up to and including that page.
     /// The database saves the page and its token together, so a fetch that stops partway resumes after the last
     /// page saved. A page may be empty, which still moves the token forward. Return once caught up, and throw
-    /// when the server fails. Rethrow an error from `changes`, which means the page was not saved.
+    /// when the server fails. Rethrow an error from `batch`, which means the page was not saved.
     func fetch(
         since token: Token?,
         in storage: Database.Storage,
-        changes: @Sendable ([Database.Change], Token) throws -> Void
+        batch: @Sendable ([Database.Change], Token) throws -> Void
     ) async throws
 }
