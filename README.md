@@ -51,7 +51,8 @@ properties that conforms to `Mergeable`, settles conflicts by its own rules, and
 
 Only SQLite errors throw. Everything else is handled silently and logged:
 
-- A body that is not a JSON object, from either side, is ignored.
+- A body that is not a JSON object is ignored. From a server, its tag is still kept, so the next upload
+  does not conflict.
 - A server value with no `"id"`, or another one, is saved under the server's key.
 - A server value the registered type cannot read, such as an older or newer version's, is saved and merged.
 - Stored data that cannot be read gives way: the server's value wins, and an app edit is saved as new.

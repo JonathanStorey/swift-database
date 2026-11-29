@@ -24,7 +24,8 @@ extension Database {
     /// stands against a server edit. A removal deletes the value, even one with unsynced changes.
     ///
     /// A value the type cannot read, such as one from a newer version, is still saved and merged, so a newer
-    /// server never loses data. JSON that is not an object is ignored. Problems are logged, not thrown.
+    /// server never loses data. JSON that is not an object is dropped, but its tag is kept, so the next upload of
+    /// the value does not conflict. Problems are logged, not thrown.
     public func save(server changes: [Change]) throws(Error) {
         try save(changes, fromServer: true)
     }
@@ -109,7 +110,12 @@ extension Database {
 
     /// Merges a server value with any unsynced local changes and stores the server's tag.
     private func merge(_ row: Row, json: Data, favoring: KeepMerge<JSONRepresentation>, in connection: borrowing Connection) throws(Error) {
-        guard let theirs = JSONRepresentation(object: json) else { return log("not a JSON object, ignored", for: row.id) }
+        guard let theirs = JSONRepresentation(object: json) else {
+            // The tag still matters: without the server's latest one, our next upload of this value would conflict
+            // forever. A row with only a tag reads as missing.
+            log("not a JSON object, kept only its tag", for: row.id)
+            return try connection.update(row.id, tag: row.tag)
+        }
         if theirs["id"] == nil {
             log("no id, saved under the server's key", for: row.id)
         } else if theirs["id"]?.key != row.id.key {
@@ -191,6 +197,14 @@ private extension Connection {
             INSERT INTO "values" (type, key, value, revert) VALUES (?, ?, ?, ?)
             ON CONFLICT (type, key) DO UPDATE SET value = excluded.value, revert = excluded.revert
             """#, arguments(id) + [value, revert])
+    }
+
+    /// Stores `tag`, keeping any stored value and revert.
+    func update(_ id: Database.Row.ID, tag: Data?) throws(Database.Error) {
+        try execute(#"""
+            INSERT INTO "values" (type, key, tag) VALUES (?, ?, ?)
+            ON CONFLICT (type, key) DO UPDATE SET tag = excluded.tag
+            """#, arguments(id) + [tag])
     }
 
     /// Stores `tag`, `value` and `revert`.

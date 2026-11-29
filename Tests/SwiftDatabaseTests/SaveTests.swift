@@ -180,15 +180,40 @@ struct SaveTests {
 
     // MARK: Bad server data
 
-    @Test func ignoresServerBodiesThatAreNotObjects() throws {
+    @Test func keepsOnlyTheTagOfServerBodiesThatAreNotObjects() throws {
         let database = try Database(root: nil)
         for (index, text) in notObjects.enumerated() {
             try database.save(server: [.insert(type: "Note", key: "\(index)", store: .default, json: Data(text.utf8), tag: tag)])
         }
-        #expect(try database.execute(#"SELECT * FROM "values""#).isEmpty)
+        let rows = try database.execute(#"SELECT value, revert, hex(tag) FROM "values""#)
+        #expect(rows.count == notObjects.count)
+        #expect(rows.allSatisfy { $0 == [nil, nil, "010203"] })
     }
 
-    @Test func serverBodiesThatAreNotObjectsLeaveLocalValuesAlone() throws {
+    @Test func aTagOnlyRowGivesWayToAnyLaterSave() throws {
+        let database = try Database(root: nil)
+        let bad: Database.Change = .insert(type: "Note", key: "1", store: .default, json: Data("oops".utf8), tag: tag)
+
+        try database.save(server: [bad])
+        try database.save([.remove(Note(id: "1", title: "A"))])
+        #expect(try database.row("1").tag == "010203")
+
+        try database.save([.insert(Note(id: "1", title: "A"))])
+        var row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":"A"}"#))
+        #expect(try synced(row) == .null)
+        #expect(row.tag == "010203")
+
+        let fresh = try Database(root: nil)
+        try fresh.save(server: [bad, server(#"{"id":"1","title":"B"}"#, tag: Data([9]))])
+        row = try fresh.row("1")
+        #expect(row.value == json(#"{"id":"1","title":"B"}"#) && row.revert == nil && row.tag == "09")
+
+        try fresh.save(server: [bad, .remove(type: "Note", key: "1", store: .default)])
+        #expect(try fresh.execute(#"SELECT * FROM "values""#).isEmpty)
+    }
+
+    @Test func serverBodiesThatAreNotObjectsKeepLocalValuesAndTakeTheTag() throws {
         let database = try Database(root: nil)
         try database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: tag)])
         try database.save([.insert(Note(id: "1", title: "B"))])
@@ -197,7 +222,8 @@ struct SaveTests {
             try database.save(server: [.insert(type: "Note", key: "1", store: .default, json: Data(text.utf8), tag: Data([9]))])
         }
         let after = try database.row("1")
-        #expect(after.value == before.value && after.revert == before.revert && after.tag == before.tag)
+        #expect(after.value == before.value && after.revert == before.revert)
+        #expect(after.tag == "09")
     }
 
     @Test func savesServerValuesWithoutOrWithAnotherID() throws {
