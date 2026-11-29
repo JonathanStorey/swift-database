@@ -14,7 +14,7 @@ extension Database {
             public var partition: String?
 
             /// The location of the value with `key` of `type` in `partition`, or in the default partition when `nil`.
-            public init(type: String, key: String, in partition: String? = nil) {
+            init(type: String, key: String, in partition: String? = nil) {
                 self.type = type
                 self.key = key
                 self.partition = partition
@@ -33,15 +33,16 @@ extension Database {
         /// Only the database sets it, on each row it hands out to send, so a row saved with one is our own
         /// upload coming back.
         var revert: JSONDifference?
-        /// Whether the row came from the server, through `fetched(_:json:tag:)`.
+        /// Whether the row came from the server, through `init(type:key:in:json:tag:)`.
         let isFetched: Bool
 
-        /// A row from the app with `json`, or a deleted row when `json` is `nil`.
+        /// A row from the server: the value with `key` of `type` in `partition` as `json`, or a server deletion when
+        /// `json` is `nil`, and the server's `tag`. When saved, it merges with any unsynced local changes.
         ///
-        /// Nothing is checked here. The database logs JSON it cannot read, or whose `"id"` disagrees with `id.key`,
+        /// Nothing is checked here. The database logs JSON it cannot read, or whose `"id"` disagrees with `key`,
         /// and stores it anyway.
-        public init(id: ID, json: Data?) {
-            self.init(id: id, json: json, tag: nil, revert: nil, isFetched: false)
+        public init(type: String, key: String, in partition: String? = nil, json: Data?, tag: Data?) {
+            self.init(id: ID(type: type, key: key, in: partition), json: json, tag: tag, revert: nil, isFetched: true)
         }
 
         init(id: ID, json: Data?, tag: Data?, revert: JSONDifference?, isFetched: Bool) {
@@ -55,13 +56,6 @@ extension Database {
 }
 
 extension Database.Row {
-    /// A row from the server with `json`, or a server deletion when `json` is `nil`, and the server's `tag`.
-    ///
-    /// When saved, it merges with any unsynced local changes.
-    public static func fetched(_ id: ID, json: Data?, tag: Data?) -> Self {
-        Self(id: id, json: json, tag: tag, revert: nil, isFetched: true)
-    }
-
     /// Whether the row has changes the server has not confirmed yet.
     public var isPending: Bool { revert != nil }
 }
@@ -78,7 +72,7 @@ extension Database.Row {
         guard let key = JSONRepresentation(data: json)?["id"]?.key else {
             preconditionFailure("\(T.self) does not encode its id as a string or number under \"id\"")
         }
-        self.init(id: ID(type: String(describing: T.self), key: key, in: partition), json: json)
+        self.init(id: ID(type: String(describing: T.self), key: key, in: partition), json: json, tag: nil, revert: nil, isFetched: false)
     }
 }
 

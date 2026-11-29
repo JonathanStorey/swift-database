@@ -26,9 +26,8 @@ struct RowTests {
         #expect(row.id == Database.Row.ID(type: "Tagged", key: "a"))
     }
 
-    @Test func buildsDeletedRowFromID() {
-        let id = Database.Row.ID(type: "Note", key: "7", in: "zone")
-        let row = Database.Row.fetched(id, json: nil, tag: Data([1]))
+    @Test func buildsServerDeletion() {
+        let row = Database.Row(type: "Note", key: "7", in: "zone", json: nil, tag: Data([1]))
         #expect(row.id.partition == "zone")
         #expect(row.json == nil)
         #expect(row.tag == Data([1]))
@@ -36,9 +35,9 @@ struct RowTests {
 
     @Test func marksFetchedAndPendingRows() throws {
         let id = Database.Row.ID(type: "Note", key: "7")
-        let app = Database.Row(id: id, json: nil)
+        let app = Database.Row(Note(id: 7, text: "Hi"))
         #expect(!app.isFetched && !app.isPending)
-        let fetched = Database.Row.fetched(id, json: Data("{}".utf8), tag: nil)
+        let fetched = Database.Row(type: "Note", key: "7", json: Data("{}".utf8), tag: nil)
         #expect(fetched.isFetched && !fetched.isPending)
         let base = try #require(JSONRepresentation(text: #"{"id":7}"#))
         let ours = try #require(JSONRepresentation(text: #"{"id":7,"text":"Hi"}"#))
