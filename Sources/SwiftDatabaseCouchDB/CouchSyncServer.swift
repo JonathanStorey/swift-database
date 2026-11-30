@@ -3,7 +3,7 @@ public import Foundation
 import FoundationNetworking
 #endif
 public import SwiftDatabase
-public import Versioning
+import Versioning
 
 /// Syncs a `Database` with a CouchDB server over its HTTP API, with one CouchDB database per zone.
 ///
