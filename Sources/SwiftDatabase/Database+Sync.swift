@@ -175,6 +175,21 @@ extension Database where Server.Identifier: ZonedIdentifier {
 }
 
 extension Database.Page where Server.Identifier: ZonedIdentifier {
+    /// Every zone holding a value the server has had, with `nil` for the default zone.
+    ///
+    /// A zone listed here that the server no longer has was removed there, even when this device created it and
+    /// has not fetched it since. A zone holding only values never sent is left out, since the server may not have it
+    /// yet.
+    public var zones: Set<Server.Identifier.Zone?> {
+        get throws {
+            let rows = try database.execute(#"SELECT DISTINCT id -> '$.zone' FROM "values" WHERE tag IS NOT NULL OR revert IS NULL"#)
+            return Set(rows.compactMap { columns -> Server.Identifier.Zone?? in
+                guard let text = columns[0] else { return .some(nil) }
+                return (try? JSONDecoder().decode(Server.Identifier.Zone.self, from: Data(text.utf8))).map { .some($0) }
+            })
+        }
+    }
+
     /// Removes every value in `zone`, or in the default zone when `nil`, since it was removed on the server,
     /// including changes not sent yet.
     public func remove(zone: Server.Identifier.Zone?) throws {

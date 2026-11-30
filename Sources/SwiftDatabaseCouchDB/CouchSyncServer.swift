@@ -30,13 +30,15 @@ public struct CouchSyncServer: SyncableServer {
 
     /// Fetches every zone's changes feed since `token`, a page at a time, each saved with the sequences that end it.
     ///
-    /// A zone that fetched before and whose database is gone was removed on the server, so it is removed here too.
+    /// A zone that fetched or sent before and whose database is gone was removed on the server, so it is removed here
+    /// too.
     public func fetch(since token: Token?, into page: Database<Self>.Page) async throws {
         var token = token ?? [:]
         let response = try await request("GET", "_all_dbs")
         try response.check()
         let names = try JSONDecoder().decode([String].self, from: response.data).filter { Self.zone(named: $0) != nil }
-        for name in token.keys.sorted() where !names.contains(name) {
+        let known = Set(token.keys).union(try page.zones.map(Self.databaseName(for:)))
+        for name in known.sorted() where !names.contains(name) {
             guard let zone = Self.zone(named: name) else { continue }
             try page.remove(zone: zone)
             token.removeValue(forKey: name)

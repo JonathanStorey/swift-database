@@ -286,3 +286,17 @@ struct SyncTests {
         #expect(try database.token() == 1)
     }
 }
+
+struct ZoneListingTests {
+    @Test func aPageListsOnlyZonesTheServerHasHad() async throws {
+        let database = try Database(for: [Chore.self], server: Local(), file: nil)
+        let page = Database<Local>.Page(database: database)
+        try database.save(Chore(id: .init(zone: "new", name: "1"), title: "A"))
+        try database.save(server: [serverRow("1", type: "Chore", json: Data(#"{"title":"A"}"#.utf8), tag: nil)])
+        let synced = Chore.ID(zone: "work", name: "2")
+        try database.save(server: [Database<Local>.Row(id: ZonedRecordID(type: "Chore", id: synced), json: Data(#"{"title":"B"}"#.utf8), tag: Data([1]))])
+        // Edited since, so pending, but the server still had it.
+        try database.save(Chore(id: synced, title: "C"))
+        #expect(try page.zones == [nil, "work"])
+    }
+}
