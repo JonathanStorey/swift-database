@@ -19,97 +19,127 @@ An easy-to-use SQLite wrapper for storing Swift structs, built for Swift 6 stric
 ```swift
 import SwiftDatabase
 
-struct Item: Codable { var id: String; var name: String }
+struct Note: Codable, Identifiable { var id: String; var title: String }
 
-let database = try Database(for: Item.self)   // Database.rootURL: Application Support/<bundle id>/Database/
+let database = try LocalDatabase(for: Note.self)   // Application Support/<bundle id>/Database/Local.sqlite
+
+try database.save(note)
+try database.save([note, other])
+try database.remove(note)
+try database.remove(Note.self, id: "42")
+let note = try database.fetch(Note.self, id: "42")
+
+try database.transaction { batch in
+    batch.save(note)
+    batch.remove(old)
+}
+
+let observer = database.observe { transaction in   // until `observer` is released
+    print(transaction.ids, transaction.author ?? "the app")
+}
 ```
 
-Every change names a `Database.Storage`, which defaults to `.default`. Each store is its own SQLite file in
-that folder: `_default.sqlite` for the default store, and the hex of the name's UTF-8 bytes for each named one,
-such as `store: "Work"` in `576f726b.sqlite`. Names are kept exactly, so one can match a server zone's name, and
-`database.url(for:)` gives any store's file. `.inMemory` keeps values in memory only, and a sync engine never
-sees them. A store name is 1 to 124 UTF-8 bytes.
+`observe` hands every observer each committed transaction, in commit order: the identifiers it saved or removed, and
+its `author`, `nil` for the app or the server's type name. A handler runs once the database is free, so it may read
+it, and hops to the main actor itself to update the UI.
 
-Each registered type's `JSONSchema` is kept in memory.
-A stored value the current type cannot decode is treated as missing.
+`Database<Server>` is generic over the server it syncs with, and `LocalDatabase` is `Database<Local>`, which never
+syncs. Every value lives in one SQLite file, `file: nil` keeps it in memory, and `Database.defaultFile` is
+`<Server>.sqlite` in a `Database` folder in Application Support.
 
-### Saving
+Each value is stored under its server's `Identifier`, written as JSON with sorted keys and no `null` fields, such as
+`{"id":"42","type":"Note"}`. The identifier's `type` and `zone` are indexed. Because a `nil` field reads the same as a
+missing one, an identifier type may gain optional fields without losing what is stored.
 
-The app saves insertions and removals of its values:
+Each registered type's `JSONSchema` is kept in memory. A stored value the current type cannot decode is fetched as
+missing.
+
+### Zones
+
+Every identifier has a `zone`, a group of values a server keeps, shares and removes together. Its type, `Zone`, decides
+how an app names one:
+
+- `DefaultZone`, an enum whose only case is `.default`, means a server without zones. It is stored as absent.
+- An optional zone, such as `String?`, has a default zone, `nil`. `Local` and `CouchSyncServer` use `RecordID<String?>`.
+- Any other zone, such as `String`, must always be named.
+
+Every call takes `in zone:`, and a database whose zone is `DefaultZone` or optional also has each call without it, for
+the default zone:
 
 ```swift
-try database.save([.insert(note), .remove(oldNote)])
+try database.save(note, in: "work")
+let work = try database.fetch(Note.self, id: "42", in: "work")
+try database.save(note)                // the default zone
+try database.remove(zone: "work")      // here only. A server's own method removes a zone there.
 ```
 
-A sync engine saves what the server sent:
+A default zone, `.default` or `nil`, is stored as absent, so a server that moves from `DefaultZone` to `String?` keeps
+everything it stored.
 
-```swift
-try database.save(server: [.insert(type: "Note", key: "42", store: "zone-a", json: body, tag: eTag)])
-```
+### Merging
 
-When a server value meets unsynced local changes, the two merge: a registered type, and each of its
-properties that conforms to `Mergeable`, settles conflicts by its own rules, and anything left keeps the
-`mergeStrategy` side.
+When a server value meets unsynced local changes, the two merge: a registered type, and each of its properties that
+conforms to `Mergeable`, settles conflicts by its own rules, and anything left keeps the `mergeStrategy` side.
 
-Only SQLite errors throw. Everything else is handled silently and logged:
+Only SQLite errors throw. Everything else is handled and logged:
 
-- A body that is not a JSON object is ignored. From a server, its tag is still kept, so the next upload
-  does not conflict.
-- A server value with no `"id"`, or another one, is saved under the server's key.
+- A body that is not a JSON object is ignored. From a server, its tag is still kept, so the next upload does not
+  conflict.
 - A server value the registered type cannot read, with a declared key of another type or missing, such as an older or
   newer version's, is saved as sent and replaces unsynced local changes, so an app never uploads its own shape over
   another version's. Keys the type does not declare never stop a merge.
 - Stored data that cannot be read gives way: the server's value wins, and an app edit is saved as new.
-- An app edit keeps top-level keys its registered type does not declare, so an older app never removes a
-  newer version's data.
+- An app edit keeps top-level keys its registered type does not declare, so an older app never removes a newer
+  version's data.
 - An app edit over a synced value its registered type cannot read is ignored, so an app never uploads its own shape
   over another version's. A removal still applies.
 
 ### Syncing
 
-A server conforms to `SyncableServer`: it picks a `Token`, its bookmark for what it has already sent, fetches what
-changed in one store since a token, handing over each page with the token that covers it, and sends local changes.
+A server conforms to `SyncableServer` and owns how it syncs. `sync()` calls `fetchChanges(into:)`, then
+`sendChanges(from:)`, so every upload carries the server's latest tag, and each works through a `Session`:
 
 ```swift
-struct NotesServer: SyncableServer {
-    func fetch(since token: Date?, in storage: Database.Storage, schemas: [String: JSONSchema],
-               batch: @Sendable ([Database.Change], Date) throws -> Void) async throws { ... }
+public protocol SyncableServer: Sendable {
+    associatedtype Identifier: DatabaseIdentifier
+    associatedtype Token: Codable & Sendable = Never
 
-    func send(_ changes: [Database.Change], in storage: Database.Storage, schemas: [String: JSONSchema],
-              batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws { ... }
+    func start(session: Database<Self>.Session) async throws          // default: does nothing
+    func fetchChanges(into session: Database<Self>.Session) async throws
+    func sendChanges(from session: Database<Self>.Session) async throws
 }
 
 let database = try Database(for: Note.self, server: NotesServer())
-try await database.sync()                 // every store, in parallel
-try await database.sync(in: "zone-a")     // one store
+try await database.sync()
 ```
 
-Each sync first calls `fetch` with `storage` set to `nil`, for every store at once, then once per store. A server
-does its work in whichever call fits it: one with no stores, or one that fetches every store together, handles `nil`,
-and one with a feed per store handles each named store. The app never handles tokens. Each store keeps its server's latest token inside its own file, and the token for every store lives in the default store's file, saved in the same
-transaction as the page it covers, so a sync that stops partway resumes where it left off, even after relaunch. A
-token that no longer decodes, such as one from another server type, is logged and fetches everything again.
-`removeAll` forgets it too.
+A `Session` is what a server sees of the database. The app never gets one. Each method is the database's own:
 
-A server with accounts, such as a private CloudKit database, answers `account()` with the signed-in account. When it
-differs from the account last synced, such as after switching accounts or signing out, `sync` removes every store
-before fetching, since those values belong to the other account. Values saved before the first account are kept and
-sent to it. A server without accounts leaves `account()` out, and its default always answers `nil`.
+- `token()` is the token last saved, and `save(_ rows:through:)` saves a page of rows with the token that covers it,
+  together, so a sync that stops partway resumes where it left off. A row whose `json` is `nil` is a removal.
+- `pending()` is every change not yet confirmed, and `confirm(_ rows:)` confirms each row as it was sent, with the
+  server's new tag. A row the server leaves out stays pending and is sent again next sync.
+- `json(for:)` reads another stored value, such as to follow a relationship while sending.
+- `follow(account:)` removes everything when the signed-in account differs from the last one.
+- `follow(zones:)` removes each zone the last list had but the new one lacks. A zone never listed is never removed.
+- `remove(zone:)` removes a zone the server reports deleted, and `removeAll(keepingValues:)` handles a server whose
+  copy was wiped.
 
-A server with stores of its own, such as zones, answers `stores()` with every one it has. A store that synced before
-but is missing from the list was removed on the server, so `sync` removes it too, along with any changes not sent
-yet. A store the app has never seen is fetched by `sync()`, and one that never synced is kept and sent, so the server
-creates it. The default store is never removed. A server without stores leaves `stores()` out, and its default always
-answers `nil`.
+A server converts between rows and its own format, such as `CKRecord`, itself.
 
-After fetching, `sync` hands the server every change it has not confirmed. The server batches, orders and retries
-them however it needs, and reports each accepted batch with each change's new tag. A confirmed value becomes the
-last synced one, and an edit made while the upload was in flight stays pending against it, so it is sent next and
-never merged twice. A change the server leaves out stays pending for the next sync.
+A server that syncs on its own schedule, such as one built on `CKSyncEngine`, implements `start(session:)`. The
+database calls it once, from `database.start()` or the first `sync()`, and again after it throws. The server may keep
+its session to save what arrives between syncs, and call `session.observe` to hear the app's own changes, whose
+`author` is `nil`. A session does not keep its database alive: once the database is released, it throws
+`DatabaseError.closed`.
+
+A server whose `Token` is `Never`, the default, has nothing to fetch or send, so `sync()` on its database does nothing.
+`Server.Zone` is shorthand for `Server.Identifier.Zone`, except in a `where` clause, which needs the full name.
+Overlapping calls to `sync()` share work: while one runs, every new call waits for the one run queued after it.
 
 ### CloudKit's public database
 
-`SwiftDatabaseCloudKit` includes `PublicCKServer`, which syncs the default store with a container's public database:
+`SwiftDatabaseCloudKit` includes `PublicCKServer`, whose `Entity` is `CKRecord`:
 
 ```swift
 import SwiftDatabaseCloudKit
@@ -118,14 +148,13 @@ let database = try Database(for: Note.self, server: PublicCKServer())
 try await database.sync()
 ```
 
-Each value is a record of its type's name, named `<type>:<key>`, with the value's JSON in a `json` field. Removals
-are kept as records with `isDeleted` set to `1`, since the public database never reports deletions. In the CloudKit
-Dashboard, mark `modificationDate` queryable and sortable for each record type. To sync when another device saves,
-subscribe with a `CKQuerySubscription` and call `sync()` when its notification arrives.
+Each value is a record of its type's name, named `<type>:<id as JSON>`, with the value's JSON in a `json` field.
+Removals are kept as records with `isDeleted` set to `1`, since the public database never reports deletions. In the
+CloudKit Dashboard, mark `modificationDate` queryable and sortable for each record type.
 
 ### CouchDB
 
-`SwiftDatabaseCouchDB` includes `CouchSyncServer`, which syncs every store with a CouchDB server, on Apple platforms
+`SwiftDatabaseCouchDB` includes `CouchSyncServer`, which syncs every zone with a CouchDB server, on Apple platforms
 and Linux:
 
 ```swift
@@ -134,15 +163,16 @@ import SwiftDatabaseCouchDB
 let server = CouchSyncServer(url: URL(string: "http://localhost:5984")!, username: "admin", password: "secret")
 let database = try Database(for: Note.self, server: server)
 try await database.sync()
+try await server.remove(zone: "work")   // on the server, and on every device at its next sync
 ```
 
-Each store is its own CouchDB database: `swiftdb_default` for the default store, and `swiftdb-` followed by the name in
-lowercase base32 for each named one. Each value is a document named `<type>:<key>`, with the value's JSON in a `json`
-field and its `_rev` as the tag, so an upload made against an older revision is refused and merged on the next sync.
-The token is the database's `last_seq`. Deleting a store's CouchDB database removes that store on every device.
-CI runs two devices against a real CouchDB server on Linux.
+Each zone is its own CouchDB database: `swiftdb_default` for the default zone, and `swiftdb-` followed by the name in
+lowercase base32 for each named one. Each value is a document named `<type>:<id as JSON>`, with the value's JSON in a
+`json` field and its `_rev` as the tag, so an upload made against an older revision is refused and merged on the next
+sync. Each sync lists its databases with `follow(zones:)`, so one that disappears from the server is removed on every
+device, and the token holds each database's `last_seq`. CI runs two devices against a real CouchDB server on Linux.
 
-`Database` is a `Sendable` class whose calls are synchronous. A `Mutex` gives one caller at a time
+`Database` is a `Sendable` class whose calls are synchronous except `sync()`. A `Mutex` gives one caller at a time
 exclusive use of the connection, so it can be shared across threads and tasks.
 
 ## Requirements
