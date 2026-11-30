@@ -23,6 +23,8 @@ public final class Database<Server: SyncableServer>: Sendable {
     let runs = Mutex(Runs())
     /// Each observer's handler, with the committed transactions waiting for them.
     let observers = Mutex(Observers())
+    /// The server's start, once it has begun, until it fails.
+    let started = Mutex<Task<Void, any Swift.Error>?>(nil)
 
     /// Opens the database in `file`, or in memory when `file` is `nil`, registers `types`, and syncs with `server`.
     ///
@@ -120,6 +122,9 @@ extension Database {
 }
 
 extension DatabaseError {
+    /// The error a server's session throws once its database was released.
+    public static var closed: DatabaseError { DatabaseError(code: SQLITE_MISUSE, message: "The database was released.") }
+
     /// Reads the message for `code` from `handle`, or SQLite's generic text when there is no connection.
     init(code: Int32, handle: OpaquePointer?) {
         let text: UnsafePointer<CChar>? = if let handle { sqlite3_errmsg(handle) } else { sqlite3_errstr(code) }

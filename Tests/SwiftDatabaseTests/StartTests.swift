@@ -1,0 +1,82 @@
+import Foundation
+@testable import SwiftDatabase
+import Synchronization
+import Testing
+
+/// A server that starts like a sync engine: it keeps its session, observes it, and fails to start while `failing`.
+private final class StartingServer: SyncableServer {
+    typealias Identifier = RecordID<String?>
+    typealias Token = Int
+    struct Failure: Error {}
+
+    let starts = Mutex(0)
+    let fetches = Mutex(0)
+    let failing = Mutex(false)
+    let kept = Mutex<Database<StartingServer>.Session?>(nil)
+    let observer = Mutex<Database<StartingServer>.Observer?>(nil)
+    let seen = Mutex<[Database<StartingServer>.Transaction]>([])
+
+    func start(session: Database<StartingServer>.Session) async throws {
+        starts.withLock { $0 += 1 }
+        if failing.withLock({ $0 }) { throw Failure() }
+        kept.withLock { $0 = session }
+        let observer = try session.observe { transaction in self.seen.withLock { $0.append(transaction) } }
+        self.observer.withLock { $0 = observer }
+    }
+
+    func fetchChanges(into session: Database<StartingServer>.Session) async throws {
+        fetches.withLock { $0 += 1 }
+    }
+
+    func sendChanges(from session: Database<StartingServer>.Session) async throws {}
+}
+
+struct StartTests {
+    @Test func startsOnceAndBeforeTheFirstSync() async throws {
+        let server = StartingServer()
+        let database = try Database(for: [Note.self], server: server, file: nil)
+        try await database.sync()
+        try await database.start()
+        try await database.sync()
+        #expect(server.starts.withLock { $0 } == 1)
+        #expect(server.fetches.withLock { $0 } == 2)
+    }
+
+    @Test func aFailedStartIsTriedAgainAndStopsTheSync() async throws {
+        let server = StartingServer()
+        server.failing.withLock { $0 = true }
+        let database = try Database(for: [Note.self], server: server, file: nil)
+        await #expect(throws: StartingServer.Failure.self) { try await database.start() }
+        await #expect(throws: StartingServer.Failure.self) { try await database.sync() }
+        #expect(server.fetches.withLock { $0 } == 0)
+        server.failing.withLock { $0 = false }
+        try await database.sync()
+        #expect(server.starts.withLock { $0 } == 3)
+        #expect(server.fetches.withLock { $0 } == 1)
+    }
+
+    @Test func aKeptSessionHearsTheAppAndSavesBetweenSyncs() async throws {
+        let server = StartingServer()
+        let database = try Database(for: [Note.self], server: server, file: nil)
+        try await database.start()
+        try database.save(Note(id: "1", title: "A"))
+        let session = try #require(server.kept.withLock { $0 })
+        try session.save([serverRow("2", json: Data(#"{"id":"2","title":"B"}"#.utf8), tag: Data([1]))], through: 5)
+        #expect(try database.fetch(Note.self, id: "2") == Note(id: "2", title: "B"))
+        #expect(try database.token() == 5)
+        #expect(server.seen.withLock { $0 }.map(\.author) == [nil, "StartingServer"])
+    }
+
+    @Test func aKeptSessionDoesNotKeepTheDatabaseAlive() async throws {
+        let server = StartingServer()
+        weak var released: Database<StartingServer>?
+        do {
+            let database = try Database(for: [Note.self], server: server, file: nil)
+            try await database.start()
+            released = database
+        }
+        #expect(released == nil)
+        let session = try #require(server.kept.withLock { $0 })
+        #expect(throws: DatabaseError.self) { try session.token() }
+    }
+}

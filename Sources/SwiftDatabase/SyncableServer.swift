@@ -1,7 +1,8 @@
 /// A server a `Database` syncs with, such as CloudKit or a REST API.
 ///
-/// The server owns how it syncs. The database calls `fetchChanges(into:)`, then `sendChanges(from:)`, and each
-/// works through the `Session` it is given, in whatever order the server needs. Anything else a server offers, such
+/// The server owns how it syncs. The database calls `start(session:)` once, then `fetchChanges(into:)` and
+/// `sendChanges(from:)` for each sync, and each works through the `Session` it is given, in whatever order the
+/// server needs. Anything else a server offers, such
 /// as deleting a zone or sharing one, is a method on the server's own type.
 public protocol SyncableServer: Sendable {
     /// What the server calls one value, including its zone.
@@ -11,6 +12,12 @@ public protocol SyncableServer: Sendable {
     /// Only the server knows what it means. The database stores it encoded, so it survives relaunch, and forgets it
     /// when everything is removed. `Never`, the default, means a server that never syncs, such as `Local`.
     associatedtype Token: Codable & Sendable = Never
+
+    /// Starts the server, such as a sync engine that syncs on its own schedule, before anything else.
+    ///
+    /// The database calls it once, from `Database.start()` or the first `sync()`, and again after it throws. A
+    /// server may keep `session` to save what arrives between syncs, and observe it to hear the app's own changes.
+    func start(session: Database<Self>.Session) async throws
 
     /// Brings the server's changes here, such as its account, its zones and pages of rows.
     ///
@@ -30,6 +37,9 @@ public protocol SyncableServer: Sendable {
 extension SyncableServer {
     /// The server's zone, the zone of its identifier.
     public typealias Zone = Identifier.Zone
+
+    /// Nothing to start: the server works only when the database syncs.
+    public func start(session: Database<Self>.Session) async throws {}
 }
 
 extension SyncableServer where Token == Never {

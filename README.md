@@ -104,6 +104,7 @@ public protocol SyncableServer: Sendable {
     associatedtype Identifier: DatabaseIdentifier
     associatedtype Token: Codable & Sendable = Never
 
+    func start(session: Database<Self>.Session) async throws          // default: does nothing
     func fetchChanges(into session: Database<Self>.Session) async throws
     func sendChanges(from session: Database<Self>.Session) async throws
 }
@@ -124,8 +125,13 @@ A `Session` is what a server sees of the database. The app never gets one. Each 
 - `remove(zone:)` removes a zone the server reports deleted, and `removeAll(keepingValues:)` handles a server whose
   copy was wiped.
 
-A server converts between rows and its own format, such as `CKRecord`, itself. It may keep its session, such as to
-save changes a sync engine delivers between syncs.
+A server converts between rows and its own format, such as `CKRecord`, itself.
+
+A server that syncs on its own schedule, such as one built on `CKSyncEngine`, implements `start(session:)`. The
+database calls it once, from `database.start()` or the first `sync()`, and again after it throws. The server may keep
+its session to save what arrives between syncs, and call `session.observe` to hear the app's own changes, whose
+`author` is `nil`. A session does not keep its database alive: once the database is released, it throws
+`DatabaseError.closed`.
 
 A server whose `Token` is `Never`, the default, has nothing to fetch or send, so `sync()` on its database does nothing.
 `Server.Zone` is shorthand for `Server.Identifier.Zone`, except in a `where` clause, which needs the full name.
