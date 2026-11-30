@@ -14,8 +14,8 @@ public protocol SyncableServer: Sendable {
     /// The server's bookmark for what it has already sent, such as a `Date` or a cursor per zone.
     ///
     /// Only the server knows what it means. The database stores it encoded, so it survives relaunch, and forgets it
-    /// when everything is removed. `Never` means a server that never syncs, such as `Local`.
-    associatedtype Token: Codable & Sendable
+    /// when everything is removed. `Never`, the default, means a server that never syncs, such as `Local`.
+    associatedtype Token: Codable & Sendable = Never
     /// What the server sends and receives, such as a `CKRecord`.
     associatedtype Entity: Sendable = Database<Self>.Row
     /// Who is signed in, such as CloudKit's user record name. `Never` means a server without accounts.
@@ -68,11 +68,14 @@ public protocol SyncableServer: Sendable {
 }
 
 extension SyncableServer {
+    /// The server's zone, the zone of its identifier.
+    public typealias Zone = Identifier.Zone
+
     /// None listed, so a sync never removes a zone for missing from the list.
-    public var allZones: Set<Identifier.Zone> { [] }
+    public var allZones: Set<Zone> { [] }
 }
 
-extension SyncableServer where Identifier.Zone == DefaultZone {
+extension SyncableServer where Zone == DefaultZone {
     /// The only zone, which always exists.
     public var allZones: Set<DefaultZone> { [.default] }
 }
@@ -105,7 +108,6 @@ extension SyncableServer where Token == Never {
 /// The server of a database that never syncs, with values grouped by optional zone names.
 public struct Local: SyncableServer {
     public typealias Identifier = RecordID<String?>
-    public typealias Token = Never
 
     public init() {}
 }

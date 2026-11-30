@@ -275,7 +275,6 @@ struct SyncTests {
     @Test func aServerWithoutZonesListsTheDefaultZone() async throws {
         struct Unzoned: SyncableServer {
             typealias Identifier = RecordID<DefaultZone>
-            typealias Token = Never
         }
         #expect(try await Unzoned().allZones == [.default])
     }

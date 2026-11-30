@@ -169,7 +169,7 @@ extension Database {
     /// Removes every value in `zone`, including changes not sent yet.
     ///
     /// It removes only what is stored here. To remove a zone on the server too, use the server's own method.
-    public func remove(zone: Server.Identifier.Zone) throws(Error) {
+    public func remove(zone: Server.Zone) throws(Error) {
         try removeValues(in: zone)
     }
 
@@ -177,9 +177,9 @@ extension Database {
     /// any changes not sent yet, then remembers `listed`.
     ///
     /// A zone never listed is never removed, so an empty list removes nothing.
-    func follow(zones listed: Set<Server.Identifier.Zone>) throws(Error) {
+    func follow(zones listed: Set<Server.Zone>) throws(Error) {
         let text = try execute("SELECT value FROM sync WHERE name = 'zones'").first?.first ?? nil
-        let remembered = text.flatMap { try? JSONDecoder().decode([Server.Identifier.Zone].self, from: Data($0.utf8)) } ?? []
+        let remembered = text.flatMap { try? JSONDecoder().decode([Server.Zone].self, from: Data($0.utf8)) } ?? []
         for zone in remembered where !listed.contains(zone) {
             log("\(JSONRepresentation(identifier: zone).text) removed on the server, removed here")
             try removeValues(in: zone)
@@ -190,7 +190,7 @@ extension Database {
 
 extension Database.Page {
     /// Removes every value in `zone`, since it was removed on the server, including changes not sent yet.
-    public func remove(zone: Server.Identifier.Zone) throws {
+    public func remove(zone: Server.Zone) throws {
         try database.removeValues(in: zone)
     }
 }

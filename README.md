@@ -93,7 +93,7 @@ A server conforms to `SyncableServer`. The protocol holds only what the database
 ```swift
 public protocol SyncableServer: Sendable {
     associatedtype Identifier: DatabaseIdentifier
-    associatedtype Token: Codable & Sendable
+    associatedtype Token: Codable & Sendable = Never
     associatedtype Entity: Sendable = Database<Self>.Row
     associatedtype Account: Hashable & Codable & Sendable = Never
 
@@ -125,7 +125,8 @@ try await database.sync()
   zone the last list had but the new one lacks. A zone never listed is never removed, so the default, an empty list,
   removes nothing. A server whose zone is `DefaultZone` keeps the default `[.default]`.
 
-A server whose `Token` is `Never` has nothing to fetch or send, so `sync()` on its database does nothing.
+A server whose `Token` is `Never`, the default, has nothing to fetch or send, so `sync()` on its database does nothing.
+`Server.Zone` is shorthand for `Server.Identifier.Zone`, and `DatabaseIdentifier<Zone>` names an identifier by its zone.
 Overlapping calls to `sync()` share work: while one runs, every new call waits for the one run queued after it.
 
 ### CloudKit's public database

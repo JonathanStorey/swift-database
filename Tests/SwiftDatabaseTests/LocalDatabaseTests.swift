@@ -75,7 +75,6 @@ struct LocalDatabaseTests {
         /// The same server before it had zones.
         struct Unzoned: SyncableServer {
             typealias Identifier = RecordID<DefaultZone>
-            typealias Token = Never
         }
         let before = try Database(for: [Note.self], server: Unzoned(), file: file)
         try before.save(Note(id: "1", title: "A"))
@@ -93,7 +92,6 @@ struct LocalDatabaseTests {
     @Test func anIdentifierWithAZoneThatMustBeNamedRequiresIt() throws {
         struct Named: SyncableServer {
             typealias Identifier = RecordID<String>
-            typealias Token = Never
         }
         let database = try Database(for: [Note.self], server: Named(), file: nil)
         try database.save(Note(id: "1", title: "A"), in: "work")

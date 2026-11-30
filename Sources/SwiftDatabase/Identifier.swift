@@ -6,7 +6,7 @@ public import Versioning
 /// The database stores the whole identifier as JSON with sorted keys and no `null` fields, so a field that is `nil`
 /// reads the same as one that is absent. An identifier type may therefore gain optional fields without losing what is
 /// stored, such as a server moving from `DefaultZone` to `String?` zones.
-public protocol DatabaseIdentifier: Hashable, Codable, Sendable {
+public protocol DatabaseIdentifier<Zone>: Hashable, Codable, Sendable {
     /// What names a zone, a group of values a server keeps, shares and removes together.
     ///
     /// `DefaultZone` means a server without zones. An optional zone, such as `String?`, has a default zone, `nil`,
