@@ -120,18 +120,12 @@ extension PublicCKServer {
 
     /// `record`'s system fields, such as its change tag, archived as the tag.
     static func tag(of record: CKRecord) -> Data {
-        let coder = NSKeyedArchiver(requiringSecureCoding: true)
-        record.encodeSystemFields(with: coder)
-        coder.finishEncoding()
-        return coder.encodedData
+        record.systemFields
     }
 
     /// The record whose system fields `tag` archives, with no fields of its own, or `nil` when it is not one.
     static func record(fromTag tag: Data) -> CKRecord? {
-        guard let coder = try? NSKeyedUnarchiver(forReadingFrom: tag) else { return nil }
-        coder.requiresSecureCoding = true
-        defer { coder.finishDecoding() }
-        return CKRecord(coder: coder)
+        CKRecord(systemFields: tag)
     }
 }
 #endif
