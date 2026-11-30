@@ -15,6 +15,8 @@ extension Database {
     /// Overlapping calls share work: while a sync runs, every call waits for one more sync that starts after the
     /// current one ends, so ten calls at once sync at most twice. Each call returns once a sync that started after
     /// the call was made has finished.
+    ///
+    /// A server whose `Token` is `Never`, such as `Local`, has nothing to fetch or send, so its sync does nothing.
     public func sync() async throws {
         try await coalesced { [self] in
             try follow(account: try await server.account)
@@ -157,12 +159,6 @@ extension Database {
             return entities
         }
     }
-}
-
-extension Database where Server.Token == Never {
-    /// A local database has no server to sync with.
-    @available(*, unavailable, message: "This database has no server to sync with")
-    public func sync() async throws {}
 }
 
 extension Database where Server.Identifier: ZonedIdentifier {

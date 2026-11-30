@@ -117,7 +117,7 @@ try await database.sync()
 - A server with accounts answers `account`. When it changes, `sync` removes everything before fetching. A server with
   `Account == Never` keeps the default, which is always `nil`.
 
-A server whose `Token` is `Never` has nothing to fetch or send, and calling `sync()` on its database does not compile.
+A server whose `Token` is `Never` has nothing to fetch or send, so `sync()` on its database does nothing.
 Overlapping calls to `sync()` share work: while one runs, every new call waits for the one run queued after it.
 
 ### CloudKit's public database

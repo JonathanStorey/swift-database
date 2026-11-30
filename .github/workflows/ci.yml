@@ -29,18 +29,6 @@ jobs:
           swift test 2>&1 | tee "$RUNNER_TEMP/test.log"
           grep -q "Test run with .* passed" "$RUNNER_TEMP/test.log"
         shell: bash
-      # A database whose server never syncs must not compile a call to `sync()`.
-      - run: |
-          printf 'import SwiftDatabase\nfunc check(_ database: LocalDatabase) async throws { try await database.sync() }\n' > "$RUNNER_TEMP/check.swift"
-          BIN="$(swift build --show-bin-path)"
-          find "$BIN" -maxdepth 2 -name "SwiftDatabase.swiftmodule"
-          if swiftc -typecheck -I "$BIN/Modules" -I "$BIN" -Xcc -fmodule-map-file=Sources/CSQLite/module.modulemap "$RUNNER_TEMP/check.swift" 2> "$RUNNER_TEMP/check.log"; then
-            echo "sync() compiled on a LocalDatabase"
-            exit 1
-          fi
-          cat "$RUNNER_TEMP/check.log"
-          grep -q "This database has no server to sync with" "$RUNNER_TEMP/check.log"
-        shell: bash
 
   macos:
     runs-on: macos-26
