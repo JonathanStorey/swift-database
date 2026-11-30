@@ -29,7 +29,7 @@ public struct CouchSyncServer: SyncableServer {
     }
 
     /// Every zone with a database on the server.
-    public var allZones: Set<String?>? {
+    public var allZones: Set<String?> {
         get async throws {
             let response = try await request("GET", "_all_dbs")
             try response.check()

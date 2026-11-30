@@ -27,13 +27,15 @@ public protocol SyncableServer: Sendable {
     /// everything before fetching, since those values belong to the other account.
     var account: Account? { get async throws }
 
-    /// Every zone on the server, or `nil` when the server cannot say.
+    /// Every zone on the server.
     ///
-    /// The database asks before each sync, after `account`. A zone holding values the server has had, but missing
-    /// from the list, was removed on the server, so it is removed here too, along with any changes not sent yet. A
-    /// zone holding only values never sent is kept, so the server can create it. A server without zones, or one that
-    /// learns of removed zones from its fetch, keeps the default, which is always `nil`.
-    var allZones: Set<Identifier.Zone>? { get async throws }
+    /// The database asks at the start of each sync, after `account`, and again once it has sent. A zone in the last
+    /// list but missing from the new one was removed on the server, so it is removed here too, along with any changes
+    /// not sent yet. A zone never listed is never removed, so an empty list removes nothing.
+    ///
+    /// A server without zones keeps the default, `[.default]`. Any other server keeps the default, which is always
+    /// empty, only when it learns of removed zones another way, such as from its fetch.
+    var allZones: Set<Identifier.Zone> { get async throws }
 
     /// The entities that send `row`, with `json` set to `nil` for a removal and `tag` set to the last one the server
     /// gave.
@@ -66,8 +68,13 @@ public protocol SyncableServer: Sendable {
 }
 
 extension SyncableServer {
-    /// Cannot say: a sync never removes a zone for missing from the list.
-    public var allZones: Set<Identifier.Zone>? { nil }
+    /// None listed, so a sync never removes a zone for missing from the list.
+    public var allZones: Set<Identifier.Zone> { [] }
+}
+
+extension SyncableServer where Identifier.Zone == DefaultZone {
+    /// The only zone, which always exists.
+    public var allZones: Set<DefaultZone> { [.default] }
 }
 
 extension SyncableServer where Account == Never {

@@ -80,7 +80,8 @@ struct LocalDatabaseTests {
         let before = try Database(for: [Note.self], server: Unzoned(), file: file)
         try before.save(Note(id: "1", title: "A"))
         try before.save(Note(id: "2", title: "B"), in: .default)
-        #expect(try before.fetch(Note.self, id: "2", in: nil) == Note(id: "2", title: "B"))
+        #expect(try before.fetch(Note.self, id: "2") == Note(id: "2", title: "B"))
+        #expect(try before.ids() == [#"{"id":"1","type":"Note"}"#, #"{"id":"2","type":"Note"}"#])
 
         let zoned = try LocalDatabase(for: [Note.self], file: file)
         #expect(try zoned.fetch(Note.self, id: "1") == Note(id: "1", title: "A"))
@@ -100,6 +101,8 @@ struct LocalDatabaseTests {
         // A stored identifier without its zone cannot be read as this type.
         #expect(RecordID<String>(text: #"{"id":"1","type":"Note"}"#) == nil)
         #expect(RecordID<String?>(text: #"{"id":"1","type":"Note"}"#)?.zone == .some(nil))
+        #expect(RecordID<DefaultZone>(text: #"{"id":"1","type":"Note"}"#)?.zone == .default)
+        #expect(RecordID<DefaultZone>(text: #"{"id":"1","type":"Note","zone":"work"}"#) == nil)
     }
 
     @Test func aNullZoneWrittenByHandIsTheSameAsNone() throws {

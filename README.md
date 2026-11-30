@@ -51,11 +51,12 @@ missing.
 Every identifier has a `zone`, a group of values a server keeps, shares and removes together. Its type, `Zone`, decides
 how an app names one:
 
-- `DefaultZone`, which is `Never?`, means a server without zones. Its only value is `nil`, also spelled `.default`.
+- `DefaultZone`, an enum whose only case is `.default`, means a server without zones. It is stored as absent.
 - An optional zone, such as `String?`, has a default zone, `nil`. `Local` and `CouchSyncServer` use `RecordID<String?>`.
-- A zone that is not optional, such as `String`, must always be named.
+- Any other zone, such as `String`, must always be named.
 
-Every call takes `in zone:`, and a database whose zone is optional also has each call without it, for the default zone:
+Every call takes `in zone:`, and a database whose zone is `DefaultZone` or optional also has each call without it, for
+the default zone:
 
 ```swift
 try database.save(note, in: "work")
@@ -64,7 +65,8 @@ try database.save(note)                // the default zone
 try database.remove(zone: "work")      // here only. A server's own method removes a zone there.
 ```
 
-A `nil` zone is stored as absent, so a server that moves from `DefaultZone` to `String?` keeps everything it stored.
+A default zone, `.default` or `nil`, is stored as absent, so a server that moves from `DefaultZone` to `String?` keeps
+everything it stored.
 
 ### Merging
 
@@ -96,7 +98,7 @@ public protocol SyncableServer: Sendable {
     associatedtype Account: Hashable & Codable & Sendable = Never
 
     var account: Account? { get async throws }
-    var allZones: Set<Identifier.Zone>? { get async throws }
+    var allZones: Set<Identifier.Zone> { get async throws }
     func encode(_ row: Database<Self>.Row, schemas: [String: JSONSchema], reading: (Identifier) throws -> Data?) throws -> [Entity]
     func decode(_ entity: Entity, schemas: [String: JSONSchema]) throws -> [Database<Self>.Row]
     func fetch(since token: Token?, into page: Database<Self>.Page) async throws
@@ -119,9 +121,9 @@ try await database.sync()
 - A server that keeps JSON leaves `Entity` as `Database.Row`, whose `encode` and `decode` pass rows through.
 - A server with accounts answers `account`. When it changes, `sync` removes everything before fetching. A server with
   `Account == Never` keeps the default, which is always `nil`.
-- A server that can list its zones answers `allZones`. Before fetching, `sync` removes each zone holding values the
-  server has had but missing from the list. A zone holding only values never sent is kept, so the server can create it.
-  A server that cannot say keeps the default, which is always `nil`.
+- A server with zones lists them in `allZones`. `sync` asks before fetching and again after sending, and removes each
+  zone the last list had but the new one lacks. A zone never listed is never removed, so the default, an empty list,
+  removes nothing. A server whose zone is `DefaultZone` keeps the default `[.default]`.
 
 A server whose `Token` is `Never` has nothing to fetch or send, so `sync()` on its database does nothing.
 Overlapping calls to `sync()` share work: while one runs, every new call waits for the one run queued after it.

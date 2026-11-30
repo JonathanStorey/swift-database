@@ -6,12 +6,13 @@ extension Database {
     /// Brings the database up to date with the server.
     ///
     /// When the server's account differs from the one last synced, such as after switching or signing out,
-    /// everything is removed first, since its values belong to the other account. When the server lists its zones,
-    /// each zone holding values it has had but missing from the list is removed, since it was removed on the server.
+    /// everything is removed first, since its values belong to the other account. Each zone the server listed last
+    /// time but no longer lists is removed, since it was removed on the server.
     ///
     /// The server then fetches since the saved token, and sends every change it has not confirmed. Fetching first
     /// means each upload carries the server's latest tag. Every page and every confirmation is saved as it arrives,
-    /// so a sync that fails resumes where it stopped.
+    /// so a sync that fails resumes where it stopped. Last, the server lists its zones again, so a zone created
+    /// during this sync is noticed if it is removed before the next one.
     ///
     /// Overlapping calls share work: while a sync runs, every call waits for one more sync that starts after the
     /// current one ends, so ten calls at once sync at most twice. Each call returns once a sync that started after
@@ -21,9 +22,10 @@ extension Database {
     public func sync() async throws {
         try await coalesced { [self] in
             try follow(account: try await server.account)
-            if let zones = try await server.allZones { try follow(zones: zones) }
+            try follow(zones: try await server.allZones)
             try await server.fetch(since: token(), into: Page(database: self))
             try await send()
+            try follow(zones: try await server.allZones)
         }
     }
 
@@ -171,20 +173,18 @@ extension Database {
         try removeValues(in: zone)
     }
 
-    /// Removes each zone holding values the server has had but missing from `listed`, since it was removed on the
-    /// server, along with any changes not sent yet.
+    /// Removes each zone in the last list but missing from `listed`, since it was removed on the server, along with
+    /// any changes not sent yet, then remembers `listed`.
     ///
-    /// A zone holding only values never sent is kept, so the server can create it.
+    /// A zone never listed is never removed, so an empty list removes nothing.
     func follow(zones listed: Set<Server.Identifier.Zone>) throws(Error) {
-        let rows = try execute(#"SELECT DISTINCT id -> '$.zone' FROM "values" WHERE tag IS NOT NULL OR revert IS NULL"#)
-        for columns in rows {
-            // A missing zone is stored as absent, so it reads as `null`, the default zone of an optional `Zone`.
-            guard let zone = try? JSONDecoder().decode(Server.Identifier.Zone.self, from: Data((columns[0] ?? "null").utf8)),
-                  !listed.contains(zone)
-            else { continue }
-            log("\(columns[0] ?? "default zone") removed on the server, removed here")
+        let text = try execute("SELECT value FROM sync WHERE name = 'zones'").first?.first ?? nil
+        let remembered = text.flatMap { try? JSONDecoder().decode([Server.Identifier.Zone].self, from: Data($0.utf8)) } ?? []
+        for zone in remembered where !listed.contains(zone) {
+            log("\(JSONRepresentation(identifier: zone).text) removed on the server, removed here")
             try removeValues(in: zone)
         }
+        try execute("INSERT OR REPLACE INTO sync (name, value) VALUES ('zones', ?)", [JSONRepresentation(identifier: Array(listed)).text])
     }
 }
 

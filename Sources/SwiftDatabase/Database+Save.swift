@@ -104,7 +104,7 @@ extension Database {
                     try connection.execute("DELETE FROM sync")
                     return
                 }
-                try connection.execute("DELETE FROM sync WHERE name = 'token'")
+                try connection.execute("DELETE FROM sync WHERE name IN ('token', 'zones')")
                 for columns in try connection.execute(#"SELECT id, value FROM "values""#) {
                     guard let key = columns[0] else { continue }
                     guard let current = Stored(value: columns[1], revert: nil).current, current != .null else {
@@ -417,6 +417,55 @@ extension Database.Transaction where Server.Identifier.Zone: ExpressibleByNilLit
     /// Removes the value of `type` with `id` from the default zone.
     public mutating func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Codable & Sendable {
         remove(type, id: id, in: nil)
+    }
+}
+
+extension Database where Server.Identifier.Zone == DefaultZone {
+    /// Saves `value` in the default zone.
+    public func save<T: Codable & Identifiable>(_ value: T) throws(Error) where T.ID: Codable & Sendable {
+        try save(value, in: .default)
+    }
+
+    /// Saves each of `values` in the default zone, in one transaction.
+    public func save<T: Codable & Identifiable>(_ values: [T]) throws(Error) where T.ID: Codable & Sendable {
+        try save(values, in: .default)
+    }
+
+    /// Removes `value` from the default zone.
+    public func remove<T: Codable & Identifiable>(_ value: T) throws(Error) where T.ID: Codable & Sendable {
+        try remove(value, in: .default)
+    }
+
+    /// Removes the value of `type` with `id` from the default zone.
+    public func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) where T.ID: Codable & Sendable {
+        try remove(type, id: id, in: .default)
+    }
+
+    /// The value of `type` with `id` in the default zone.
+    public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
+        try fetch(type, id: id, in: .default)
+    }
+}
+
+extension Database.Transaction where Server.Identifier.Zone == DefaultZone {
+    /// Saves `value` in the default zone.
+    public mutating func save<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
+        save(value, in: .default)
+    }
+
+    /// Saves each of `values` in the default zone.
+    public mutating func save<T: Codable & Identifiable>(_ values: [T]) where T.ID: Codable & Sendable {
+        save(values, in: .default)
+    }
+
+    /// Removes `value` from the default zone.
+    public mutating func remove<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
+        remove(value, in: .default)
+    }
+
+    /// Removes the value of `type` with `id` from the default zone.
+    public mutating func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Codable & Sendable {
+        remove(type, id: id, in: .default)
     }
 }
 

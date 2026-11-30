@@ -10,7 +10,7 @@ public protocol DatabaseIdentifier: Hashable, Codable, Sendable {
     /// What names a zone, a group of values a server keeps, shares and removes together.
     ///
     /// `DefaultZone` means a server without zones. An optional zone, such as `String?`, has a default zone, `nil`,
-    /// and a zone that is not optional, such as `String`, must always be named.
+    /// and any other zone, such as `String`, must always be named.
     associatedtype Zone: Hashable & Codable & Sendable = DefaultZone
 
     /// The registered type's name, such as `"Note"`.
@@ -23,12 +23,24 @@ public protocol DatabaseIdentifier: Hashable, Codable, Sendable {
     init(type: String, id: some Hashable & Codable & Sendable, zone: Zone)
 }
 
-/// The zone of a server without zones: its only value is `nil`, also spelled `.default`, and it is stored as absent.
-public typealias DefaultZone = Never?
+/// The zone of a server without zones: its only value is `.default`, and it is stored as absent.
+public enum DefaultZone: Hashable, Codable, Sendable {
+    case `default`
 
-extension Optional where Wrapped == Never {
-    /// The default zone.
-    public static var `default`: Self { nil }
+    /// Reads `null`, the only way a default zone is written.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        guard container.decodeNil() else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "A default zone is always null.")
+        }
+        self = .default
+    }
+
+    /// Writes `null`, so the database stores the zone as absent.
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encodeNil()
+    }
 }
 
 /// An identifier made of a type's name, the value's `Identifiable.id` as JSON, and its zone.
@@ -45,7 +57,7 @@ public struct RecordID<Zone: Hashable & Codable & Sendable>: DatabaseIdentifier 
         self.zone = zone
     }
 
-    /// Reads a missing `zone` as `nil` when `Zone` is optional, since the database stores a `nil` zone as absent.
+    /// Reads a missing `zone` as the default zone, since the database stores a default zone as absent.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         type = try container.decode(String.self, forKey: .type)
@@ -59,11 +71,12 @@ public struct RecordID<Zone: Hashable & Codable & Sendable>: DatabaseIdentifier 
 }
 
 extension KeyedDecodingContainer {
-    /// The zone under `key`, or `nil` when it is missing or `null` and `Zone` is optional.
+    /// The zone under `key`, or the default zone when it is missing or `null` and `Zone` is `DefaultZone` or optional.
     ///
-    /// The database stores a `nil` zone as absent, so an identifier with an optional zone decodes it with this.
+    /// The database stores a default zone as absent, so an identifier decodes its zone with this.
     public func decodeZone<Zone: Decodable>(_ type: Zone.Type, forKey key: Key) throws -> Zone {
         if let zone = try decodeIfPresent(type, forKey: key) { return zone }
+        if let zone = DefaultZone.default as? Zone { return zone }
         if let empty = (type as? any ExpressibleByNilLiteral.Type)?.init(nilLiteral: ()) as? Zone { return empty }
         throw DecodingError.keyNotFound(key, .init(codingPath: codingPath, debugDescription: "A zone that is not optional is missing."))
     }
