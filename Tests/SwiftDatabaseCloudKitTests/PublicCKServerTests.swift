@@ -10,12 +10,12 @@ struct PublicCKServerTests {
     typealias Row = Database<PublicCKServer>.Row
 
     let json = Data(#"{"id":"42","title":"A"}"#.utf8)
-    let id = RecordID(type: "Note", id: "42")
+    let id = PublicCKServer.Identifier(type: "Note", id: "42", zone: .default)
 
     @Test func namesRecordsByTypeAndIDAsJSON() {
         #expect(PublicCKServer.recordID(for: id).recordName == #"Note:"42""#)
-        #expect(PublicCKServer.recordID(for: RecordID(type: "Note", id: 7)).recordName == "Note:7")
-        #expect(PublicCKServer.recordID(for: RecordID(type: "Note", id: "a:b")).recordName == #"Note:"a:b""#)
+        #expect(PublicCKServer.recordID(for: PublicCKServer.Identifier(type: "Note", id: 7, zone: .default)).recordName == "Note:7")
+        #expect(PublicCKServer.recordID(for: PublicCKServer.Identifier(type: "Note", id: "a:b", zone: .default)).recordName == #"Note:"a:b""#)
     }
 
     @Test func aSaveIsANewRecordWithItsJSON() throws {
@@ -50,7 +50,7 @@ struct PublicCKServerTests {
     }
 
     @Test func aTagForAnotherRecordOrNotAnArchiveIsIgnored() {
-        let other = CKRecord(recordType: "Note", recordID: PublicCKServer.recordID(for: RecordID(type: "Note", id: "7")))
+        let other = CKRecord(recordType: "Note", recordID: PublicCKServer.recordID(for: PublicCKServer.Identifier(type: "Note", id: "7", zone: .default)))
         #expect(PublicCKServer.record(for: Row(id: id, json: json, tag: PublicCKServer.tag(of: other))).recordID.recordName == #"Note:"42""#)
         #expect(PublicCKServer.record(fromTag: Data([1, 2, 3])) == nil)
         #expect(PublicCKServer.record(for: Row(id: id, json: json, tag: Data([1, 2, 3]))).recordID.recordName == #"Note:"42""#)

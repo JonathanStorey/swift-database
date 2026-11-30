@@ -25,7 +25,7 @@ extension Database {
         let revert = String(decoding: try JSONEncoder().encode(base.difference(from: ours ?? .null)), as: UTF8.self)
         try execute(
             #"INSERT OR REPLACE INTO "values" (id, value, revert) VALUES (?, ?, ?)"#,
-            [RecordID<String?>(type: type, id: try #require(base["id"], zone: nil)).text, ours?.description, revert]
+            [RecordID<String?>(type: type, id: try #require(base["id"]), zone: nil).text, ours?.description, revert]
         )
     }
 
