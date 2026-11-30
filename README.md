@@ -48,21 +48,23 @@ missing.
 
 ### Zones
 
-A server whose identifier is a `ZonedIdentifier` groups values by zone, and its database gains `remove(zone:)`.
-`Local` and `CouchSyncServer` use `ZonedRecordID<String>`, which reads the zone from a `zone` field of the value's id:
+Every identifier has a `zone`, a group of values a server keeps, shares and removes together. Its type, `Zone`, decides
+how an app names one:
+
+- `DefaultZone`, which is `Never?`, means a server without zones. Its only value is `nil`, also spelled `.default`.
+- An optional zone, such as `String?`, has a default zone, `nil`. `Local` and `CouchSyncServer` use `RecordID<String?>`.
+- A zone that is not optional, such as `String`, must always be named.
+
+Every call takes `in zone:`, and a database whose zone is optional also has each call without it, for the default zone:
 
 ```swift
-struct Task: Codable, Identifiable {
-    struct ID: Hashable, Codable, Sendable { var zone: String?; var name: String }
-    var id: ID
-    var title: String
-}
-
-try database.save(Task(id: .init(zone: "work", name: "report"), title: "Write it"))
-try database.remove(zone: "work")   // here only. A server's own method removes a zone there.
+try database.save(note, in: "work")
+let work = try database.fetch(Note.self, id: "42", in: "work")
+try database.save(note)                // the default zone
+try database.remove(zone: "work")      // here only. A server's own method removes a zone there.
 ```
 
-An id without a `zone` field, such as a `String`, puts the value in the default zone, `nil`.
+A `nil` zone is stored as absent, so a server that moves from `DefaultZone` to `String?` keeps everything it stored.
 
 ### Merging
 
@@ -94,6 +96,7 @@ public protocol SyncableServer: Sendable {
     associatedtype Account: Hashable & Codable & Sendable = Never
 
     var account: Account? { get async throws }
+    var allZones: Set<Identifier.Zone>? { get async throws }
     func encode(_ row: Database<Self>.Row, schemas: [String: JSONSchema], reading: (Identifier) throws -> Data?) throws -> [Entity]
     func decode(_ entity: Entity, schemas: [String: JSONSchema]) throws -> [Database<Self>.Row]
     func fetch(since token: Token?, into page: Database<Self>.Page) async throws
@@ -106,8 +109,8 @@ try await database.sync()
 
 - `Token` is the server's bookmark, such as a `Date` or a cursor per zone. The database stores it in the same
   transaction as the page it covers, so a sync that stops partway resumes where it left off.
-- `fetch` saves each page with `page.save(entities, removing: ids, through: token)`. A zoned server calls
-  `page.remove(zone:)` for a zone removed on the server.
+- `fetch` saves each page with `page.save(entities, removing: ids, through: token)`. A server that learns of a removed
+  zone from its fetch calls `page.remove(zone:)`.
 - `encode` turns a pending row into the server's entities. A row whose `json` is `nil` is a removal. `reading` gives
   read-only access to other stored values, such as to follow a relationship.
 - `decode` turns an entity back into rows, with no access to the database, so entities decode the same in any order.
@@ -116,6 +119,9 @@ try await database.sync()
 - A server that keeps JSON leaves `Entity` as `Database.Row`, whose `encode` and `decode` pass rows through.
 - A server with accounts answers `account`. When it changes, `sync` removes everything before fetching. A server with
   `Account == Never` keeps the default, which is always `nil`.
+- A server that can list its zones answers `allZones`. Before fetching, `sync` removes each zone holding values the
+  server has had but missing from the list. A zone holding only values never sent is kept, so the server can create it.
+  A server that cannot say keeps the default, which is always `nil`.
 
 A server whose `Token` is `Never` has nothing to fetch or send, so `sync()` on its database does nothing.
 Overlapping calls to `sync()` share work: while one runs, every new call waits for the one run queued after it.
@@ -152,8 +158,8 @@ try await server.remove(zone: "work")   // on the server, and on every device at
 Each zone is its own CouchDB database: `swiftdb_default` for the default zone, and `swiftdb-` followed by the name in
 lowercase base32 for each named one. Each value is a document named `<type>:<id as JSON>`, with the value's JSON in a
 `json` field and its `_rev` as the tag, so an upload made against an older revision is refused and merged on the next
-sync. The token holds each database's `last_seq`, so a database that disappears from the server is removed on every
-device. CI runs two devices against a real CouchDB server on Linux.
+sync. `allZones` lists its databases, so one that disappears from the server is removed on every device, and the token
+holds each database's `last_seq`. CI runs two devices against a real CouchDB server on Linux.
 
 `Database` is a `Sendable` class whose calls are synchronous except `sync()`. A `Mutex` gives one caller at a time
 exclusive use of the connection, so it can be shared across threads and tasks.

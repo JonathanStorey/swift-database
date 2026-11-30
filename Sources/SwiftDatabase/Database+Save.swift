@@ -15,26 +15,26 @@ extension Database {
     public struct Transaction: Sendable {
         var rows: [Row] = []
 
-        /// Saves `value`, kept pending until the server confirms it.
+        /// Saves `value` in `zone`, kept pending until the server confirms it.
         ///
         /// - Precondition: `value` encodes as a JSON object.
-        public mutating func save<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
-            rows.append(Row(value))
+        public mutating func save<T: Codable & Identifiable>(_ value: T, in zone: Server.Identifier.Zone) where T.ID: Codable & Sendable {
+            rows.append(Row(value, zone: zone))
         }
 
-        /// Saves each of `values`.
-        public mutating func save<T: Codable & Identifiable>(_ values: [T]) where T.ID: Codable & Sendable {
-            rows += values.map { Row($0) }
+        /// Saves each of `values` in `zone`.
+        public mutating func save<T: Codable & Identifiable>(_ values: [T], in zone: Server.Identifier.Zone) where T.ID: Codable & Sendable {
+            rows += values.map { Row($0, zone: zone) }
         }
 
-        /// Removes `value`: outright when it never synced, otherwise as a removal to send.
-        public mutating func remove<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
-            rows.append(Row(removing: T.self, id: value.id))
+        /// Removes `value` from `zone`: outright when it never synced, otherwise as a removal to send.
+        public mutating func remove<T: Codable & Identifiable>(_ value: T, in zone: Server.Identifier.Zone) where T.ID: Codable & Sendable {
+            rows.append(Row(removing: T.self, id: value.id, zone: zone))
         }
 
-        /// Removes the value of `type` with `id`.
-        public mutating func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Codable & Sendable {
-            rows.append(Row(removing: type, id: id))
+        /// Removes the value of `type` with `id` from `zone`.
+        public mutating func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Identifier.Zone) where T.ID: Codable & Sendable {
+            rows.append(Row(removing: type, id: id, zone: zone))
         }
     }
 
@@ -49,35 +49,37 @@ extension Database {
         return result
     }
 
-    /// Saves `value`, kept pending until the server confirms it.
+    /// Saves `value` in `zone`, kept pending until the server confirms it.
     ///
     /// Top-level keys the registered type does not declare, such as a newer version's, are kept from the stored
     /// value, so an older app never removes them. A save over a synced value the registered type cannot read,
     /// usually another version's, is ignored and logged, so this app never uploads its own shape over it.
     ///
     /// - Precondition: `value` encodes as a JSON object.
-    public func save<T: Codable & Identifiable>(_ value: T) throws(Error) where T.ID: Codable & Sendable {
-        try apply([Row(value)])
+    public func save<T: Codable & Identifiable>(_ value: T, in zone: Server.Identifier.Zone) throws(Error) where T.ID: Codable & Sendable {
+        try apply([Row(value, zone: zone)])
     }
 
-    /// Saves each of `values` in one transaction.
-    public func save<T: Codable & Identifiable>(_ values: [T]) throws(Error) where T.ID: Codable & Sendable {
-        try apply(values.map { Row($0) })
+    /// Saves each of `values` in `zone`, in one transaction.
+    public func save<T: Codable & Identifiable>(_ values: [T], in zone: Server.Identifier.Zone) throws(Error) where T.ID: Codable & Sendable {
+        try apply(values.map { Row($0, zone: zone) })
     }
 
-    /// Removes `value`: outright when it never synced, otherwise as a removal to send.
-    public func remove<T: Codable & Identifiable>(_ value: T) throws(Error) where T.ID: Codable & Sendable {
-        try apply([Row(removing: T.self, id: value.id)])
+    /// Removes `value` from `zone`: outright when it never synced, otherwise as a removal to send.
+    public func remove<T: Codable & Identifiable>(_ value: T, in zone: Server.Identifier.Zone) throws(Error) where T.ID: Codable & Sendable {
+        try apply([Row(removing: T.self, id: value.id, zone: zone)])
     }
 
-    /// Removes the value of `type` with `id`: outright when it never synced, otherwise as a removal to send.
-    public func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) where T.ID: Codable & Sendable {
-        try apply([Row(removing: type, id: id)])
+    /// Removes the value of `type` with `id` from `zone`: outright when it never synced, otherwise as a removal to
+    /// send.
+    public func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Identifier.Zone) throws(Error) where T.ID: Codable & Sendable {
+        try apply([Row(removing: type, id: id, zone: zone)])
     }
 
-    /// The value of `type` with `id`, or `nil` when there is none, it was removed, or `type` cannot read it.
-    public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
-        let identifier = Server.Identifier(type: String(describing: type), id: id)
+    /// The value of `type` with `id` in `zone`, or `nil` when there is none, it was removed, or `type` cannot read
+    /// it.
+    public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Identifier.Zone) throws(Error) -> T? where T.ID: Codable & Sendable {
+        let identifier = Server.Identifier(type: String(describing: type), id: id, zone: zone)
         let text = try execute(#"SELECT value FROM "values" WHERE id = ?"#, [identifier.text]).first?.first ?? nil
         guard let text else { return nil }
         do { return try JSONDecoder().decode(type, from: Data(text.utf8)) } catch {
@@ -116,12 +118,13 @@ extension Database {
         }
     }
 
-    /// Removes every value in `zone`, or in the default zone when `nil`, including changes not sent yet.
-    func removeValues(in zone: (some Encodable)?) throws(Error) {
-        if let zone {
-            try execute(#"DELETE FROM "values" WHERE id -> '$.zone' = json(?)"#, [JSONRepresentation(identifier: zone).text])
-        } else {
+    /// Removes every value in `zone`, including changes not sent yet.
+    func removeValues(in zone: Server.Identifier.Zone) throws(Error) {
+        let json = JSONRepresentation(identifier: zone)
+        if json == .null {
             try execute(#"DELETE FROM "values" WHERE id -> '$.zone' IS NULL"#)
+        } else {
+            try execute(#"DELETE FROM "values" WHERE id -> '$.zone' = json(?)"#, [json.text])
         }
     }
 
@@ -353,18 +356,67 @@ extension Database {
 }
 
 extension Database.Row {
-    /// A row from the app that saves `value`.
+    /// A row from the app that saves `value` in `zone`.
     ///
     /// - Precondition: `value` encodes as JSON.
-    init<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
+    init<T: Codable & Identifiable>(_ value: T, zone: Server.Identifier.Zone) where T.ID: Codable & Sendable {
         let json: Data
         do { json = try JSONEncoder().encode(value) } catch { preconditionFailure("Cannot encode \(T.self): \(error)") }
-        self.init(id: Server.Identifier(type: String(describing: T.self), id: value.id), json: json, tag: nil)
+        self.init(id: Server.Identifier(type: String(describing: T.self), id: value.id, zone: zone), json: json, tag: nil)
     }
 
-    /// A row from the app that removes the value of `type` with `id`.
-    init<T: Identifiable>(removing type: T.Type, id: T.ID) where T.ID: Codable & Sendable {
-        self.init(id: Server.Identifier(type: String(describing: type), id: id), json: nil, tag: nil)
+    /// A row from the app that removes the value of `type` with `id` from `zone`.
+    init<T: Identifiable>(removing type: T.Type, id: T.ID, zone: Server.Identifier.Zone) where T.ID: Codable & Sendable {
+        self.init(id: Server.Identifier(type: String(describing: type), id: id, zone: zone), json: nil, tag: nil)
+    }
+}
+
+extension Database where Server.Identifier.Zone: ExpressibleByNilLiteral {
+    /// Saves `value` in the default zone.
+    public func save<T: Codable & Identifiable>(_ value: T) throws(Error) where T.ID: Codable & Sendable {
+        try save(value, in: nil)
+    }
+
+    /// Saves each of `values` in the default zone, in one transaction.
+    public func save<T: Codable & Identifiable>(_ values: [T]) throws(Error) where T.ID: Codable & Sendable {
+        try save(values, in: nil)
+    }
+
+    /// Removes `value` from the default zone.
+    public func remove<T: Codable & Identifiable>(_ value: T) throws(Error) where T.ID: Codable & Sendable {
+        try remove(value, in: nil)
+    }
+
+    /// Removes the value of `type` with `id` from the default zone.
+    public func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) where T.ID: Codable & Sendable {
+        try remove(type, id: id, in: nil)
+    }
+
+    /// The value of `type` with `id` in the default zone.
+    public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
+        try fetch(type, id: id, in: nil)
+    }
+}
+
+extension Database.Transaction where Server.Identifier.Zone: ExpressibleByNilLiteral {
+    /// Saves `value` in the default zone.
+    public mutating func save<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
+        save(value, in: nil)
+    }
+
+    /// Saves each of `values` in the default zone.
+    public mutating func save<T: Codable & Identifiable>(_ values: [T]) where T.ID: Codable & Sendable {
+        save(values, in: nil)
+    }
+
+    /// Removes `value` from the default zone.
+    public mutating func remove<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
+        remove(value, in: nil)
+    }
+
+    /// Removes the value of `type` with `id` from the default zone.
+    public mutating func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Codable & Sendable {
+        remove(type, id: id, in: nil)
     }
 }
 

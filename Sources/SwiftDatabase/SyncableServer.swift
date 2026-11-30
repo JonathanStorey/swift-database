@@ -9,7 +9,7 @@ public import Versioning
 /// A server that keeps JSON keeps the default `Entity`, `Database.Row`, and the default `encode` and `decode`,
 /// which pass rows through unchanged.
 public protocol SyncableServer: Sendable {
-    /// What the server calls one value. A `ZonedIdentifier` gives the database `remove(zone:)`.
+    /// What the server calls one value, including its zone.
     associatedtype Identifier: DatabaseIdentifier
     /// The server's bookmark for what it has already sent, such as a `Date` or a cursor per zone.
     ///
@@ -26,6 +26,14 @@ public protocol SyncableServer: Sendable {
     /// The database asks before each sync. When the answer differs from the account last synced, it removes
     /// everything before fetching, since those values belong to the other account.
     var account: Account? { get async throws }
+
+    /// Every zone on the server, or `nil` when the server cannot say.
+    ///
+    /// The database asks before each sync, after `account`. A zone holding values the server has had, but missing
+    /// from the list, was removed on the server, so it is removed here too, along with any changes not sent yet. A
+    /// zone holding only values never sent is kept, so the server can create it. A server without zones, or one that
+    /// learns of removed zones from its fetch, keeps the default, which is always `nil`.
+    var allZones: Set<Identifier.Zone>? { get async throws }
 
     /// The entities that send `row`, with `json` set to `nil` for a removal and `tag` set to the last one the server
     /// gave.
@@ -57,6 +65,11 @@ public protocol SyncableServer: Sendable {
     func send(_ entities: [Entity], batch: @Sendable ([Entity]) throws -> Void) async throws
 }
 
+extension SyncableServer {
+    /// Cannot say: a sync never removes a zone for missing from the list.
+    public var allZones: Set<Identifier.Zone>? { nil }
+}
+
 extension SyncableServer where Account == Never {
     /// No accounts: always `nil`, so a sync never removes anything for an account change.
     public var account: Never? { nil }
@@ -82,12 +95,9 @@ extension SyncableServer where Token == Never {
     public func send(_ entities: [Entity], batch: @Sendable ([Entity]) throws -> Void) async throws {}
 }
 
-/// The server of a database that never syncs, with values grouped by zone.
-///
-/// A value whose id is an object with a `zone` field is kept in that zone, so `remove(zone:)` can remove it with its
-/// zone.
+/// The server of a database that never syncs, with values grouped by optional zone names.
 public struct Local: SyncableServer {
-    public typealias Identifier = ZonedRecordID<String>
+    public typealias Identifier = RecordID<String?>
     public typealias Token = Never
 
     public init() {}

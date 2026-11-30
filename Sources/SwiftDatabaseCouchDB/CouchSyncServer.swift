@@ -12,10 +12,10 @@ import Versioning
 /// one document with the id `<type>:<id as JSON>` and its JSON as text in a `json` field. A document's `_rev` is its
 /// tag, so CouchDB refuses an upload made against an older revision.
 ///
-/// Removing a zone's CouchDB database, such as with `remove(zone:)`, removes that zone on every device at its next
-/// sync.
+/// `allZones` lists every database, so removing a zone's CouchDB database, such as with `remove(zone:)`, removes that
+/// zone on every device at its next sync.
 public struct CouchSyncServer: SyncableServer {
-    public typealias Identifier = ZonedRecordID<String>
+    public typealias Identifier = RecordID<String?>
     /// Where each CouchDB database's changes feed left off, keyed by database name.
     public typealias Token = [String: String]
 
@@ -28,35 +28,36 @@ public struct CouchSyncServer: SyncableServer {
         authorization = "Basic " + Data("\(username):\(password)".utf8).base64EncodedString()
     }
 
+    /// Every zone with a database on the server.
+    public var allZones: Set<String?>? {
+        get async throws {
+            let response = try await request("GET", "_all_dbs")
+            try response.check()
+            return Set(try JSONDecoder().decode([String].self, from: response.data).compactMap(Self.zone(named:)))
+        }
+    }
+
     /// Fetches every zone's changes feed since `token`, a page at a time, each saved with the sequences that end it.
-    ///
-    /// A zone that fetched or sent before and whose database is gone was removed on the server, so it is removed here
-    /// too.
     public func fetch(since token: Token?, into page: Database<Self>.Page) async throws {
-        var token = token ?? [:]
         let response = try await request("GET", "_all_dbs")
         try response.check()
         let names = try JSONDecoder().decode([String].self, from: response.data).filter { Self.zone(named: $0) != nil }
-        let known = Set(token.keys).union(try page.zones.map(Self.databaseName(for:)))
-        for name in known.sorted() where !names.contains(name) {
-            guard let zone = Self.zone(named: name) else { continue }
-            try page.remove(zone: zone)
-            token.removeValue(forKey: name)
-            try page.save([], through: token)
-        }
+        // Only listed databases, so a removed one is forgotten.
+        var token = (token ?? [:]).filter { names.contains($0.key) }
         for name in names.sorted() {
+            guard let zone = Self.zone(named: name) else { continue }
             while true {
                 let response = try await request("GET", name, "_changes", query: [
                     URLQueryItem(name: "include_docs", value: "true"),
                     URLQueryItem(name: "since", value: token[name] ?? "0"),
                     URLQueryItem(name: "limit", value: String(Self.batchLimit)),
                 ])
-                // Removed since it was listed: the next fetch removes it.
+                // Removed since it was listed: the next sync removes it.
                 if response.status == 404 { break }
                 try response.check()
                 let changes = try JSONDecoder().decode(ChangesPage.self, from: response.data)
                 token[name] = changes.lastSeq.text
-                try page.save(changes.results.compactMap(Self.row(from:)), through: token)
+                try page.save(changes.results.compactMap { Self.row(from: $0, in: zone) }, through: token)
                 guard changes.pending ?? (changes.results.count < Self.batchLimit ? 0 : 1) > 0 else { break }
             }
         }
@@ -189,13 +190,13 @@ extension CouchSyncServer {
         return "\(id.type):\(json)"
     }
 
-    /// The row one entry of the changes feed brings, or `nil` for a document that is not a value, such as a design
-    /// document.
-    static func row(from result: ChangesPage.Result) -> Database<Self>.Row? {
+    /// The row one entry of `zone`'s changes feed brings, or `nil` for a document that is not a value, such as a
+    /// design document.
+    static func row(from result: ChangesPage.Result, in zone: String?) -> Database<Self>.Row? {
         guard !result.id.hasPrefix("_"), let separator = result.id.firstIndex(of: ":"),
               let id = try? JSONDecoder().decode(JSONRepresentation.self, from: Data(result.id[result.id.index(after: separator)...].utf8))
         else { return nil }
-        let identifier = Identifier(type: String(result.id[..<separator]), id: id)
+        let identifier = Identifier(type: String(result.id[..<separator]), id: id, zone: zone)
         if result.deleted == true || result.doc?.deleted == true {
             return Database<Self>.Row(id: identifier, json: nil, tag: nil)
         }

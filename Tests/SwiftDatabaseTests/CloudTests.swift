@@ -28,7 +28,7 @@ private struct Memo: Codable, Identifiable, Equatable {
 /// only when it carries the record's current version, and a fetch reports every insertion and deletion since a
 /// sequence number.
 private final class FakeCloud: SyncableServer {
-    typealias Identifier = ZonedRecordID<String>
+    typealias Identifier = RecordID<String?>
     typealias Row = Database<FakeCloud>.Row
 
     /// One record as the server keeps it.
@@ -87,20 +87,15 @@ private final class FakeCloud: SyncableServer {
         try batch(saved)
     }
 
-    /// The server's live value for `key` of `type`, or `nil` when missing or deleted.
-    func value(_ key: String, type: String = "Memo") -> JSONRepresentation? {
-        state.withLock { $0.records[ZonedRecordID(type: type, id: key)]?.json }.flatMap(JSONRepresentation.init(data:))
-    }
-
-    /// The server's live value for `chore`, or `nil` when missing or deleted.
-    func value(_ chore: Chore) -> JSONRepresentation? {
-        state.withLock { $0.records[ZonedRecordID(type: "Chore", id: chore.id)]?.json }.flatMap(JSONRepresentation.init(data:))
+    /// The server's live value for `key` of `type` in `zone`, or `nil` when missing or deleted.
+    func value(_ key: String, type: String = "Memo", in zone: String? = nil) -> JSONRepresentation? {
+        state.withLock { $0.records[RecordID(type: type, id: key, zone: zone)]?.json }.flatMap(JSONRepresentation.init(data:))
     }
 }
 
 /// A device: a database in memory that syncs with `cloud`.
 private func makeDevice(_ cloud: FakeCloud) throws -> Database<FakeCloud> {
-    try Database(for: [Memo.self, Post.self, Chore.self], server: cloud, file: nil)
+    try Database(for: [Memo.self, Post.self], server: cloud, file: nil)
 }
 
 private extension Database {
@@ -192,18 +187,17 @@ struct CloudTests {
     @Test func zonesSyncTogether() async throws {
         let cloud = FakeCloud()
         let device = try makeDevice(cloud)
-        let work = Chore(id: .init(zone: "work", name: "1"), title: "Work")
         try device.save(note("Home"))
-        try device.save(work)
+        try device.save(note("Work"), in: "work")
         try await device.sync()
         #expect(cloud.value("1") == json(#"{"id":"1","title":"Home","body":""}"#))
-        #expect(cloud.value(work) == json(#"{"id":{"name":"1","zone":"work"},"title":"Work"}"#))
+        #expect(cloud.value("1", in: "work") == json(#"{"id":"1","title":"Work","body":""}"#))
 
         let other = try makeDevice(cloud)
         try await other.sync()
-        #expect(try other.fetch(Chore.self, id: work.id) == work)
+        #expect(try other.fetch(Memo.self, id: "1", in: "work") == note("Work"))
         try other.remove(zone: "work")
-        #expect(try other.fetch(Chore.self, id: work.id) == nil)
+        #expect(try other.fetch(Memo.self, id: "1", in: "work") == nil)
         #expect(try other.fetch(Memo.self, id: "1") == note("Home"))
     }
 

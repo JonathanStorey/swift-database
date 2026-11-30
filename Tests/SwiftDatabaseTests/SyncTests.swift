@@ -6,7 +6,7 @@ import Versioning
 
 /// A server whose tokens count pages: token `n` covers the first `n` pages.
 private final class PagedServer: SyncableServer {
-    typealias Identifier = ZonedRecordID<String>
+    typealias Identifier = RecordID<String?>
     typealias Row = Database<PagedServer>.Row
     struct Failure: Error {}
 
@@ -17,6 +17,10 @@ private final class PagedServer: SyncableServer {
     let failingPage: Int?
     /// A zone removed by the next fetch, if any.
     let removedZone = Mutex<String??>(nil)
+    /// What `allZones` answers.
+    let listed = Mutex<Set<String?>?>(nil)
+
+    var allZones: Set<String?>? { listed.withLock { $0 } }
     /// Each fetch's token, in order.
     let tokens = Mutex<[Int?]>([])
 
@@ -42,7 +46,7 @@ private final class PagedServer: SyncableServer {
 
 /// A server whose account the test sets, which fails to answer when `failing` is set.
 private final class AccountServer: SyncableServer {
-    typealias Identifier = ZonedRecordID<String>
+    typealias Identifier = RecordID<String?>
     struct Failure: Error {}
 
     let current = Mutex<String?>(nil)
@@ -63,10 +67,10 @@ private final class AccountServer: SyncableServer {
     func send(_ rows: [Database<AccountServer>.Row], batch: @Sendable ([Database<AccountServer>.Row]) throws -> Void) async throws {}
 }
 
-/// A server whose entity for a `Chore` carries the title of the `Note` with the same name, read while encoding, and
+/// A server whose entity for a `Link` carries the title of the `Note` with the same id, read while encoding, and
 /// which cannot decode an entity of type `"Bad"`.
 private final class RelationServer: SyncableServer {
-    typealias Identifier = ZonedRecordID<String>
+    typealias Identifier = RecordID<String?>
     typealias Row = Database<RelationServer>.Row
 
     struct Entity: Sendable {
@@ -82,8 +86,8 @@ private final class RelationServer: SyncableServer {
     init(incoming: [Entity] = []) { self.incoming = incoming }
 
     func encode(_ row: Row, schemas: [String: JSONSchema], reading: (Identifier) throws -> Data?) throws -> [Entity] {
-        guard row.id.type == "Chore", case .string(let name)? = row.id.id["name"] else { return [Entity(row: row)] }
-        let note = try reading(ZonedRecordID(type: "Note", id: name)).flatMap { try? JSONDecoder().decode(Note.self, from: $0) }
+        guard row.id.type == "Link" else { return [Entity(row: row)] }
+        let note = try reading(Identifier(type: "Note", id: row.id.id, zone: row.id.zone)).flatMap { try? JSONDecoder().decode(Note.self, from: $0) }
         return [Entity(row: row, related: note?.title)]
     }
 
@@ -100,6 +104,11 @@ private final class RelationServer: SyncableServer {
         sent.withLock { $0 += entities }
         try batch(entities)
     }
+}
+
+/// A value that points at the `Note` with the same id.
+private struct Link: Codable, Identifiable {
+    var id: String
 }
 
 private func note(_ key: String) -> PagedServer.Row {
@@ -172,7 +181,7 @@ struct SyncTests {
     }
 
     @Test func aPageRemovesTheIdentifiersItNames() async throws {
-        let server = PagedServer([[note("1"), note("2")], []], removals: [1: [ZonedRecordID(type: "Note", id: "1")]])
+        let server = PagedServer([[note("1"), note("2")], []], removals: [1: [RecordID<String?>(type: "Note", id: "1", zone: nil)]])
         let database = try Database(for: [], server: server, file: nil)
         try await database.sync()
         #expect(try database.execute(#"SELECT id ->> '$.id' FROM "values""#).map { $0[0] } == ["2"])
@@ -180,14 +189,53 @@ struct SyncTests {
 
     @Test func aZoneRemovedOnTheServerIsRemovedHere() async throws {
         let server = PagedServer([])
-        let database = try Database(for: [Chore.self], server: server, file: nil)
-        let work = Chore(id: .init(zone: "work", name: "1"), title: "A")
-        let home = Chore(id: .init(zone: "home", name: "1"), title: "A")
-        try database.save([work, home])
+        let database = try Database(for: [Note.self], server: server, file: nil)
+        try database.save(Note(id: "1", title: "A"), in: "work")
+        try database.save(Note(id: "1", title: "A"), in: "home")
         server.removedZone.withLock { $0 = .some("work") }
         try await database.sync()
-        #expect(try database.fetch(Chore.self, id: work.id) == nil)
-        #expect(try database.fetch(Chore.self, id: home.id) == home)
+        #expect(try database.fetch(Note.self, id: "1", in: "work") == nil)
+        #expect(try database.fetch(Note.self, id: "1", in: "home") != nil)
+    }
+
+    // MARK: Listed zones
+
+    @Test func aZoneTheServerNoLongerListsIsRemovedWithItsUnsentChanges() async throws {
+        let server = PagedServer([])
+        let database = try Database(for: [Note.self], server: server, file: nil)
+        try database.save(server: [serverRow("1", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: Data([1]), zone: "work")])
+        try database.save(Note(id: "2", title: "B"), in: "work")
+        try database.save(server: [serverRow("1", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: Data([1]), zone: "home")])
+        server.listed.withLock { $0 = [nil, "home"] }
+        try await database.sync()
+        #expect(try database.fetch(Note.self, id: "1", in: "work") == nil)
+        #expect(try database.fetch(Note.self, id: "2", in: "work") == nil)
+        #expect(try database.fetch(Note.self, id: "1", in: "home") != nil)
+    }
+
+    @Test func aZoneHoldingOnlyUnsentValuesIsKeptSoTheServerCanCreateIt() async throws {
+        let server = PagedServer([])
+        let database = try Database(for: [Note.self], server: server, file: nil)
+        try database.save(Note(id: "1", title: "A"), in: "new")
+        server.listed.withLock { $0 = [] }
+        try await database.sync()
+        #expect(try database.fetch(Note.self, id: "1", in: "new") != nil)
+    }
+
+    @Test func theDefaultZoneIsRemovedOnlyWhenTheServerDropsIt() async throws {
+        let server = PagedServer([[note("1")]])
+        let database = try Database(for: [Note.self], server: server, file: nil)
+        try await database.sync()
+        server.listed.withLock { $0 = ["work"] }
+        try await database.sync()
+        #expect(try database.ids().isEmpty)
+    }
+
+    @Test func aServerThatCannotListZonesRemovesNothing() async throws {
+        let server = PagedServer([[note("1")]])
+        let database = try Database(for: [Note.self], server: server, file: nil)
+        try await database.sync()
+        #expect(try database.ids().count == 1)
     }
 
     // MARK: Accounts
@@ -264,12 +312,12 @@ struct SyncTests {
 
     @Test func encodingReadsOtherStoredValues() async throws {
         let server = RelationServer()
-        let database = try Database(for: [Note.self, Chore.self], server: server, file: nil)
-        try database.save(Note(id: "groceries", title: "Milk and eggs"))
-        try database.save(Chore(id: .init(zone: nil, name: "groceries"), title: "Shop"))
+        let database = try Database(for: [Note.self, Link.self], server: server, file: nil)
+        try database.save(Note(id: "groceries", title: "Milk and eggs"), in: "home")
+        try database.save(Link(id: "groceries"), in: "home")
         try await database.sync()
-        let chore = try #require(server.sent.withLock { $0 }.first { $0.row.id.type == "Chore" })
-        #expect(chore.related == "Milk and eggs")
+        let link = try #require(server.sent.withLock { $0 }.first { $0.row.id.type == "Link" })
+        #expect(link.related == "Milk and eggs")
         #expect(try database.pending().isEmpty)
     }
 
@@ -284,19 +332,5 @@ struct SyncTests {
         #expect(try database.fetch(Note.self, id: "2") == Note(id: "2", title: "B"))
         #expect(try database.ids().count == 1)
         #expect(try database.token() == 1)
-    }
-}
-
-struct ZoneListingTests {
-    @Test func aPageListsOnlyZonesTheServerHasHad() async throws {
-        let database = try Database(for: [Chore.self], server: Local(), file: nil)
-        let page = Database<Local>.Page(database: database)
-        try database.save(Chore(id: .init(zone: "new", name: "1"), title: "A"))
-        try database.save(server: [serverRow("1", type: "Chore", json: Data(#"{"title":"A"}"#.utf8), tag: nil)])
-        let synced = Chore.ID(zone: "work", name: "2")
-        try database.save(server: [Database<Local>.Row(id: ZonedRecordID(type: "Chore", id: synced), json: Data(#"{"title":"B"}"#.utf8), tag: Data([1]))])
-        // Edited since, so pending, but the server still had it.
-        try database.save(Chore(id: synced, title: "C"))
-        #expect(try page.zones == [nil, "work"])
     }
 }

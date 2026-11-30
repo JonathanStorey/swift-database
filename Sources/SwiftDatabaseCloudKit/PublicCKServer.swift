@@ -14,7 +14,7 @@ public import Versioning
 ///
 /// In the CloudKit Dashboard, mark `modificationDate` queryable and sortable for every record type, or fetching fails.
 public struct PublicCKServer: SyncableServer {
-    public typealias Identifier = RecordID
+    public typealias Identifier = RecordID<DefaultZone>
     /// The server's latest `modificationDate` the database has seen.
     public typealias Token = Date
     public typealias Entity = CKRecord
@@ -27,7 +27,7 @@ public struct PublicCKServer: SyncableServer {
     }
 
     /// The record that saves `row`.
-    public func encode(_ row: Database<Self>.Row, schemas: [String: JSONSchema], reading: (RecordID) throws -> Data?) throws -> [CKRecord] {
+    public func encode(_ row: Database<Self>.Row, schemas: [String: JSONSchema], reading: (Identifier) throws -> Data?) throws -> [CKRecord] {
         [Self.record(for: row)]
     }
 
@@ -93,7 +93,7 @@ extension PublicCKServer {
     static let fields: [CKRecord.FieldKey] = ["json", "isDeleted"]
 
     /// The record ID for `id`: `<type>:<id as JSON>`, since record names are unique across every record type.
-    static func recordID(for id: RecordID) -> CKRecord.ID {
+    static func recordID(for id: Identifier) -> CKRecord.ID {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let json = (try? encoder.encode(id.id)).map { String(decoding: $0, as: UTF8.self) } ?? "null"
@@ -107,7 +107,7 @@ extension PublicCKServer {
         guard name.hasPrefix(type + ":"),
               let id = try? JSONDecoder().decode(JSONRepresentation.self, from: Data(name.dropFirst(type.count + 1).utf8))
         else { return nil }
-        let identifier = RecordID(type: type, id: id)
+        let identifier = Identifier(type: type, id: id, zone: .default)
         if (record["isDeleted"] as? NSNumber)?.boolValue == true {
             return Database<Self>.Row(id: identifier, json: nil, tag: nil)
         }

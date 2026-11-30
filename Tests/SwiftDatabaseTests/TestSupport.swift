@@ -3,17 +3,6 @@ import Foundation
 import Testing
 import Versioning
 
-/// A value in a zone named by its id.
-struct Chore: Codable, Equatable, Identifiable {
-    struct ID: Hashable, Codable, Sendable {
-        var zone: String?
-        var name: String
-    }
-
-    var id: ID
-    var title: String
-}
-
 /// A value whose id is plain text, so it lives in the default zone.
 struct Note: Codable, Equatable, Identifiable {
     var id: String
@@ -36,7 +25,7 @@ extension Database {
         let revert = String(decoding: try JSONEncoder().encode(base.difference(from: ours ?? .null)), as: UTF8.self)
         try execute(
             #"INSERT OR REPLACE INTO "values" (id, value, revert) VALUES (?, ?, ?)"#,
-            [ZonedRecordID<String>(type: type, id: try #require(base["id"])).text, ours?.description, revert]
+            [RecordID<String?>(type: type, id: try #require(base["id"], zone: nil)).text, ours?.description, revert]
         )
     }
 
@@ -47,20 +36,20 @@ extension Database {
 }
 
 /// A row from the server for the value of `type` whose id is `key`.
-func serverRow<Server: SyncableServer>(_ key: String, type: String = "Note", json: Data, tag: Data?) -> Database<Server>.Row
-where Server.Identifier == ZonedRecordID<String> {
-    Database<Server>.Row(id: ZonedRecordID(type: type, id: key), json: json, tag: tag)
+func serverRow<Server: SyncableServer>(_ key: String, type: String = "Note", json: Data, tag: Data?, zone: String? = nil) -> Database<Server>.Row
+where Server.Identifier == RecordID<String?> {
+    Database<Server>.Row(id: RecordID(type: type, id: key, zone: zone), json: json, tag: tag)
 }
 
 /// A row from the server whose id is the JSON's `"id"`.
 func server<Server: SyncableServer>(_ text: String, type: String = "Note", tag: Data?) -> Database<Server>.Row
-where Server.Identifier == ZonedRecordID<String> {
+where Server.Identifier == RecordID<String?> {
     let id = JSONRepresentation(text: text)?["id"] ?? .null
-    return Database<Server>.Row(id: ZonedRecordID(type: type, id: id), json: Data(text.utf8), tag: tag)
+    return Database<Server>.Row(id: RecordID(type: type, id: id, zone: nil), json: Data(text.utf8), tag: tag)
 }
 
 /// A removal from the server of the value of `type` whose id is `key`.
 func removal<Server: SyncableServer>(_ key: String, type: String = "Note") -> Database<Server>.Row
-where Server.Identifier == ZonedRecordID<String> {
-    Database<Server>.Row(id: ZonedRecordID(type: type, id: key), json: nil, tag: nil)
+where Server.Identifier == RecordID<String?> {
+    Database<Server>.Row(id: RecordID(type: type, id: key, zone: nil), json: nil, tag: nil)
 }

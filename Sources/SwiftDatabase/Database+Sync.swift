@@ -6,7 +6,8 @@ extension Database {
     /// Brings the database up to date with the server.
     ///
     /// When the server's account differs from the one last synced, such as after switching or signing out,
-    /// everything is removed first, since its values belong to the other account.
+    /// everything is removed first, since its values belong to the other account. When the server lists its zones,
+    /// each zone holding values it has had but missing from the list is removed, since it was removed on the server.
     ///
     /// The server then fetches since the saved token, and sends every change it has not confirmed. Fetching first
     /// means each upload carries the server's latest tag. Every page and every confirmation is saved as it arrives,
@@ -20,6 +21,7 @@ extension Database {
     public func sync() async throws {
         try await coalesced { [self] in
             try follow(account: try await server.account)
+            if let zones = try await server.allZones { try follow(zones: zones) }
             try await server.fetch(since: token(), into: Page(database: self))
             try await send()
         }
@@ -161,34 +163,34 @@ extension Database {
     }
 }
 
-extension Database where Server.Identifier: ZonedIdentifier {
-    /// Removes every value in `zone`, or in the default zone when `nil`, including changes not sent yet.
+extension Database {
+    /// Removes every value in `zone`, including changes not sent yet.
     ///
     /// It removes only what is stored here. To remove a zone on the server too, use the server's own method.
-    public func remove(zone: Server.Identifier.Zone?) throws(Error) {
+    public func remove(zone: Server.Identifier.Zone) throws(Error) {
         try removeValues(in: zone)
+    }
+
+    /// Removes each zone holding values the server has had but missing from `listed`, since it was removed on the
+    /// server, along with any changes not sent yet.
+    ///
+    /// A zone holding only values never sent is kept, so the server can create it.
+    func follow(zones listed: Set<Server.Identifier.Zone>) throws(Error) {
+        let rows = try execute(#"SELECT DISTINCT id -> '$.zone' FROM "values" WHERE tag IS NOT NULL OR revert IS NULL"#)
+        for columns in rows {
+            // A missing zone is stored as absent, so it reads as `null`, the default zone of an optional `Zone`.
+            guard let zone = try? JSONDecoder().decode(Server.Identifier.Zone.self, from: Data((columns[0] ?? "null").utf8)),
+                  !listed.contains(zone)
+            else { continue }
+            log("\(columns[0] ?? "default zone") removed on the server, removed here")
+            try removeValues(in: zone)
+        }
     }
 }
 
-extension Database.Page where Server.Identifier: ZonedIdentifier {
-    /// Every zone holding a value the server has had, with `nil` for the default zone.
-    ///
-    /// A zone listed here that the server no longer has was removed there, even when this device created it and
-    /// has not fetched it since. A zone holding only values never sent is left out, since the server may not have it
-    /// yet.
-    public var zones: Set<Server.Identifier.Zone?> {
-        get throws {
-            let rows = try database.execute(#"SELECT DISTINCT id -> '$.zone' FROM "values" WHERE tag IS NOT NULL OR revert IS NULL"#)
-            return Set(rows.compactMap { columns -> Server.Identifier.Zone?? in
-                guard let text = columns[0] else { return .some(nil) }
-                return (try? JSONDecoder().decode(Server.Identifier.Zone.self, from: Data(text.utf8))).map { .some($0) }
-            })
-        }
-    }
-
-    /// Removes every value in `zone`, or in the default zone when `nil`, since it was removed on the server,
-    /// including changes not sent yet.
-    public func remove(zone: Server.Identifier.Zone?) throws {
+extension Database.Page {
+    /// Removes every value in `zone`, since it was removed on the server, including changes not sent yet.
+    public func remove(zone: Server.Identifier.Zone) throws {
         try database.removeValues(in: zone)
     }
 }

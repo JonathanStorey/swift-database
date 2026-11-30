@@ -20,7 +20,7 @@ private struct Post: Codable, Identifiable {
 
 /// A server that records what it is sent and accepts all of it with `tag`, or none of it.
 private final class Uploader: SyncableServer {
-    typealias Identifier = ZonedRecordID<String>
+    typealias Identifier = RecordID<String?>
     typealias Row = Database<Uploader>.Row
 
     let tag: Data?
@@ -124,7 +124,7 @@ struct SendTests {
         try database.remove(Note(id: "1", title: "A"))
         try await database.sync()
         let sent = try #require(server.sent.withLock { $0 }.first)
-        #expect(sent == Uploader.Row(id: ZonedRecordID(type: "Note", id: "1"), json: nil, tag: Data([1])))
+        #expect(sent == Uploader.Row(id: RecordID<String?>(type: "Note", id: "1", zone: nil), json: nil, tag: Data([1])))
         #expect(try database.stored("1") == nil)
     }
 
@@ -159,7 +159,7 @@ struct SendTests {
         let row = try #require(try database.stored("1"))
         #expect(row.value == nil)
         #expect(row.tag == "07")
-        #expect(try database.pending() == [Uploader.Row(id: ZonedRecordID(type: "Note", id: "1"), json: nil, tag: Data([7]))])
+        #expect(try database.pending() == [Uploader.Row(id: RecordID<String?>(type: "Note", id: "1", zone: nil), json: nil, tag: Data([7]))])
     }
 
     @Test func aRecreationDuringARemovalsUploadIsSentAsNew() async throws {

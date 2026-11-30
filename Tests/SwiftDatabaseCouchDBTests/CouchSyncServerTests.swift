@@ -8,7 +8,7 @@ import Synchronization
 import Testing
 import Versioning
 
-private struct Note: Codable, Identifiable {
+private struct Note: Codable, Equatable, Identifiable {
     var id: String
     var title: String
 }
@@ -31,17 +31,6 @@ private struct Count: RawRepresentable, Codable, Equatable, Sendable, Mergeable 
 private struct Tally: Codable, Identifiable {
     var id: String
     var count: Count
-}
-
-/// A value in a zone named by its id.
-private struct Errand: Codable, Equatable, Identifiable {
-    struct ID: Hashable, Codable, Sendable {
-        var zone: String?
-        var name: String
-    }
-
-    var id: ID
-    var title: String
 }
 
 private typealias Row = Database<CouchSyncServer>.Row
@@ -71,33 +60,33 @@ struct CouchMappingTests {
     }
 
     @Test func aDocumentIDIsTheTypeAndTheIDAsJSON() {
-        #expect(CouchSyncServer.documentID(for: ZonedRecordID(type: "Note", id: "a:b")) == #"Note:"a:b""#)
-        #expect(CouchSyncServer.documentID(for: ZonedRecordID(type: "Note", id: 7)) == "Note:7")
-        let errand = ZonedRecordID<String>(type: "Errand", id: Errand.ID(zone: "work", name: "1"))
-        #expect(CouchSyncServer.documentID(for: errand) == #"Errand:{"name":"1","zone":"work"}"#)
+        #expect(CouchSyncServer.documentID(for: RecordID<String?>(type: "Note", id: "a:b", zone: nil)) == #"Note:"a:b""#)
+        #expect(CouchSyncServer.documentID(for: RecordID<String?>(type: "Note", id: 7, zone: "work")) == "Note:7")
+        let compound = RecordID<String?>(type: "Note", id: ["b": 1, "a": 2], zone: nil)
+        #expect(CouchSyncServer.documentID(for: compound) == #"Note:{"a":2,"b":1}"#)
     }
 
     @Test func aDocumentIsARowWithItsRevisionAsTag() throws {
         let result = try decode(#"{"id":"Note:\"a:b\"","doc":{"_id":"Note:\"a:b\"","_rev":"2-x","json":"{\"id\":\"a:b\"}"}}"#)
-        let row = CouchSyncServer.row(from: result)
-        #expect(row == Row(id: ZonedRecordID(type: "Note", id: "a:b"), json: Data(#"{"id":"a:b"}"#.utf8), tag: Data("2-x".utf8)))
+        let row = CouchSyncServer.row(from: result, in: nil)
+        #expect(row == Row(id: RecordID<String?>(type: "Note", id: "a:b", zone: nil), json: Data(#"{"id":"a:b"}"#.utf8), tag: Data("2-x".utf8)))
     }
 
-    @Test func aZonedDocumentKeepsItsZone() throws {
-        let result = try decode(#"{"id":"Errand:{\"name\":\"1\",\"zone\":\"work\"}","doc":{"_rev":"1-a","_id":"x","json":"{}"}}"#)
-        #expect(CouchSyncServer.row(from: result)?.id.zone == "work")
+    @Test func aDocumentTakesTheZoneOfItsDatabase() throws {
+        let result = try decode(#"{"id":"Note:\"1\"","doc":{"_rev":"1-a","_id":"x","json":"{}"}}"#)
+        #expect(CouchSyncServer.row(from: result, in: "work")?.id == RecordID(type: "Note", id: "1", zone: "work"))
     }
 
     @Test func aDeletedDocumentIsARemoval() throws {
         let result = try decode(#"{"id":"Note:\"1\"","deleted":true,"doc":{"_id":"Note:\"1\"","_rev":"3-y","_deleted":true}}"#)
-        #expect(CouchSyncServer.row(from: result) == Row(id: ZonedRecordID(type: "Note", id: "1"), json: nil, tag: nil))
+        #expect(CouchSyncServer.row(from: result, in: nil) == Row(id: RecordID<String?>(type: "Note", id: "1", zone: nil), json: nil, tag: nil))
     }
 
     @Test func designAndForeignDocumentsBringNothing() throws {
-        #expect(CouchSyncServer.row(from: try decode(#"{"id":"_design/views","doc":{"_id":"_design/views"}}"#)) == nil)
-        #expect(CouchSyncServer.row(from: try decode(#"{"id":"plain","doc":{"_id":"plain"}}"#)) == nil)
-        #expect(CouchSyncServer.row(from: try decode(#"{"id":"Note:not json","doc":{"_id":"Note:not json","json":"{}"}}"#)) == nil)
-        #expect(CouchSyncServer.row(from: try decode(#"{"id":"Note:\"1\"","doc":{"_id":"Note:\"1\"","_rev":"1-a"}}"#)) == nil)
+        #expect(CouchSyncServer.row(from: try decode(#"{"id":"_design/views","doc":{"_id":"_design/views"}}"#), in: nil) == nil)
+        #expect(CouchSyncServer.row(from: try decode(#"{"id":"plain","doc":{"_id":"plain"}}"#), in: nil) == nil)
+        #expect(CouchSyncServer.row(from: try decode(#"{"id":"Note:not json","doc":{"_id":"Note:not json","json":"{}"}}"#), in: nil) == nil)
+        #expect(CouchSyncServer.row(from: try decode(#"{"id":"Note:\"1\"","doc":{"_id":"Note:\"1\"","_rev":"1-a"}}"#), in: nil) == nil)
     }
 
     @Test func aNumericSequenceBecomesText() throws {
@@ -159,7 +148,7 @@ private struct Couch {
     /// over its current revision.
     func overwrite(_ type: String, key: String, json: String) async throws {
         let database = CouchSyncServer.databaseName(for: nil)
-        let id = CouchSyncServer.documentID(for: ZonedRecordID(type: type, id: key))
+        let id = CouchSyncServer.documentID(for: RecordID(type: type, id: key, zone: nil))
         let current = try JSONSerialization.jsonObject(with: try await send("GET", database, id).data) as? [String: Any]
         let document: [String: Any] = ["_id": id, "_rev": try #require(current?["_rev"] as? String), "json": json]
         let status = try await send("PUT", database, id, body: try JSONSerialization.data(withJSONObject: document)).status
@@ -168,7 +157,7 @@ private struct Couch {
 
     /// The JSON the server holds for `key` of `type` in the default zone.
     func json(_ type: String, key: String) async throws -> [String: Any]? {
-        let id = CouchSyncServer.documentID(for: ZonedRecordID(type: type, id: key))
+        let id = CouchSyncServer.documentID(for: RecordID(type: type, id: key, zone: nil))
         let document = try JSONSerialization.jsonObject(with: try await send("GET", CouchSyncServer.databaseName(for: nil), id).data) as? [String: Any]
         guard let text = document?["json"] as? String else { return nil }
         return try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
@@ -176,7 +165,7 @@ private struct Couch {
 
     /// A new device: an empty database in its own file, syncing with this server.
     func device() throws -> Database<CouchSyncServer> {
-        try Database(for: [Note.self, Page.self, Tally.self, Errand.self], server: server, file: URL.temporaryDirectory.appending(components: UUID().uuidString, "Database.sqlite"))
+        try Database(for: [Note.self, Page.self, Tally.self], server: server, file: URL.temporaryDirectory.appending(components: UUID().uuidString, "Database.sqlite"))
     }
 }
 
@@ -255,7 +244,7 @@ struct CouchSyncServerTests {
         let a = try couch.device()
         try a.save(Note(id: "1", title: "A"))
         try await a.sync()
-        let stale = Row(id: ZonedRecordID(type: "Note", id: "1"), json: Data(#"{"id":"1","title":"Old"}"#.utf8), tag: Data("1-stale".utf8))
+        let stale = Row(id: RecordID<String?>(type: "Note", id: "1", zone: nil), json: Data(#"{"id":"1","title":"Old"}"#.utf8), tag: Data("1-stale".utf8))
         let accepted = Mutex<[Row]?>(nil)
         try await couch.server.send([stale]) { saved in accepted.withLock { $0 = saved } }
         #expect(accepted.withLock { $0 }?.isEmpty == true)
@@ -264,42 +253,44 @@ struct CouchSyncServerTests {
     @Test func aZoneIsCreatedAndFoundByTheOtherDevice() async throws {
         try await couch.reset()
         let a = try couch.device(), b = try couch.device()
-        let packing = Errand(id: .init(zone: "Trip ✓ 2026", name: "1"), title: "Packing")
-        try a.save(packing)
+        let packing = Note(id: "1", title: "Packing")
+        try a.save(packing, in: "Trip ✓ 2026")
         try await a.sync()
         let (data, _) = try await couch.send("GET", "_all_dbs")
         #expect(try JSONDecoder().decode([String].self, from: data).contains(CouchSyncServer.databaseName(for: "Trip ✓ 2026")))
         try await b.sync()
-        #expect(try b.fetch(Errand.self, id: packing.id) == packing)
+        #expect(try b.fetch(Note.self, id: "1", in: "Trip ✓ 2026") == packing)
+        #expect(try b.fetch(Note.self, id: "1") == nil)
     }
 
     @Test func aZoneRemovedOnTheServerIsRemovedOnEveryDevice() async throws {
         try await couch.reset()
         let a = try couch.device(), b = try couch.device()
-        let packing = Errand(id: .init(zone: "Trip", name: "1"), title: "Packing")
-        let home = Errand(id: .init(zone: nil, name: "1"), title: "Home")
-        try a.save([packing, home])
+        let packing = Note(id: "1", title: "Packing")
+        let home = Note(id: "1", title: "Home")
+        try a.save(packing, in: "Trip")
+        try a.save(home)
         try await a.sync()
         try await b.sync()
-        #expect(try b.fetch(Errand.self, id: packing.id) == packing)
+        #expect(try b.fetch(Note.self, id: "1", in: "Trip") == packing)
         try await couch.server.remove(zone: "Trip")
         try await a.sync()
         try await b.sync()
-        #expect(try a.fetch(Errand.self, id: packing.id) == nil)
-        #expect(try b.fetch(Errand.self, id: packing.id) == nil)
-        #expect(try b.fetch(Errand.self, id: home.id) == home)
+        #expect(try a.fetch(Note.self, id: "1", in: "Trip") == nil)
+        #expect(try b.fetch(Note.self, id: "1", in: "Trip") == nil)
+        #expect(try b.fetch(Note.self, id: "1") == home)
     }
 
     @Test func aNewZoneIsNeverMistakenForARemovedOne() async throws {
         try await couch.reset()
         let a = try couch.device()
         try await a.sync()
-        // Saved after the last fetch and before its database exists: it is sent, not removed.
-        let packing = Errand(id: .init(zone: "Trip", name: "1"), title: "Packing")
-        try a.save(packing)
+        // Saved before its database exists: it is sent, not removed.
+        let packing = Note(id: "1", title: "Packing")
+        try a.save(packing, in: "Trip")
         try await a.sync()
         try await a.sync()
-        #expect(try a.fetch(Errand.self, id: packing.id) == packing)
+        #expect(try a.fetch(Note.self, id: "1", in: "Trip") == packing)
         #expect(try a.pending().isEmpty)
     }
 

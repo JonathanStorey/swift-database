@@ -1,60 +1,71 @@
 import Foundation
 public import Versioning
 
-/// What a server calls one stored value: its type's name plus whatever else the server needs to find it.
+/// What a server calls one stored value: its type's name, its zone, and whatever else the server needs to find it.
 ///
-/// The database stores the whole identifier as JSON with sorted keys and no `null` fields, so an optional field that
-/// is `nil` reads the same as one that is absent. An identifier type may therefore gain optional fields without
-/// losing what is stored, such as a server moving from `RecordID` to `ZonedRecordID`.
+/// The database stores the whole identifier as JSON with sorted keys and no `null` fields, so a field that is `nil`
+/// reads the same as one that is absent. An identifier type may therefore gain optional fields without losing what is
+/// stored, such as a server moving from `DefaultZone` to `String?` zones.
 public protocol DatabaseIdentifier: Hashable, Codable, Sendable {
+    /// What names a zone, a group of values a server keeps, shares and removes together.
+    ///
+    /// `DefaultZone` means a server without zones. An optional zone, such as `String?`, has a default zone, `nil`,
+    /// and a zone that is not optional, such as `String`, must always be named.
+    associatedtype Zone: Hashable & Codable & Sendable = DefaultZone
+
     /// The registered type's name, such as `"Note"`.
     var type: String { get }
 
-    /// The identifier of the value of `type` whose `Identifiable.id` is `id`.
-    ///
-    /// The identifier decides what it reads from `id`, such as a zone kept inside it.
-    init(type: String, id: some Hashable & Codable & Sendable)
+    /// The value's zone.
+    var zone: Zone { get }
+
+    /// The identifier of the value of `type` whose `Identifiable.id` is `id`, in `zone`.
+    init(type: String, id: some Hashable & Codable & Sendable, zone: Zone)
 }
 
-/// An identifier that also names a zone, a group of values a server keeps, shares and removes together.
-///
-/// A database whose server uses one gains `remove(zone:)`.
-public protocol ZonedIdentifier: DatabaseIdentifier {
-    associatedtype Zone: Hashable & Codable & Sendable
+/// The zone of a server without zones: its only value is `nil`, also spelled `.default`, and it is stored as absent.
+public typealias DefaultZone = Never?
 
-    /// The value's zone, or `nil` for the default zone.
-    var zone: Zone? { get }
+extension Optional where Wrapped == Never {
+    /// The default zone.
+    public static var `default`: Self { nil }
 }
 
-/// An identifier made of a type's name and the value's `id`, as JSON.
-public struct RecordID: DatabaseIdentifier {
+/// An identifier made of a type's name, the value's `Identifiable.id` as JSON, and its zone.
+public struct RecordID<Zone: Hashable & Codable & Sendable>: DatabaseIdentifier {
     public let type: String
     /// The value's `Identifiable.id`, as JSON.
     public let id: JSONRepresentation
+    public let zone: Zone
 
     /// - Precondition: `id` encodes as JSON.
-    public init(type: String, id: some Hashable & Codable & Sendable) {
+    public init(type: String, id: some Hashable & Codable & Sendable, zone: Zone) {
         self.type = type
         self.id = JSONRepresentation(identifier: id)
+        self.zone = zone
+    }
+
+    /// Reads a missing `zone` as `nil` when `Zone` is optional, since the database stores a `nil` zone as absent.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decode(String.self, forKey: .type)
+        id = try container.decode(JSONRepresentation.self, forKey: .id)
+        zone = try container.decodeZone(Zone.self, forKey: .zone)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case type, id, zone
     }
 }
 
-/// An identifier made of a type's name, the value's `id`, as JSON, and the zone named by the id's `zone` field.
-///
-/// An id that is an object with a `zone` field, such as `struct NoteID: Hashable, Codable { var zone: String?; var
-/// name: String }`, puts the value in that zone. Any other id, such as a `String` or a `UUID`, puts it in the
-/// default zone.
-public struct ZonedRecordID<Zone: Hashable & Codable & Sendable>: ZonedIdentifier {
-    public let type: String
-    /// The value's `Identifiable.id`, as JSON.
-    public let id: JSONRepresentation
-    public let zone: Zone?
-
-    /// - Precondition: `id` encodes as JSON.
-    public init(type: String, id: some Hashable & Codable & Sendable) {
-        self.type = type
-        self.id = JSONRepresentation(identifier: id)
-        zone = self.id["zone"].flatMap { try? $0.decode(Zone.self) }
+extension KeyedDecodingContainer {
+    /// The zone under `key`, or `nil` when it is missing or `null` and `Zone` is optional.
+    ///
+    /// The database stores a `nil` zone as absent, so an identifier with an optional zone decodes it with this.
+    public func decodeZone<Zone: Decodable>(_ type: Zone.Type, forKey key: Key) throws -> Zone {
+        if let zone = try decodeIfPresent(type, forKey: key) { return zone }
+        if let empty = (type as? any ExpressibleByNilLiteral.Type)?.init(nilLiteral: ()) as? Zone { return empty }
+        throw DecodingError.keyNotFound(key, .init(codingPath: codingPath, debugDescription: "A zone that is not optional is missing."))
     }
 }
 
