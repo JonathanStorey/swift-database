@@ -40,7 +40,7 @@ extension Database {
 
     /// Runs `body` in one SQLite transaction while holding the connection, then hands each observer the identifiers
     /// `body` collected, made by `author`.
-    func write(by author: String?, _ body: (borrowing Connection, inout Set<Server.Identifier>) throws(Error) -> Void) throws(Error) {
+    func write(by author: String?, _ body: @Sendable (borrowing Connection, inout Set<Server.Identifier>) throws(Error) -> Void) throws(Error) {
         defer { deliver() }
         try connection.withLock { (connection) throws(Error) in
             var ids: Set<Server.Identifier> = []
