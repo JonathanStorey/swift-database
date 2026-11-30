@@ -75,7 +75,7 @@ extension SyncableServer {
     public var allZones: Set<Zone> { [] }
 }
 
-extension SyncableServer where Zone == DefaultZone {
+extension SyncableServer where Identifier.Zone == DefaultZone {
     /// The only zone, which always exists.
     public var allZones: Set<DefaultZone> { [.default] }
 }

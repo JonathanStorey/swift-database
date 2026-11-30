@@ -126,7 +126,7 @@ try await database.sync()
   removes nothing. A server whose zone is `DefaultZone` keeps the default `[.default]`.
 
 A server whose `Token` is `Never`, the default, has nothing to fetch or send, so `sync()` on its database does nothing.
-`Server.Zone` is shorthand for `Server.Identifier.Zone`, and `DatabaseIdentifier<Zone>` names an identifier by its zone.
+`Server.Zone` is shorthand for `Server.Identifier.Zone`, except in a `where` clause, which needs the full name,, and `DatabaseIdentifier<Zone>` names an identifier by its zone.
 Overlapping calls to `sync()` share work: while one runs, every new call waits for the one run queued after it.
 
 ### CloudKit's public database

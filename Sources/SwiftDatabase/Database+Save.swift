@@ -371,7 +371,7 @@ extension Database.Row {
     }
 }
 
-extension Database where Server.Zone: ExpressibleByNilLiteral {
+extension Database where Server.Identifier.Zone: ExpressibleByNilLiteral {
     /// Saves `value` in the default zone.
     public func save<T: Codable & Identifiable>(_ value: T) throws(Error) where T.ID: Codable & Sendable {
         try save(value, in: nil)
@@ -398,7 +398,7 @@ extension Database where Server.Zone: ExpressibleByNilLiteral {
     }
 }
 
-extension Database.Transaction where Server.Zone: ExpressibleByNilLiteral {
+extension Database.Transaction where Server.Identifier.Zone: ExpressibleByNilLiteral {
     /// Saves `value` in the default zone.
     public mutating func save<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
         save(value, in: nil)
@@ -420,7 +420,7 @@ extension Database.Transaction where Server.Zone: ExpressibleByNilLiteral {
     }
 }
 
-extension Database where Server.Zone == DefaultZone {
+extension Database where Server.Identifier.Zone == DefaultZone {
     /// Saves `value` in the default zone.
     public func save<T: Codable & Identifiable>(_ value: T) throws(Error) where T.ID: Codable & Sendable {
         try save(value, in: .default)
@@ -447,7 +447,7 @@ extension Database where Server.Zone == DefaultZone {
     }
 }
 
-extension Database.Transaction where Server.Zone == DefaultZone {
+extension Database.Transaction where Server.Identifier.Zone == DefaultZone {
     /// Saves `value` in the default zone.
     public mutating func save<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
         save(value, in: .default)
