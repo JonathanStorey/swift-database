@@ -1,0 +1,103 @@
+import Foundation
+@testable import SwiftDatabase
+import Synchronization
+import Testing
+
+/// Every transaction an observer was handed, in order.
+private final class Recorder: Sendable {
+    let transactions = Mutex<[LocalDatabase.Transaction]>([])
+    var all: [LocalDatabase.Transaction] { transactions.withLock { $0 } }
+
+    func observe(_ database: LocalDatabase) -> LocalDatabase.Observer {
+        database.observe { transaction in self.transactions.withLock { $0.append(transaction) } }
+    }
+}
+
+private func id(_ key: String, in zone: String? = nil) -> RecordID<String?> {
+    RecordID(type: "Note", id: key, zone: zone)
+}
+
+struct ObserveTests {
+    @Test func eachAppWriteIsOneTransactionByTheApp() throws {
+        let database = try LocalDatabase(for: [Note.self], file: nil)
+        let recorder = Recorder()
+        let observer = recorder.observe(database)
+        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { batch in
+            batch.save(Note(id: "2", title: "B"))
+            batch.remove(Note.self, id: "1")
+        }
+        #expect(recorder.all.map(\.ids) == [[id("1")], [id("1"), id("2")]])
+        #expect(recorder.all.allSatisfy { $0.author == nil })
+        _ = observer
+    }
+
+    @Test func serverWritesNameTheServer() throws {
+        let database = try LocalDatabase(for: [Note.self], file: nil)
+        let recorder = Recorder()
+        let observer = recorder.observe(database)
+        try database.save(server: [serverRow("1", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: Data([1]))])
+        #expect(recorder.all.map(\.ids) == [[id("1")]])
+        #expect(recorder.all.first?.author == "Local")
+        _ = observer
+    }
+
+    @Test func removingAZoneReportsEachValueInIt() throws {
+        let database = try LocalDatabase(for: [Note.self], file: nil)
+        try database.save(Note(id: "1", title: "A"), in: "work")
+        try database.save(Note(id: "2", title: "B"), in: "work")
+        try database.save(Note(id: "1", title: "C"))
+        let recorder = Recorder()
+        let observer = recorder.observe(database)
+        try database.remove(zone: "work")
+        try database.removeAll(keepingValues: false)
+        #expect(recorder.all.map(\.ids) == [[id("1", in: "work"), id("2", in: "work")], [id("1")]])
+        _ = observer
+    }
+
+    @Test func nothingChangedReportsNothing() throws {
+        let database = try LocalDatabase(for: [Note.self], file: nil)
+        let recorder = Recorder()
+        let observer = recorder.observe(database)
+        try database.remove(zone: "empty")
+        try database.save([Note]())
+        #expect(recorder.all.isEmpty)
+        _ = observer
+    }
+
+    @Test func releasingTheObserverStopsIt() throws {
+        let database = try LocalDatabase(for: [Note.self], file: nil)
+        let recorder = Recorder()
+        var observer: LocalDatabase.Observer? = recorder.observe(database)
+        try database.save(Note(id: "1", title: "A"))
+        observer = nil
+        try database.save(Note(id: "2", title: "B"))
+        #expect(recorder.all.count == 1)
+        _ = observer
+    }
+
+    @Test func aHandlerCanReadAndWriteInOrder() throws {
+        let database = try LocalDatabase(for: [Note.self], file: nil)
+        let seen = Mutex<[String]>([])
+        let observer = database.observe { transaction in
+            let keys = transaction.ids.compactMap { try? JSONDecoder().decode(String.self, from: Data($0.id.text.utf8)) }
+            let titles = keys.compactMap { try? database.fetch(Note.self, id: $0) }.map(\.title)
+            seen.withLock { $0 += titles }
+            // A write from a handler is delivered after the one being handled.
+            if titles == ["A"] { try? database.save(Note(id: "2", title: "B")) }
+        }
+        try database.save(Note(id: "1", title: "A"))
+        #expect(seen.withLock { $0 } == ["A", "B"])
+        _ = observer
+    }
+
+    @Test func everyObserverHearsEveryTransaction() throws {
+        let database = try LocalDatabase(for: [Note.self], file: nil)
+        let first = Recorder(), second = Recorder()
+        let observers = [first.observe(database), second.observe(database)]
+        try database.save(Note(id: "1", title: "A"))
+        #expect(first.all.count == 1)
+        #expect(second.all.count == 1)
+        _ = observers
+    }
+}

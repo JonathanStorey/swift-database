@@ -29,11 +29,19 @@ try database.remove(note)
 try database.remove(Note.self, id: "42")
 let note = try database.fetch(Note.self, id: "42")
 
-try database.transaction { database in
-    database.save(note)
-    database.remove(old)
+try database.transaction { batch in
+    batch.save(note)
+    batch.remove(old)
+}
+
+let observer = database.observe { transaction in   // until `observer` is released
+    print(transaction.ids, transaction.author ?? "the app")
 }
 ```
+
+`observe` hands every observer each committed transaction, in commit order: the identifiers it saved or removed, and
+its `author`, `nil` for the app or the server's type name. A handler runs once the database is free, so it may read
+it, and hops to the main actor itself to update the UI.
 
 `Database<Server>` is generic over the server it syncs with, and `LocalDatabase` is `Database<Local>`, which never
 syncs. Every value lives in one SQLite file, `file: nil` keeps it in memory, and `Database.defaultFile` is

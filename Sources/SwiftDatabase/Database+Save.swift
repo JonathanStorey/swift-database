@@ -12,7 +12,7 @@ extension Database {
     /// Saves and removals the app makes together, applied by `transaction(_:)` in one SQLite transaction.
     ///
     /// Nothing is written until the closure returns, so a closure that throws leaves the database unchanged.
-    public struct Transaction: Sendable {
+    public struct Batch: Sendable {
         var rows: [Row] = []
 
         /// Saves `value` in `zone`, kept pending until the server confirms it.
@@ -42,10 +42,10 @@ extension Database {
     /// returns.
     ///
     /// When `body` throws, nothing is saved.
-    public func transaction<Result>(_ body: (inout Transaction) throws -> Result) throws -> Result {
-        var transaction = Transaction()
-        let result = try body(&transaction)
-        try apply(transaction.rows)
+    public func transaction<Result>(_ body: (inout Batch) throws -> Result) throws -> Result {
+        var batch = Batch()
+        let result = try body(&batch)
+        try apply(batch.rows)
         return result
     }
 
@@ -97,50 +97,55 @@ extension Database {
     /// removals, since the server has nothing left for them to remove, as a sync engine needs after CloudKit's
     /// encrypted data reset.
     public func removeAll(keepingValues: Bool) throws(Error) {
-        try connection.withLock { (connection) throws(Error) in
-            try connection.transaction { (connection) throws(Error) in
-                guard keepingValues else {
-                    try connection.execute(#"DELETE FROM "values""#)
-                    try connection.execute("DELETE FROM sync")
-                    return
+        try removeAll(keepingValues: keepingValues, by: nil)
+    }
+
+    /// Removes everything, or only what it knows of the server when `keepingValues` is `true`, for `author`.
+    func removeAll(keepingValues: Bool, by author: String?) throws(Error) {
+        try write(by: author) { (connection, ids) throws(Error) in
+            guard keepingValues else {
+                ids = Set(try connection.execute(#"SELECT id FROM "values""#).compactMap { $0[0].flatMap(Server.Identifier.init(text:)) })
+                try connection.execute(#"DELETE FROM "values""#)
+                try connection.execute("DELETE FROM sync")
+                return
+            }
+            try connection.execute("DELETE FROM sync WHERE name IN ('token', 'zones')")
+            for columns in try connection.execute(#"SELECT id, value FROM "values""#) {
+                guard let key = columns[0] else { continue }
+                guard let current = Stored(value: columns[1], revert: nil).current, current != .null else {
+                    if columns[1] != nil { log("\(key) unreadable value removed") }
+                    try connection.delete(key)
+                    if let id = Server.Identifier(text: key) { ids.insert(id) }
+                    continue
                 }
-                try connection.execute("DELETE FROM sync WHERE name IN ('token', 'zones')")
-                for columns in try connection.execute(#"SELECT id, value FROM "values""#) {
-                    guard let key = columns[0] else { continue }
-                    guard let current = Stored(value: columns[1], revert: nil).current, current != .null else {
-                        if columns[1] != nil { log("\(key) unreadable value removed") }
-                        try connection.delete(key)
-                        continue
-                    }
-                    try connection.replace(key, tag: nil, value: columns[1], revert: JSONRepresentation.null.difference(from: current).text)
-                }
+                try connection.replace(key, tag: nil, value: columns[1], revert: JSONRepresentation.null.difference(from: current).text)
             }
         }
     }
 
-    /// Removes every value in `zone`, including changes not sent yet.
-    func removeValues(in zone: Server.Zone) throws(Error) {
+    /// Removes every value in `zone`, including changes not sent yet, for `author`.
+    func removeValues(in zone: Server.Zone, by author: String?) throws(Error) {
         let json = JSONRepresentation(identifier: zone)
-        if json == .null {
-            try execute(#"DELETE FROM "values" WHERE id -> '$.zone' IS NULL"#)
-        } else {
-            try execute(#"DELETE FROM "values" WHERE id -> '$.zone' = json(?)"#, [json.text])
+        let condition = json == .null ? "id -> '$.zone' IS NULL" : "id -> '$.zone' = json(?)"
+        let arguments: [(any Sendable)?] = json == .null ? [] : [json.text]
+        try write(by: author) { (connection, ids) throws(Error) in
+            ids = Set(try connection.execute(#"SELECT id FROM "values" WHERE "# + condition, arguments).compactMap { $0[0].flatMap(Server.Identifier.init(text:)) })
+            try connection.execute(#"DELETE FROM "values" WHERE "# + condition, arguments)
         }
     }
 
     /// Saves rows from the app in one transaction: a row with JSON saves its value, and one without removes it.
     func apply(_ rows: [Row]) throws(Error) {
         guard !rows.isEmpty else { return }
-        try connection.withLock { (connection) throws(Error) in
-            try connection.transaction { (connection) throws(Error) in
-                for row in rows {
-                    if let json = row.json {
-                        try store(row, json: json, in: connection)
-                    } else {
-                        try remove(row, in: connection)
-                    }
+        try write(by: nil) { (connection, ids) throws(Error) in
+            for row in rows {
+                if let json = row.json {
+                    try store(row, json: json, in: connection)
+                } else {
+                    try remove(row, in: connection)
                 }
             }
+            ids = Set(rows.map(\.id))
         }
     }
 
@@ -158,19 +163,18 @@ extension Database {
     /// harmless.
     func save(server rows: [Row], token: String? = nil) throws(Error) {
         let favoring = mergeStrategy
-        try connection.withLock { (connection) throws(Error) in
-            try connection.transaction { (connection) throws(Error) in
-                if let token {
-                    try connection.execute("INSERT OR REPLACE INTO sync (name, value) VALUES ('token', ?)", [token])
-                }
-                for row in rows {
-                    if let json = row.json {
-                        try merge(row, json: json, favoring: favoring, in: connection)
-                    } else {
-                        try removeFromServer(row, in: connection)
-                    }
+        try write(by: serverAuthor) { (connection, ids) throws(Error) in
+            if let token {
+                try connection.execute("INSERT OR REPLACE INTO sync (name, value) VALUES ('token', ?)", [token])
+            }
+            for row in rows {
+                if let json = row.json {
+                    try merge(row, json: json, favoring: favoring, in: connection)
+                } else {
+                    try removeFromServer(row, in: connection)
                 }
             }
+            ids = Set(rows.map(\.id))
         }
     }
 
@@ -394,7 +398,7 @@ extension Database where Server.Identifier.Zone: ExpressibleByNilLiteral {
     }
 }
 
-extension Database.Transaction where Server.Identifier.Zone: ExpressibleByNilLiteral {
+extension Database.Batch where Server.Identifier.Zone: ExpressibleByNilLiteral {
     /// Saves `value` in the default zone.
     public mutating func save<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
         save(value, in: nil)
@@ -443,7 +447,7 @@ extension Database where Server.Identifier.Zone == DefaultZone {
     }
 }
 
-extension Database.Transaction where Server.Identifier.Zone == DefaultZone {
+extension Database.Batch where Server.Identifier.Zone == DefaultZone {
     /// Saves `value` in the default zone.
     public mutating func save<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
         save(value, in: .default)

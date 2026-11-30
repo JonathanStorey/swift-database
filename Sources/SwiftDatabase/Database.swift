@@ -21,6 +21,8 @@ public final class Database<Server: SyncableServer>: Sendable {
     public let server: Server
     /// The sync running, with the one queued after it.
     let runs = Mutex(Runs())
+    /// Each observer's handler, with the committed transactions waiting for them.
+    let observers = Mutex(Observers())
 
     /// Opens the database in `file`, or in memory when `file` is `nil`, registers `types`, and syncs with `server`.
     ///

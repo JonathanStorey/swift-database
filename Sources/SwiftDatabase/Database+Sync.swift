@@ -71,12 +71,12 @@ extension Database {
 
         /// Removes every value in `zone`, including changes not sent yet, such as when the server removed it.
         public func remove(zone: Server.Zone) throws(Error) {
-            try database.remove(zone: zone)
+            try database.removeValues(in: zone, by: database.serverAuthor)
         }
 
         /// Removes everything, or only what the database knows of the server when `keepingValues` is `true`.
         public func removeAll(keepingValues: Bool) throws(Error) {
-            try database.removeAll(keepingValues: keepingValues)
+            try database.removeAll(keepingValues: keepingValues, by: database.serverAuthor)
         }
     }
 
@@ -132,7 +132,7 @@ extension Database {
         guard synced != text else { return }
         if synced != nil {
             log("account changed, removed everything")
-            try removeAll(keepingValues: false)
+            try removeAll(keepingValues: false, by: serverAuthor)
         }
         if let text {
             try execute("INSERT OR REPLACE INTO sync (name, value) VALUES ('account', ?)", [text])
@@ -173,7 +173,7 @@ extension Database {
     ///
     /// It removes only what is stored here. To remove a zone on the server too, use the server's own method.
     public func remove(zone: Server.Zone) throws(Error) {
-        try removeValues(in: zone)
+        try removeValues(in: zone, by: nil)
     }
 
     /// Removes each zone in the last list but missing from `listed`, since it was removed on the server, along with
@@ -185,7 +185,7 @@ extension Database {
         let remembered = text.flatMap { try? JSONDecoder().decode([Server.Zone].self, from: Data($0.utf8)) } ?? []
         for zone in remembered where !listed.contains(zone) {
             log("\(JSONRepresentation(identifier: zone).text) removed on the server, removed here")
-            try removeValues(in: zone)
+            try removeValues(in: zone, by: serverAuthor)
         }
         try execute("INSERT OR REPLACE INTO sync (name, value) VALUES ('zones', ?)", [JSONRepresentation(identifier: Array(listed)).text])
     }
