@@ -44,6 +44,8 @@ extension CKRecordServer {
             var zones: Set<CKRecordZone.ID> = []
             /// Values iCloud refused for good, not handed to the engines again until the app saves them or relaunches.
             var refused: Set<Identifier> = []
+            /// The files of each record sent as a `jsonAsset`, oldest first, until the server answers for them.
+            var spills: [CKRecord.ID: [URL]] = [:]
         }
 
         init(container: CKContainer, session: Session, status: Status) {
@@ -101,6 +103,7 @@ extension CKRecordServer {
                 state.version += 1
                 state.zones = []
                 state.refused = []
+                state.spills = [:]
                 let delegate = Delegate(engines: self, generation: state.generation)
                 state.delegate = delegate
                 return delegate
@@ -187,9 +190,8 @@ extension CKRecordServer {
             if !stale.isEmpty { engine.state.remove(pendingRecordZoneChanges: stale) }
             let wanted = changes.filter { $0.isWanted(by: rows) }
             guard !wanted.isEmpty else { return nil }
-            let files = files
             return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: wanted) { recordID in
-                rows[recordID].map { CKRecordServer.record(for: $0, spillingTo: files) }
+                rows[recordID].map { self.spilling(CKRecordServer.record(for: $0, spillingTo: self.files)) }
             }
         }
 
@@ -347,9 +349,10 @@ extension CKRecordServer {
             var created: Set<CKRecordZone.ID> = [], gone: Set<CKRecordZone.ID> = []
             var problem: CKError?
             for record in changes.savedRecords {
-                // The saved record holds what was sent, so a change made since is never confirmed by it.
-                if let row = CKRecordServer.row(from: record) { confirmed.append(row) }
-                removeFile(of: record)
+                // What was sent, never what the app saved since, which stays pending.
+                let spilled = unspill(record.recordID)
+                guard let id = CKRecordServer.identifier(for: record.recordID), let json = CKRecordServer.json(of: record) ?? spilled else { continue }
+                confirmed.append(Row(id: id, json: json, tag: record.systemFields))
             }
             for recordID in changes.deletedRecordIDs {
                 if let id = CKRecordServer.identifier(for: recordID) { confirmed.append(Row(id: id, json: nil, tag: nil)) }
@@ -371,7 +374,7 @@ extension CKRecordServer {
             }
             for failure in changes.failedRecordSaves {
                 let record = failure.record, error = failure.error
-                removeFile(of: record)
+                _ = unspill(record.recordID)
                 guard let id = CKRecordServer.identifier(for: record.recordID) else { continue }
                 let zoneID = record.recordID.zoneID
                 switch error.code {
@@ -444,10 +447,26 @@ extension CKRecordServer {
             }
         }
 
-        /// Removes the file `record` was sent from, if it was one of ours.
-        private func removeFile(of record: CKRecord) {
-            guard let file = (record["jsonAsset"] as? CKAsset)?.fileURL, file.path.hasPrefix(files.path) else { return }
-            try? FileManager.default.removeItem(at: file)
+        /// Remembers the file `record` sends as its `jsonAsset`, if any, until the server answers for it.
+        private func spilling(_ record: CKRecord) -> CKRecord {
+            if let file = (record["jsonAsset"] as? CKAsset)?.fileURL {
+                state.withLock { $0.spills[record.recordID, default: []].append(file) }
+            }
+            return record
+        }
+
+        /// The JSON of the oldest file sent for `recordID`, which is removed, since the server answers for a record's
+        /// sends in the order they were made.
+        private func unspill(_ recordID: CKRecord.ID) -> Data? {
+            let file = state.withLock { state -> URL? in
+                guard var files = state.spills[recordID], !files.isEmpty else { return nil }
+                let file = files.removeFirst()
+                state.spills[recordID] = files.isEmpty ? nil : files
+                return file
+            }
+            guard let file else { return nil }
+            defer { try? FileManager.default.removeItem(at: file) }
+            return try? Data(contentsOf: file)
         }
 
         /// Applies `change` to the status, on the main actor.

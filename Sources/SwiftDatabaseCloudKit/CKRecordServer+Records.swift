@@ -45,9 +45,13 @@ extension CKRecordServer {
     /// the tag. A record not named for its type is not one of ours, so it brings nothing.
     static func row(from record: CKRecord) -> Row? {
         guard let id = identifier(for: record.recordID), id.type == record.recordType else { return nil }
-        let text = record.encryptedValues["json"] as? String
-        let json = text.map { Data($0.utf8) } ?? (record["jsonAsset"] as? CKAsset)?.fileURL.flatMap { try? Data(contentsOf: $0) }
-        return Row(id: id, json: json ?? Data(), tag: record.systemFields)
+        return Row(id: id, json: json(of: record) ?? Data(), tag: record.systemFields)
+    }
+
+    /// The JSON `record` holds, in its `json` field or its `jsonAsset` file, or `nil` when it holds none.
+    static func json(of record: CKRecord) -> Data? {
+        if let text = record.encryptedValues["json"] as? String { return Data(text.utf8) }
+        return (record["jsonAsset"] as? CKAsset)?.fileURL.flatMap { try? Data(contentsOf: $0) }
     }
 
     /// The record that saves `row`: the one its tag restores, so CloudKit can tell whether the server changed it
