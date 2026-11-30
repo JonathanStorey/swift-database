@@ -29,15 +29,38 @@ extension Database {
         return (row[0].flatMap(JSONRepresentation.init(text:)), row[1], row[2])
     }
 
+    /// Stores `local` as a value with unsynced changes from `synced`, or a local removal when `local` is `nil`.
+    func seed(synced: String, local: String?, type: String = "Note") throws {
+        let base = try #require(JSONRepresentation(text: synced))
+        let ours = try local.map { try #require(JSONRepresentation(text: $0)) }
+        let revert = String(decoding: try JSONEncoder().encode(base.difference(from: ours ?? .null)), as: UTF8.self)
+        try execute(
+            #"INSERT OR REPLACE INTO "values" (id, value, revert) VALUES (?, ?, ?)"#,
+            [ZonedRecordID<String>(type: type, id: try #require(base["id"])).text, ours?.description, revert]
+        )
+    }
+
     /// Every stored identifier, in order.
     func ids() throws -> [String?] {
         try execute(#"SELECT id FROM "values" ORDER BY id"#).map { $0[0] }
     }
 }
 
-extension JSONRepresentation {
-    init?(text: String) {
-        guard let value = try? JSONDecoder().decode(JSONRepresentation.self, from: Data(text.utf8)) else { return nil }
-        self = value
-    }
+/// A row from the server for the value of `type` whose id is `key`.
+func serverRow<Server: SyncableServer>(_ key: String, type: String = "Note", json: Data, tag: Data?) -> Database<Server>.Row
+where Server.Identifier == ZonedRecordID<String> {
+    Database<Server>.Row(id: ZonedRecordID(type: type, id: key), json: json, tag: tag)
+}
+
+/// A row from the server whose id is the JSON's `"id"`.
+func server<Server: SyncableServer>(_ text: String, type: String = "Note", tag: Data?) -> Database<Server>.Row
+where Server.Identifier == ZonedRecordID<String> {
+    let id = JSONRepresentation(text: text)?["id"] ?? .null
+    return Database<Server>.Row(id: ZonedRecordID(type: type, id: id), json: Data(text.utf8), tag: tag)
+}
+
+/// A removal from the server of the value of `type` whose id is `key`.
+func removal<Server: SyncableServer>(_ key: String, type: String = "Note") -> Database<Server>.Row
+where Server.Identifier == ZonedRecordID<String> {
+    Database<Server>.Row(id: ZonedRecordID(type: type, id: key), json: nil, tag: nil)
 }

@@ -1,4 +1,4 @@
-public import Foundation
+import Foundation
 public import Versioning
 
 /// What a server calls one stored value: its type's name plus whatever else the server needs to find it.

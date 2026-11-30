@@ -425,6 +425,12 @@ extension JSONRepresentation {
     init?(text: String) {
         self.init(data: Data(text.utf8))
     }
+
+    /// The JSON `data` parses to, or `nil` when it is not valid JSON.
+    init?(data: Data) {
+        guard let value = try? JSONDecoder().decode(JSONRepresentation.self, from: data) else { return nil }
+        self = value
+    }
 }
 
 private extension JSONRepresentation {
