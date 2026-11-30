@@ -5,17 +5,19 @@ import FoundationNetworking
 public import SwiftDatabase
 public import Versioning
 
-/// Syncs a `Database` with a CouchDB server over its HTTP API, with one CouchDB database per store.
+/// Syncs a `Database` with a CouchDB server over its HTTP API, with one CouchDB database per zone.
 ///
-/// The default store is the CouchDB database `swiftdb_default`, and each named store is `swiftdb-` followed by its
+/// The default zone is the CouchDB database `swiftdb_default`, and each named zone is `swiftdb-` followed by its
 /// name in lowercase base32, since CouchDB names allow only lowercase letters, digits and a few symbols. Each value is
-/// one document with the id `<type>:<key>`, its `type` and `key`, and its JSON as text in a `json` field. A
-/// document's `_rev` is its tag, so CouchDB refuses an upload made against an older revision.
+/// one document with the id `<type>:<id as JSON>` and its JSON as text in a `json` field. A document's `_rev` is its
+/// tag, so CouchDB refuses an upload made against an older revision.
 ///
-/// Removing a store's CouchDB database removes that store on every device at its next sync.
+/// Removing a zone's CouchDB database, such as with `remove(zone:)`, removes that zone on every device at its next
+/// sync.
 public struct CouchSyncServer: SyncableServer {
-    /// CouchDB's `last_seq` for a store's database: where its changes feed left off.
-    public typealias Token = String
+    public typealias Identifier = ZonedRecordID<String>
+    /// Where each CouchDB database's changes feed left off, keyed by database name.
+    public typealias Token = [String: String]
 
     let url: URL
     let authorization: String
@@ -26,76 +28,85 @@ public struct CouchSyncServer: SyncableServer {
         authorization = "Basic " + Data("\(username):\(password)".utf8).base64EncodedString()
     }
 
-    /// Fetches `storage`'s changes feed since `token`, a page at a time, each with the sequence that ends it.
+    /// Fetches every zone's changes feed since `token`, a page at a time, each saved with the sequences that end it.
     ///
-    /// A store whose database does not exist yet has nothing to fetch.
-    public func fetch(since token: String?, in storage: Database.Storage?, schemas: [String: JSONSchema], batch: @Sendable ([Database.Change], String) throws -> Void) async throws {
-        // One feed per store.
-        guard let storage, let name = Self.databaseName(for: storage) else { return }
-        var since = token ?? "0"
-        while true {
-            let response = try await request("GET", name, "_changes", query: [
-                URLQueryItem(name: "include_docs", value: "true"),
-                URLQueryItem(name: "since", value: since),
-                URLQueryItem(name: "limit", value: String(Self.batchLimit)),
-            ])
-            if response.status == 404 { return }
-            try response.check()
-            let page = try JSONDecoder().decode(ChangesPage.self, from: response.data)
-            try batch(page.results.compactMap { Self.change(from: $0, in: storage) }, page.lastSeq.text)
-            since = page.lastSeq.text
-            guard page.pending ?? (page.results.count < Self.batchLimit ? 0 : 1) > 0 else { return }
+    /// A zone that fetched before and whose database is gone was removed on the server, so it is removed here too.
+    public func fetch(since token: Token?, into page: Database<Self>.Page) async throws {
+        var token = token ?? [:]
+        let response = try await request("GET", "_all_dbs")
+        try response.check()
+        let names = try JSONDecoder().decode([String].self, from: response.data).filter { Self.zone(named: $0) != nil }
+        for name in token.keys.sorted() where !names.contains(name) {
+            guard let zone = Self.zone(named: name) else { continue }
+            try page.remove(zone: zone)
+            token.removeValue(forKey: name)
+            try page.save([], through: token)
+        }
+        for name in names.sorted() {
+            while true {
+                let response = try await request("GET", name, "_changes", query: [
+                    URLQueryItem(name: "include_docs", value: "true"),
+                    URLQueryItem(name: "since", value: token[name] ?? "0"),
+                    URLQueryItem(name: "limit", value: String(Self.batchLimit)),
+                ])
+                // Removed since it was listed: the next fetch removes it.
+                if response.status == 404 { break }
+                try response.check()
+                let changes = try JSONDecoder().decode(ChangesPage.self, from: response.data)
+                token[name] = changes.lastSeq.text
+                try page.save(changes.results.compactMap(Self.row(from:)), through: token)
+                guard changes.pending ?? (changes.results.count < Self.batchLimit ? 0 : 1) > 0 else { break }
+            }
         }
     }
 
-    /// Creates `storage`'s database when needed, then uploads `changes` in bulk requests of at most 500 documents.
+    /// Creates each zone's database when needed, then uploads its rows in bulk requests of at most 500 documents.
     ///
     /// A document whose revision changed on the server is refused by CouchDB and left out, so the next fetch merges
     /// it. A removal of something the server never had is confirmed without a request.
-    public func send(_ changes: [Database.Change], in storage: Database.Storage, schemas: [String: JSONSchema], batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {
-        guard let name = Self.databaseName(for: storage) else { return }
-        let created = try await request("PUT", name)
-        // 412: it already exists.
-        if created.status != 412 { try created.check() }
-        var start = changes.startIndex
-        while start < changes.endIndex {
-            let end = min(start + Self.batchLimit, changes.endIndex)
-            try await upload(changes[start..<end], to: name, batch: batch)
-            start = end
+    public func send(_ rows: [Database<Self>.Row], batch: @Sendable ([Database<Self>.Row]) throws -> Void) async throws {
+        for (zone, rows) in Dictionary(grouping: rows, by: \.id.zone).sorted(by: { ($0.key ?? "") < ($1.key ?? "") }) {
+            let name = Self.databaseName(for: zone)
+            let created = try await request("PUT", name)
+            // 412: it already exists.
+            if created.status != 412 { try created.check() }
+            var start = rows.startIndex
+            while start < rows.endIndex {
+                let end = min(start + Self.batchLimit, rows.endIndex)
+                try await upload(rows[start..<end], to: name, batch: batch)
+                start = end
+            }
         }
     }
 
-    /// Every store with a database on the server.
-    public func stores() async throws -> Set<Database.Storage>? {
-        let response = try await request("GET", "_all_dbs")
-        try response.check()
-        return Set(try JSONDecoder().decode([String].self, from: response.data).compactMap(Self.storage(named:)))
+    /// Deletes `zone`'s database, or the default zone's when `nil`, which removes the zone on every device at its
+    /// next sync.
+    public func remove(zone: String?) async throws {
+        let response = try await request("DELETE", Self.databaseName(for: zone))
+        if response.status != 404 { try response.check() }
     }
 
-    private func upload(_ changes: ArraySlice<Database.Change>, to name: String, batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void) async throws {
-        var accepted: [Database.Row.ID: Data?] = [:], docs: [Document] = [], ids: [String: Database.Row.ID] = [:]
-        for change in changes {
-            let row = change.row
-            let id = "\(row.id.type):\(row.id.key)"
+    private func upload(_ rows: ArraySlice<Database<Self>.Row>, to name: String, batch: @Sendable ([Database<Self>.Row]) throws -> Void) async throws {
+        var accepted: [Database<Self>.Row] = [], docs: [Document] = [], sent: [String: Database<Self>.Row] = [:]
+        for row in rows {
+            let id = Self.documentID(for: row.id)
             let rev = row.tag.map { String(decoding: $0, as: UTF8.self) }
-            switch change {
-            case .insert:
-                docs.append(Document(id: id, rev: rev, type: row.id.type, key: row.id.key, json: String(decoding: row.json ?? Data(), as: UTF8.self)))
-            case .remove:
-                guard let rev else {
-                    accepted.updateValue(nil, forKey: row.id)
-                    continue
-                }
+            if let json = row.json {
+                docs.append(Document(id: id, rev: rev, json: String(decoding: json, as: UTF8.self)))
+            } else if let rev {
                 docs.append(Document(id: id, rev: rev, deleted: true))
+            } else {
+                accepted.append(row)
+                continue
             }
-            ids[id] = row.id
+            sent[id] = row
         }
         if !docs.isEmpty {
             let response = try await request("POST", name, "_bulk_docs", body: try JSONEncoder().encode(["docs": docs]))
             try response.check()
             for result in try JSONDecoder().decode([BulkResult].self, from: response.data) {
-                guard result.error == nil, let rev = result.rev, let id = ids[result.id] else { continue }
-                accepted.updateValue(Data(rev.utf8), forKey: id)
+                guard result.error == nil, let rev = result.rev, let row = sent[result.id] else { continue }
+                accepted.append(Database<Self>.Row(id: row.id, json: row.json, tag: Data(rev.utf8)))
             }
         }
         try batch(accepted)
@@ -127,32 +138,30 @@ extension CouchSyncServer {
     /// Lowercase base32 digits, all allowed in CouchDB names.
     private static let digits = Array("abcdefghijklmnopqrstuvwxyz234567".utf8)
 
-    /// `storage`'s database name, or `nil` in memory.
+    /// `zone`'s database name, or the default zone's when `nil`.
     ///
-    /// A 124-byte name becomes 199 base32 digits, so every name fits CouchDB's 238-character limit.
-    static func databaseName(for storage: Database.Storage) -> String? {
-        switch storage {
-        case .default: return prefix + "_default"
-        case .inMemory: return nil
-        case .named(let name):
-            var text: [UInt8] = [], buffer = 0, bits = 0
-            for byte in name.utf8 {
-                buffer = buffer << 8 | Int(byte)
-                bits += 8
-                while bits >= 5 {
-                    bits -= 5
-                    text.append(digits[buffer >> bits & 31])
-                }
-                buffer &= 1 << bits - 1
+    /// A 124-byte name becomes 199 base32 digits, so a zone name of up to 124 UTF-8 bytes fits CouchDB's
+    /// 238-character limit.
+    static func databaseName(for zone: String?) -> String {
+        guard let zone else { return prefix + "_default" }
+        var text: [UInt8] = [], buffer = 0, bits = 0
+        for byte in zone.utf8 {
+            buffer = buffer << 8 | Int(byte)
+            bits += 8
+            while bits >= 5 {
+                bits -= 5
+                text.append(digits[buffer >> bits & 31])
             }
-            if bits > 0 { text.append(digits[buffer << (5 - bits) & 31]) }
-            return prefix + "-" + String(decoding: text, as: UTF8.self)
+            buffer &= 1 << bits - 1
         }
+        if bits > 0 { text.append(digits[buffer << (5 - bits) & 31]) }
+        return prefix + "-" + String(decoding: text, as: UTF8.self)
     }
 
-    /// The store whose database is `name`, or `nil` for a database this server does not use.
-    static func storage(named name: String) -> Database.Storage? {
-        if name == prefix + "_default" { return .default }
+    /// The zone whose database is `name`, `.some(nil)` for the default zone, or `nil` for a database this server
+    /// does not use.
+    static func zone(named name: String) -> String?? {
+        if name == prefix + "_default" { return .some(nil) }
         guard name.hasPrefix(prefix + "-") else { return nil }
         var bytes: [UInt8] = [], buffer = 0, bits = 0
         for character in name.utf8.dropFirst(prefix.utf8.count + 1) {
@@ -165,23 +174,31 @@ extension CouchSyncServer {
             }
             buffer &= 1 << bits - 1
         }
-        guard let text = String(bytes: bytes, encoding: .utf8), (1...124).contains(bytes.count) else { return nil }
-        let storage = Database.Storage.named(text)
-        // Only the spelling this server writes, so two names never mean one store.
-        return databaseName(for: storage) == name ? storage : nil
+        guard let zone = String(bytes: bytes, encoding: .utf8), (1...124).contains(bytes.count) else { return nil }
+        // Only the spelling this server writes, so two names never mean one zone.
+        return databaseName(for: zone) == name ? .some(zone) : nil
     }
 
-    /// The change one entry of the changes feed brings, or `nil` for a document that is not a value, such as a
-    /// design document.
-    static func change(from result: ChangesPage.Result, in storage: Database.Storage) -> Database.Change? {
-        guard let separator = result.id.firstIndex(of: ":"), !result.id.hasPrefix("_") else { return nil }
-        let type = result.doc?.type ?? String(result.id[..<separator])
-        let key = result.doc?.key ?? String(result.id[result.id.index(after: separator)...])
+    /// The document id for `id`: `<type>:<id as JSON>`, with sorted keys.
+    static func documentID(for id: Identifier) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let json = (try? encoder.encode(id.id)).map { String(decoding: $0, as: UTF8.self) } ?? "null"
+        return "\(id.type):\(json)"
+    }
+
+    /// The row one entry of the changes feed brings, or `nil` for a document that is not a value, such as a design
+    /// document.
+    static func row(from result: ChangesPage.Result) -> Database<Self>.Row? {
+        guard !result.id.hasPrefix("_"), let separator = result.id.firstIndex(of: ":"),
+              let id = try? JSONDecoder().decode(JSONRepresentation.self, from: Data(result.id[result.id.index(after: separator)...].utf8))
+        else { return nil }
+        let identifier = Identifier(type: String(result.id[..<separator]), id: id)
         if result.deleted == true || result.doc?.deleted == true {
-            return .remove(type: type, key: key, store: storage)
+            return Database<Self>.Row(id: identifier, json: nil, tag: nil)
         }
         guard let doc = result.doc, let json = doc.json else { return nil }
-        return .insert(type: type, key: key, store: storage, json: Data(json.utf8), tag: doc.rev.map { Data($0.utf8) })
+        return Database<Self>.Row(id: identifier, json: Data(json.utf8), tag: doc.rev.map { Data($0.utf8) })
     }
 
     /// One value as a CouchDB document.
@@ -189,12 +206,10 @@ extension CouchSyncServer {
         var id: String
         var rev: String?
         var deleted: Bool?
-        var type: String?
-        var key: String?
         var json: String?
 
         enum CodingKeys: String, CodingKey {
-            case id = "_id", rev = "_rev", deleted = "_deleted", type, key, json
+            case id = "_id", rev = "_rev", deleted = "_deleted", json
         }
     }
 
@@ -244,15 +259,6 @@ extension CouchSyncServer {
             throw URLError(.badServerResponse, userInfo: [
                 NSLocalizedDescriptionKey: "CouchDB answered \(status): \(String(decoding: data, as: UTF8.self))",
             ])
-        }
-    }
-}
-
-private extension Database.Change {
-    /// The row this change inserts or removes.
-    var row: Database.Row {
-        switch self {
-        case .insert(let row), .remove(let row): row
         }
     }
 }

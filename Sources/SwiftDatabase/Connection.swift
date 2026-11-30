@@ -7,13 +7,13 @@ import Foundation
 struct Connection: ~Copyable {
     let handle: OpaquePointer
 
-    init(path: String) throws(Database.Error) {
+    init(path: String) throws(DatabaseError) {
         var handle: OpaquePointer?
         // The owning `Mutex` already serializes access, so SQLite's own mutex is unnecessary.
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX
         let code = sqlite3_open_v2(path, &handle, flags, nil)
         guard code == SQLITE_OK, let handle else {
-            let error = Database.Error(code: code, handle: handle)
+            let error = DatabaseError(code: code, handle: handle)
             sqlite3_close_v2(handle)
             throw error
         }
@@ -27,45 +27,37 @@ struct Connection: ~Copyable {
 
 extension Connection {
     /// Turns on write-ahead logging, which lets most commits skip waiting for the disk,
-    /// and creates the tables that hold every stored value and the server's token.
+    /// and creates the tables that hold every stored value and what is known of the server.
     ///
-    /// - `type`: the registered type's name.
-    /// - `key`: the text of the value's `"id"`.
-    /// - `tag`: optional opaque bytes, such as an eTag or sync metadata.
+    /// - `id`: the server's identifier for the value, as JSON with sorted keys and no `null` fields.
     /// - `value`: the value encoded as JSON, or `NULL` for a deleted value whose deletion has not synced yet.
     /// - `revert`: the `JSONDifference` that takes `value` back to the last synced value, or `NULL` when in sync.
-    func configure() throws(Database.Error) {
+    /// - `tag`: optional opaque bytes, such as an eTag or sync metadata.
+    ///
+    /// The identifier's `type` and `zone` are indexed, so a query on either reads only what it needs.
+    func configure() throws(DatabaseError) {
         try execute("PRAGMA journal_mode = WAL")
         try execute("PRAGMA synchronous = NORMAL")
-        try execute("""
-            CREATE TABLE IF NOT EXISTS "values" (
-                type TEXT NOT NULL,
-                key TEXT NOT NULL,
-                tag BLOB,
-                value TEXT,
-                revert TEXT,
-                PRIMARY KEY (type, key)
-            ) STRICT, WITHOUT ROWID
-            """)
-        try execute(#"CREATE INDEX IF NOT EXISTS values_revert ON "values" (type) WHERE revert IS NOT NULL"#)
-        // What is known of the server: `store`, this store's token, encoded as JSON, `synced`, present once the
-        // server has sent or confirmed something here, and in the default store's file only, `all`, the token for a
-        // fetch of every store at once, and `account`, the account last synced.
-        try execute("CREATE TABLE IF NOT EXISTS token (scope TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID")
+        try execute(#"CREATE TABLE IF NOT EXISTS "values" (id TEXT PRIMARY KEY, value TEXT, revert TEXT, tag BLOB) STRICT, WITHOUT ROWID"#)
+        try execute(#"CREATE INDEX IF NOT EXISTS values_type ON "values" (id ->> '$.type')"#)
+        try execute(#"CREATE INDEX IF NOT EXISTS values_zone ON "values" (id -> '$.zone')"#)
+        try execute(#"CREATE INDEX IF NOT EXISTS values_pending ON "values" (id) WHERE revert IS NOT NULL"#)
+        // What is known of the server: `token`, encoded as JSON, and `account`, the account last synced.
+        try execute("CREATE TABLE IF NOT EXISTS sync (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID")
     }
 
     /// Runs one SQL statement with `arguments` bound in order and returns its rows as text.
     ///
     /// Each argument binds as text when it is a `String`, a blob when it is `Data` and `NULL` when it is `nil`.
     @discardableResult
-    func execute(_ sql: String, _ arguments: [(any Sendable)?] = []) throws(Database.Error) -> [[String?]] {
+    func execute(_ sql: String, _ arguments: [(any Sendable)?] = []) throws(DatabaseError) -> [[String?]] {
         var statement: OpaquePointer?
         let code = sqlite3_prepare_v2(handle, sql, -1, &statement, nil)
-        guard code == SQLITE_OK, let statement else { throw Database.Error(code: code, handle: handle) }
+        guard code == SQLITE_OK, let statement else { throw DatabaseError(code: code, handle: handle) }
         defer { sqlite3_finalize(statement) }
         for (index, argument) in arguments.enumerated() {
             let code = statement.bind(argument, at: Int32(index + 1))
-            guard code == SQLITE_OK else { throw Database.Error(code: code, handle: handle) }
+            guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
         }
         var rows: [[String?]] = []
         while true {
@@ -77,7 +69,7 @@ extension Connection {
             case SQLITE_DONE:
                 return rows
             case let code:
-                throw Database.Error(code: code, handle: handle)
+                throw DatabaseError(code: code, handle: handle)
             }
         }
     }
@@ -85,7 +77,7 @@ extension Connection {
 
 extension Connection {
     /// Runs `body` inside one transaction that commits when it returns and rolls back when it throws.
-    func transaction<Result>(_ body: (borrowing Connection) throws(Database.Error) -> Result) throws(Database.Error) -> Result {
+    func transaction<Result>(_ body: (borrowing Connection) throws(DatabaseError) -> Result) throws(DatabaseError) -> Result {
         try execute("BEGIN IMMEDIATE")
         do {
             let result = try body(self)

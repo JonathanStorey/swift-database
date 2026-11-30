@@ -3,68 +3,95 @@ public import Versioning
 
 /// A server a `Database` syncs with, such as CloudKit or a REST API.
 ///
-/// The app never calls a server directly. It calls `Database.sync(in:)`, and the database calls the server with the
-/// right token for each store. Both calls carry `schemas`, each registered type's `JSONSchema` keyed by type name,
-/// such as `"Note"`, so a server can shape its own records, or query one type at a time.
+/// The protocol holds only what the database calls while it syncs. Anything else a server offers, such as deleting
+/// a zone or sharing one, is a method on the server's own type.
+///
+/// A server that keeps JSON keeps the default `Entity`, `Database.Row`, and the default `encode` and `decode`,
+/// which pass rows through unchanged.
 public protocol SyncableServer: Sendable {
-    /// The server's bookmark for what it has already sent, such as a `Date` or a cursor.
+    /// What the server calls one value. A `ZonedIdentifier` gives the database `remove(zone:)`.
+    associatedtype Identifier: DatabaseIdentifier
+    /// The server's bookmark for what it has already sent, such as a `Date` or a cursor per zone.
     ///
-    /// Only the server knows what it means. The database stores it encoded, once per store, inside that store's
-    /// file, so it survives relaunch and resets when the store is removed.
+    /// Only the server knows what it means. The database stores it encoded, so it survives relaunch, and forgets it
+    /// when everything is removed. `Never` means a server that never syncs, such as `Local`.
     associatedtype Token: Codable & Sendable
+    /// What the server sends and receives, such as a `CKRecord`.
+    associatedtype Entity: Sendable = Database<Self>.Row
+    /// Who is signed in, such as CloudKit's user record name. `Never` means a server without accounts.
+    associatedtype Account: Hashable & Codable & Sendable = Never
 
-    /// Fetches what changed in `storage` since `token`, or everything when `token` is `nil`.
+    /// The account signed in on the server, or `nil` when signed out.
     ///
-    /// Each sync calls this first with `storage` set to `nil`, for every store at once, then once for each store.
-    /// Do the work in whichever call fits the server and return at once from the other: a server with no stores, or
-    /// one that fetches every store together, handles `nil` and names each change's store itself, and a server with
-    /// a feed per store handles each named store. Each call has its own token.
-    ///
-    /// Hand each page to `batch` in order, with the token that covers everything up to and including that page.
-    /// The database saves the page and its token together, so a fetch that stops partway resumes after the last
-    /// page saved. A page may be empty, which still moves the token forward. Return once caught up, and throw
-    /// when the server fails. Rethrow an error from `batch`, which means the page was not saved.
-    func fetch(
-        since token: Token?,
-        in storage: Database.Storage?,
-        schemas: [String: JSONSchema],
-        batch: @Sendable ([Database.Change], Token) throws -> Void
-    ) async throws
+    /// The database asks before each sync. When the answer differs from the account last synced, it removes
+    /// everything before fetching, since those values belong to the other account.
+    var account: Account? { get async throws }
 
-    /// The account signed in on the server, such as CloudKit's user record name, or `nil` when signed out.
+    /// The entities that send `row`, with `json` set to `nil` for a removal and `tag` set to the last one the server
+    /// gave.
     ///
-    /// The database asks before each sync. When the answer differs from the account last synced, it removes every
-    /// store before fetching, since those values belong to the other account. A server without accounts keeps the
-    /// default, which is always `nil`.
-    func account() async throws -> String?
+    /// `reading` returns the stored JSON of another value, or `nil` when there is none, such as to follow a
+    /// relationship. It only reads, and only during this call.
+    func encode(_ row: Database<Self>.Row, schemas: [String: JSONSchema], reading: (Identifier) throws -> Data?) throws -> [Entity]
 
-    /// Every store the server has, such as one per zone, or `nil` when it has no stores of its own.
+    /// The rows `entity` brings, each with `json` set to `nil` for a removal.
     ///
-    /// The database asks before each sync, after `account()`. A store that synced before but is missing from the
-    /// list was removed on the server, so it is removed here too, along with any changes not sent yet. A listed store
-    /// the app has never seen is fetched by a sync of every store. A store that never synced is kept and sent, so
-    /// the server creates it. `.default` is never removed. A server without stores keeps the default, which is
-    /// always `nil`.
-    func stores() async throws -> Set<Database.Storage>?
+    /// It reads nothing else, so entities decode the same in any order. An entity that cannot be decoded is logged
+    /// and skipped.
+    func decode(_ entity: Entity, schemas: [String: JSONSchema]) throws -> [Database<Self>.Row]
 
-    /// Uploads `changes` in `storage`, every change there the server has not confirmed yet.
+    /// Fetches what changed since `token`, or everything when `token` is `nil`, and saves it into `page`.
     ///
-    /// Batch, order and retry them however the server needs. Hand each accepted batch to `batch`, with each
-    /// change's new tag, or `nil` for a server without tags, so it is saved before the next one goes. Leave out a
-    /// change the server rejected, such as one that conflicts: it stays pending, the next fetch merges the server's
-    /// value, and the next sync sends it again. Throw when the server fails.
-    func send(
-        _ changes: [Database.Change],
-        in storage: Database.Storage,
-        schemas: [String: JSONSchema],
-        batch: @Sendable ([Database.Row.ID: Data?]) throws -> Void
-    ) async throws
+    /// Save each page in order with the token that covers everything up to and including it. The database saves a
+    /// page and its token together, so a fetch that stops partway resumes after the last page saved. A page may be
+    /// empty, which still moves the token forward. Return once caught up, and throw when the server fails. Rethrow
+    /// an error from `page`, which means the page was not saved.
+    func fetch(since token: Token?, into page: Database<Self>.Page) async throws
+
+    /// Uploads `entities`, every change the server has not confirmed yet.
+    ///
+    /// Batch, order and retry them however the server needs. Hand each batch the server saved to `batch`, as it now
+    /// holds them, so each one is confirmed with its new tag before the next goes. Leave out an entity the server
+    /// rejected, such as one that conflicts: its change stays pending, the next fetch merges the server's value, and
+    /// the next sync sends it again. Throw when the server fails.
+    func send(_ entities: [Entity], batch: @Sendable ([Entity]) throws -> Void) async throws
 }
 
-extension SyncableServer {
+extension SyncableServer where Account == Never {
     /// No accounts: always `nil`, so a sync never removes anything for an account change.
-    public func account() async throws -> String? { nil }
-
-    /// No stores of its own: always `nil`, so a sync never adds or removes a store for it.
-    public func stores() async throws -> Set<Database.Storage>? { nil }
+    public var account: Never? { nil }
 }
+
+extension SyncableServer where Entity == Database<Self>.Row {
+    /// Sends the row as it is.
+    public func encode(_ row: Database<Self>.Row, schemas: [String: JSONSchema], reading: (Identifier) throws -> Data?) throws -> [Entity] {
+        [row]
+    }
+
+    /// Receives the row as it is.
+    public func decode(_ entity: Entity, schemas: [String: JSONSchema]) throws -> [Database<Self>.Row] {
+        [entity]
+    }
+}
+
+extension SyncableServer where Token == Never {
+    /// Nothing to fetch.
+    public func fetch(since token: Never?, into page: Database<Self>.Page) async throws {}
+
+    /// Nowhere to send.
+    public func send(_ entities: [Entity], batch: @Sendable ([Entity]) throws -> Void) async throws {}
+}
+
+/// The server of a database that never syncs, with values grouped by zone.
+///
+/// A value whose id is an object with a `zone` field is kept in that zone, so `remove(zone:)` can remove it with its
+/// zone.
+public struct Local: SyncableServer {
+    public typealias Identifier = ZonedRecordID<String>
+    public typealias Token = Never
+
+    public init() {}
+}
+
+/// A database that never syncs.
+public typealias LocalDatabase = Database<Local>
