@@ -220,7 +220,7 @@ struct SaveTests {
 
     @Test func aTagOnlyRowGivesWayToAnyLaterSave() throws {
         let database = try LocalDatabase(for: [], file: nil)
-        let bad = serverRow("1", type: "Note", json: Data("oops".utf8), tag: tag)
+        let bad: Database<Local>.Row = serverRow("1", type: "Note", json: Data("oops".utf8), tag: tag)
 
         try database.save(server: [bad])
         try database.remove(Note(id: "1", title: "A"))

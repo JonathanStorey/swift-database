@@ -1,0 +1,72 @@
+import CSQLite
+import Foundation
+@testable import SwiftDatabase
+import Testing
+import Versioning
+
+/// Versions of one type. Each is named `Item`, so they share a schema name.
+enum V1 { struct Item: Codable { var name: String } }
+enum V2 { struct Item: Codable { var name: Int } }
+
+struct DatabaseTests {
+    let file = URL.temporaryDirectory.appending(components: UUID().uuidString, "Folder", "Database.sqlite")
+
+    @Test func opensInMemory() throws {
+        let database = try LocalDatabase(for: [], file: nil)
+        try database.execute("CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT)")
+        try database.execute("INSERT INTO item (name) VALUES (?)", ["first"])
+        #expect(try database.execute("SELECT name FROM item") == [["first"]])
+    }
+
+    @Test func reportsSQLErrors() throws {
+        let database = try LocalDatabase(for: [], file: nil)
+        let error = #expect(throws: DatabaseError.self) {
+            try database.execute("NOT VALID SQL")
+        }
+        #expect(error?.code == SQLITE_ERROR)
+        #expect(error?.message.isEmpty == false)
+    }
+
+    @Test func reportsOpenErrors() {
+        let error = #expect(throws: DatabaseError.self) {
+            try LocalDatabase(for: [], file: URL(filePath: "/dev/null/Database.sqlite"))
+        }
+        #expect(error?.code == SQLITE_CANTOPEN)
+    }
+
+    @Test func defaultsToAFileNamedForTheServer() {
+        #expect(LocalDatabase.defaultFile.lastPathComponent == "Local.sqlite")
+        #expect(LocalDatabase.defaultFile.deletingLastPathComponent().lastPathComponent == "Database")
+    }
+
+    @Test func createsMissingFolders() throws {
+        _ = try LocalDatabase(for: [], file: file)
+        #expect(FileManager.default.fileExists(atPath: file.path(percentEncoded: false)))
+    }
+
+    @Test func registersTypes() throws {
+        let database = try LocalDatabase(for: [V1.Item.self], file: nil)
+        #expect(database.schemas.keys.sorted() == ["Item"])
+    }
+
+    @Test func createsTheValuesTableAndItsIndexes() throws {
+        let database = try LocalDatabase(for: [], file: nil)
+        #expect(try database.execute(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#) == [["id"], ["value"], ["revert"], ["tag"]])
+        #expect(try database.execute(#"SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'values' AND sql IS NOT NULL ORDER BY name"#)
+            == [["values_pending"], ["values_type"], ["values_zone"]])
+    }
+
+    @Test func queriesByTypeAndZoneUseTheirIndexes() throws {
+        let database = try LocalDatabase(for: [], file: nil)
+        let byType = try database.execute(#"EXPLAIN QUERY PLAN SELECT value FROM "values" WHERE id ->> '$.type' = 'Note'"#)
+        let byZone = try database.execute(#"EXPLAIN QUERY PLAN DELETE FROM "values" WHERE id -> '$.zone' = json('"work"')"#)
+        #expect(byType.contains { $0.last??.contains("values_type") == true })
+        #expect(byZone.contains { $0.last??.contains("values_zone") == true })
+    }
+
+    @Test func keepsSchemasInMemoryOnly() throws {
+        _ = try LocalDatabase(for: [V1.Item.self], file: file)
+        let database = try LocalDatabase(for: [V2.Item.self], file: file)
+        #expect(database.schemas["Item"] == (try JSONSchema(for: V2.Item.self)))
+    }
+}
