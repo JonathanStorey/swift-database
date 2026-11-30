@@ -4,7 +4,6 @@ import FoundationNetworking
 #endif
 @testable import SwiftDatabase
 @testable import SwiftDatabaseCouchDB
-import Synchronization
 import Testing
 import Versioning
 
@@ -245,9 +244,8 @@ struct CouchSyncServerTests {
         try a.save(Note(id: "1", title: "A"))
         try await a.sync()
         let stale = Row(id: RecordID<String?>(type: "Note", id: "1", zone: nil), json: Data(#"{"id":"1","title":"Old"}"#.utf8), tag: Data("1-stale".utf8))
-        let accepted = Mutex<[Row]?>(nil)
-        try await couch.server.send([stale]) { saved in accepted.withLock { $0 = saved } }
-        #expect(accepted.withLock { $0 }?.isEmpty == true)
+        let accepted = try await couch.server.upload([stale][...], to: CouchSyncServer.databaseName(for: nil))
+        #expect(accepted.isEmpty)
     }
 
     @Test func aZoneIsCreatedAndFoundByTheOtherDevice() async throws {

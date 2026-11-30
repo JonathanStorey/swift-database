@@ -21,6 +21,7 @@ private struct Post: Codable, Identifiable {
 /// A server that records what it is sent and accepts all of it with `tag`, or none of it.
 private final class Uploader: SyncableServer {
     typealias Identifier = RecordID<String?>
+    typealias Token = Int
     typealias Row = Database<Uploader>.Row
 
     let tag: Data?
@@ -37,16 +38,18 @@ private final class Uploader: SyncableServer {
         self.accepts = accepts
     }
 
-    func fetch(since token: Int?, into page: Database<Uploader>.Page) async throws {
+    func fetchChanges(into session: Database<Uploader>.Session) async throws {
         calls.withLock { $0.append("fetch") }
     }
 
-    func send(_ rows: [Row], batch: @Sendable ([Row]) throws -> Void) async throws {
+    func sendChanges(from session: Database<Uploader>.Session) async throws {
+        let rows = try session.pending()
+        guard !rows.isEmpty else { return }
         calls.withLock { $0.append("send") }
         sent.withLock { $0 += rows }
         try inFlight.withLock { $0 }?()
         guard accepts else { return }
-        try batch(rows.map { Row(id: $0.id, json: $0.json, tag: tag) })
+        try session.confirm(rows.map { Row(id: $0.id, json: $0.json, tag: tag) })
     }
 }
 private extension Database {

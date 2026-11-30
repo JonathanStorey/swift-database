@@ -30,20 +30,23 @@ public struct CouchSyncServer: SyncableServer {
 
     /// Every zone with a database on the server.
     public var allZones: Set<String?> {
-        get async throws {
-            let response = try await request("GET", "_all_dbs")
-            try response.check()
-            return Set(try JSONDecoder().decode([String].self, from: response.data).compactMap(Self.zone(named:)))
-        }
+        get async throws { Set(try await databaseNames().compactMap(Self.zone(named:))) }
     }
 
-    /// Fetches every zone's changes feed since `token`, a page at a time, each saved with the sequences that end it.
-    public func fetch(since token: Token?, into page: Database<Self>.Page) async throws {
+    /// The name of every database on the server.
+    private func databaseNames() async throws -> [String] {
         let response = try await request("GET", "_all_dbs")
         try response.check()
-        let names = try JSONDecoder().decode([String].self, from: response.data).filter { Self.zone(named: $0) != nil }
+        return try JSONDecoder().decode([String].self, from: response.data)
+    }
+
+    /// Removes each zone whose database was deleted, then fetches every zone's changes feed since the saved token,
+    /// a page at a time, each saved with the sequences that end it.
+    public func fetchChanges(into session: Database<Self>.Session) async throws {
+        let names = try await databaseNames()
+        try session.follow(zones: Set(names.compactMap(Self.zone(named:))))
         // Only listed databases, so a removed one is forgotten.
-        var token = (token ?? [:]).filter { names.contains($0.key) }
+        var token = (try session.token() ?? [:]).filter { names.contains($0.key) }
         for name in names.sorted() {
             guard let zone = Self.zone(named: name) else { continue }
             while true {
@@ -57,17 +60,20 @@ public struct CouchSyncServer: SyncableServer {
                 try response.check()
                 let changes = try JSONDecoder().decode(ChangesPage.self, from: response.data)
                 token[name] = changes.lastSeq.text
-                try page.save(changes.results.compactMap { Self.row(from: $0, in: zone) }, through: token)
+                try session.save(changes.results.compactMap { Self.row(from: $0, in: zone) }, through: token)
                 guard changes.pending ?? (changes.results.count < Self.batchLimit ? 0 : 1) > 0 else { break }
             }
         }
     }
 
-    /// Creates each zone's database when needed, then uploads its rows in bulk requests of at most 500 documents.
+    /// Creates each zone's database when needed, uploads its pending rows in bulk requests of at most 500
+    /// documents, then lists the zones again, so a zone created here is removed if its database is deleted later.
     ///
     /// A document whose revision changed on the server is refused by CouchDB and left out, so the next fetch merges
     /// it. A removal of something the server never had is confirmed without a request.
-    public func send(_ rows: [Database<Self>.Row], batch: @Sendable ([Database<Self>.Row]) throws -> Void) async throws {
+    public func sendChanges(from session: Database<Self>.Session) async throws {
+        let rows = try session.pending()
+        guard !rows.isEmpty else { return }
         for (zone, rows) in Dictionary(grouping: rows, by: \.id.zone).sorted(by: { ($0.key ?? "") < ($1.key ?? "") }) {
             let name = Self.databaseName(for: zone)
             let created = try await request("PUT", name)
@@ -76,10 +82,11 @@ public struct CouchSyncServer: SyncableServer {
             var start = rows.startIndex
             while start < rows.endIndex {
                 let end = min(start + Self.batchLimit, rows.endIndex)
-                try await upload(rows[start..<end], to: name, batch: batch)
+                try session.confirm(try await upload(rows[start..<end], to: name))
                 start = end
             }
         }
+        try session.follow(zones: try await allZones)
     }
 
     /// Deletes `zone`'s database, or the default zone's when `nil`, which removes the zone on every device at its
@@ -89,7 +96,8 @@ public struct CouchSyncServer: SyncableServer {
         if response.status != 404 { try response.check() }
     }
 
-    private func upload(_ rows: ArraySlice<Database<Self>.Row>, to name: String, batch: @Sendable ([Database<Self>.Row]) throws -> Void) async throws {
+    /// Uploads `rows` to the database `name`, and returns those CouchDB accepted, each with its new revision as tag.
+    func upload(_ rows: ArraySlice<Database<Self>.Row>, to name: String) async throws -> [Database<Self>.Row] {
         var accepted: [Database<Self>.Row] = [], docs: [Document] = [], sent: [String: Database<Self>.Row] = [:]
         for row in rows {
             let id = Self.documentID(for: row.id)
@@ -112,7 +120,7 @@ public struct CouchSyncServer: SyncableServer {
                 accepted.append(Database<Self>.Row(id: row.id, json: row.json, tag: Data(rev.utf8)))
             }
         }
-        try batch(accepted)
+        return accepted
     }
 
     /// Sends one request to `path` under the server's URL, and returns the body and status code.

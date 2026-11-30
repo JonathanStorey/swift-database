@@ -7,6 +7,7 @@ import Versioning
 /// A server whose first fetch waits until the test opens it, so other syncs arrive while it runs.
 private final class SlowServer: SyncableServer {
     typealias Identifier = RecordID<String?>
+    typealias Token = Int
     typealias Row = Database<SlowServer>.Row
     struct Failure: Error {}
 
@@ -20,7 +21,7 @@ private final class SlowServer: SyncableServer {
 
     init(fails: Bool = false) { self.fails = fails }
 
-    func fetch(since token: Int?, into page: Database<SlowServer>.Page) async throws {
+    func fetchChanges(into session: Database<SlowServer>.Session) async throws {
         let count = counts.withLock { $0["fetch", default: 0] += 1; return $0["fetch"]! }
         if count == 1 {
             entered.withLock { $0 = true }
@@ -29,9 +30,9 @@ private final class SlowServer: SyncableServer {
         if fails { throw Failure() }
     }
 
-    func send(_ rows: [Row], batch: @Sendable ([Row]) throws -> Void) async throws {
+    func sendChanges(from session: Database<SlowServer>.Session) async throws {
         counts.withLock { $0["send", default: 0] += 1 }
-        try batch(rows.map { Row(id: $0.id, json: $0.json, tag: Data([9])) })
+        try session.confirm(try session.pending().map { Row(id: $0.id, json: $0.json, tag: Data([9])) })
     }
 
     func count(_ name: String) -> Int { counts.withLock { $0[name] ?? 0 } }

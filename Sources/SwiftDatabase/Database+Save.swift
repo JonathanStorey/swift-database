@@ -289,21 +289,17 @@ extension Database {
         }
     }
 
-    /// Saves the server's confirmation of each row in `sent` that `saved` names, with its new tag, in one
+    /// Saves the server's confirmation of each of `rows`, as it was sent, with the server's new tag, in one
     /// transaction.
     ///
     /// The server now holds exactly what was sent, so it becomes the last synced value. An edit the app made while
     /// the upload was in flight stays pending against it, so it is sent next and never merged twice.
-    func confirm(_ saved: [Row], sent: [String: Row]) throws(Error) {
-        guard !saved.isEmpty else { return }
+    func confirm(_ rows: [Row]) throws(Error) {
+        guard !rows.isEmpty else { return }
         try connection.withLock { (connection) throws(Error) in
             try connection.transaction { (connection) throws(Error) in
-                for row in saved {
-                    guard let change = sent[row.id.text] else {
-                        log("confirmed but never sent, ignored", for: row.id)
-                        continue
-                    }
-                    try confirm(change, tag: row.tag, in: connection)
+                for row in rows {
+                    try confirm(row, tag: row.tag, in: connection)
                 }
             }
         }

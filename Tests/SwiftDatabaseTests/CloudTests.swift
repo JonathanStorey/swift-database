@@ -29,6 +29,7 @@ private struct Memo: Codable, Identifiable, Equatable {
 /// sequence number.
 private final class FakeCloud: SyncableServer {
     typealias Identifier = RecordID<String?>
+    typealias Token = Int
     typealias Row = Database<FakeCloud>.Row
 
     /// One record as the server keeps it.
@@ -51,24 +52,29 @@ private final class FakeCloud: SyncableServer {
 
     let state = Mutex(State())
 
-    func encode(_ row: Row, schemas: [String: JSONSchema], reading: (Identifier) throws -> Data?) throws -> [Record] {
-        [Record(id: row.id, json: row.json, version: row.tag.flatMap { Int(String(decoding: $0, as: UTF8.self)) } ?? 0)]
+    /// The record that sends `row`.
+    func record(for row: Row) -> Record {
+        Record(id: row.id, json: row.json, version: row.tag.flatMap { Int(String(decoding: $0, as: UTF8.self)) } ?? 0)
     }
 
-    func decode(_ record: Record, schemas: [String: JSONSchema]) throws -> [Row] {
-        [Row(id: record.id, json: record.json, tag: record.json == nil ? nil : Data(String(record.version).utf8))]
+    /// The row `record` brings.
+    func row(from record: Record) -> Row {
+        Row(id: record.id, json: record.json, tag: record.json == nil ? nil : Data(String(record.version).utf8))
     }
 
-    func fetch(since token: Int?, into page: Database<FakeCloud>.Page) async throws {
+    func fetchChanges(into session: Database<FakeCloud>.Session) async throws {
+        let token = try session.token()
         let (records, latest) = state.withLock { state in
             state.fetches += 1
             let records = state.records.values.filter { $0.sequence > (token ?? 0) }.sorted { $0.sequence < $1.sequence }
             return (records, state.sequence)
         }
-        try page.save(records, through: latest)
+        try session.save(records.map(row(from:)), through: latest)
     }
 
-    func send(_ records: [Record], batch: @Sendable ([Record]) throws -> Void) async throws {
+    func sendChanges(from session: Database<FakeCloud>.Session) async throws {
+        let records = try session.pending().map(record(for:))
+        guard !records.isEmpty else { return }
         let saved = state.withLock { state in
             state.sends += 1
             var saved: [Record] = []
@@ -84,7 +90,7 @@ private final class FakeCloud: SyncableServer {
             }
             return saved
         }
-        try batch(saved)
+        try session.confirm(saved.map(row(from:)))
     }
 
     /// The server's live value for `key` of `type` in `zone`, or `nil` when missing or deleted.

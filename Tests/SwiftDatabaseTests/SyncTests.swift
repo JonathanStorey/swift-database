@@ -7,6 +7,7 @@ import Versioning
 /// A server whose tokens count pages: token `n` covers the first `n` pages.
 private final class PagedServer: SyncableServer {
     typealias Identifier = RecordID<String?>
+    typealias Token = Int
     typealias Row = Database<PagedServer>.Row
     struct Failure: Error {}
 
@@ -17,12 +18,10 @@ private final class PagedServer: SyncableServer {
     let failingPage: Int?
     /// A zone removed by the next fetch, if any.
     let removedZone = Mutex<String??>(nil)
-    /// What `allZones` answers.
+    /// The zones the server lists.
     let listed = Mutex<Set<String?>>([])
-    /// What `allZones` answers once a fetch ends, as if another device made a zone during the sync.
+    /// The zones the server lists once a fetch ends, as if another device made a zone during the sync.
     let listedAfterFetch = Mutex<Set<String?>?>(nil)
-
-    var allZones: Set<String?> { listed.withLock { $0 } }
     /// Each fetch's token, in order.
     let tokens = Mutex<[Int?]>([])
 
@@ -32,80 +31,70 @@ private final class PagedServer: SyncableServer {
         self.failingPage = failingPage
     }
 
-    func fetch(since token: Int?, into page: Database<PagedServer>.Page) async throws {
+    func fetchChanges(into session: Database<PagedServer>.Session) async throws {
+        try session.follow(zones: listed.withLock { $0 })
+        let token = try session.token()
         tokens.withLock { $0.append(token) }
-        if let zone = removedZone.withLock({ $0 }) { try page.remove(zone: zone) }
+        if let zone = removedZone.withLock({ $0 }) { try session.remove(zone: zone) }
         for number in (token ?? 0)..<pages.count {
             if number + 1 == failingPage { throw Failure() }
-            try page.save(pages[number], removing: removals[number] ?? [], through: number + 1)
+            let removed = (removals[number] ?? []).map { Row(id: $0, json: nil, tag: nil) }
+            try session.save(pages[number] + removed, through: number + 1)
         }
         // Caught up: an empty page still saves the latest token.
-        try page.save([], through: pages.count)
+        try session.save([], through: pages.count)
         if let zones = listedAfterFetch.withLock({ $0 }) { listed.withLock { $0 = zones } }
     }
 
-    func send(_ rows: [Row], batch: @Sendable ([Row]) throws -> Void) async throws {}
+    func sendChanges(from session: Database<PagedServer>.Session) async throws {
+        try session.follow(zones: listed.withLock { $0 })
+    }
 }
 
 /// A server whose account the test sets, which fails to answer when `failing` is set.
 private final class AccountServer: SyncableServer {
     typealias Identifier = RecordID<String?>
+    typealias Token = Int
     struct Failure: Error {}
 
     let current = Mutex<String?>(nil)
     let failing = Mutex(false)
     let fetches = Mutex(0)
 
-    var account: String? {
-        get throws {
-            if failing.withLock({ $0 }) { throw Failure() }
-            return current.withLock { $0 }
-        }
-    }
-
-    func fetch(since token: Int?, into page: Database<AccountServer>.Page) async throws {
+    func fetchChanges(into session: Database<AccountServer>.Session) async throws {
+        if failing.withLock({ $0 }) { throw Failure() }
+        try session.follow(account: current.withLock { $0 })
         fetches.withLock { $0 += 1 }
     }
 
-    func send(_ rows: [Database<AccountServer>.Row], batch: @Sendable ([Database<AccountServer>.Row]) throws -> Void) async throws {}
+    func sendChanges(from session: Database<AccountServer>.Session) async throws {}
 }
 
-/// A server whose entity for a `Link` carries the title of the `Note` with the same id, read while encoding, and
-/// which cannot decode an entity of type `"Bad"`.
+/// A server that sends each `Link` with the title of the `Note` with the same id, read while sending.
 private final class RelationServer: SyncableServer {
     typealias Identifier = RecordID<String?>
+    typealias Token = Int
     typealias Row = Database<RelationServer>.Row
 
-    struct Entity: Sendable {
+    /// What the server keeps for one row.
+    struct Record: Sendable {
         var row: Row
         var related: String?
     }
 
-    struct Failure: Error {}
+    let sent = Mutex<[Record]>([])
 
-    let sent = Mutex<[Entity]>([])
-    let incoming: [Entity]
+    func fetchChanges(into session: Database<RelationServer>.Session) async throws {}
 
-    init(incoming: [Entity] = []) { self.incoming = incoming }
-
-    func encode(_ row: Row, schemas: [String: JSONSchema], reading: (Identifier) throws -> Data?) throws -> [Entity] {
-        guard row.id.type == "Link" else { return [Entity(row: row)] }
-        let note = try reading(Identifier(type: "Note", id: row.id.id, zone: row.id.zone)).flatMap { try? JSONDecoder().decode(Note.self, from: $0) }
-        return [Entity(row: row, related: note?.title)]
-    }
-
-    func decode(_ entity: Entity, schemas: [String: JSONSchema]) throws -> [Row] {
-        if entity.row.id.type == "Bad" { throw Failure() }
-        return [entity.row]
-    }
-
-    func fetch(since token: Int?, into page: Database<RelationServer>.Page) async throws {
-        try page.save(incoming, through: 1)
-    }
-
-    func send(_ entities: [Entity], batch: @Sendable ([Entity]) throws -> Void) async throws {
-        sent.withLock { $0 += entities }
-        try batch(entities)
+    func sendChanges(from session: Database<RelationServer>.Session) async throws {
+        let records = try session.pending().map { row in
+            guard row.id.type == "Link" else { return Record(row: row) }
+            let note = try session.json(for: Identifier(type: "Note", id: row.id.id, zone: row.id.zone))
+                .flatMap { try? JSONDecoder().decode(Note.self, from: $0) }
+            return Record(row: row, related: note?.title)
+        }
+        sent.withLock { $0 += records }
+        try session.confirm(records.map(\.row))
     }
 }
 
@@ -272,13 +261,6 @@ struct SyncTests {
         #expect(try database.fetch(Note.self, id: "1", in: "work") != nil)
     }
 
-    @Test func aServerWithoutZonesListsTheDefaultZone() async throws {
-        struct Unzoned: SyncableServer {
-            typealias Identifier = RecordID<DefaultZone>
-        }
-        #expect(try await Unzoned().allZones == [.default])
-    }
-
     // MARK: Accounts
 
     @Test func theFirstAccountKeepsValuesSavedBeforeIt() async throws {
@@ -349,9 +331,9 @@ struct SyncTests {
         #expect(try database.fetch(Note.self, id: "1") != nil)
     }
 
-    // MARK: Entities
+    // MARK: Sending
 
-    @Test func encodingReadsOtherStoredValues() async throws {
+    @Test func aServerReadsOtherStoredValuesWhileSending() async throws {
         let server = RelationServer()
         let database = try Database(for: [Note.self, Link.self], server: server, file: nil)
         try database.save(Note(id: "groceries", title: "Milk and eggs"), in: "home")
@@ -360,18 +342,5 @@ struct SyncTests {
         let link = try #require(server.sent.withLock { $0 }.first { $0.row.id.type == "Link" })
         #expect(link.related == "Milk and eggs")
         #expect(try database.pending().isEmpty)
-    }
-
-    @Test func anEntityThatCannotBeDecodedIsSkipped() async throws {
-        typealias Entity = RelationServer.Entity
-        let server = RelationServer(incoming: [
-            Entity(row: serverRow("1", type: "Bad", json: Data(#"{"id":"1"}"#.utf8), tag: nil)),
-            Entity(row: serverRow("2", json: Data(#"{"id":"2","title":"B"}"#.utf8), tag: nil)),
-        ])
-        let database = try Database(for: [Note.self], server: server, file: nil)
-        try await database.sync()
-        #expect(try database.fetch(Note.self, id: "2") == Note(id: "2", title: "B"))
-        #expect(try database.ids().count == 1)
-        #expect(try database.token() == 1)
     }
 }

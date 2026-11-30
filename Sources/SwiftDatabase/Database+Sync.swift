@@ -1,18 +1,13 @@
-import Foundation
+public import Foundation
 import Synchronization
 public import Versioning
 
 extension Database {
     /// Brings the database up to date with the server.
     ///
-    /// When the server's account differs from the one last synced, such as after switching or signing out,
-    /// everything is removed first, since its values belong to the other account. Each zone the server listed last
-    /// time but no longer lists is removed, since it was removed on the server.
-    ///
-    /// The server then fetches since the saved token, and sends every change it has not confirmed. Fetching first
-    /// means each upload carries the server's latest tag. Every page and every confirmation is saved as it arrives,
-    /// so a sync that fails resumes where it stopped. Last, the server lists its zones again, so a zone created
-    /// during this sync is noticed if it is removed before the next one.
+    /// The server fetches its changes, then sends every change it has not confirmed, each through a `Session`.
+    /// Fetching first means each upload carries the server's latest tag. Every page and every confirmation is saved
+    /// as it arrives, so a sync that fails resumes where it stopped.
     ///
     /// Overlapping calls share work: while a sync runs, every call waits for one more sync that starts after the
     /// current one ends, so ten calls at once sync at most twice. Each call returns once a sync that started after
@@ -21,36 +16,67 @@ extension Database {
     /// A server whose `Token` is `Never`, such as `Local`, has nothing to fetch or send, so its sync does nothing.
     public func sync() async throws {
         try await coalesced { [self] in
-            try follow(account: try await server.account)
-            try follow(zones: try await server.allZones)
-            try await server.fetch(since: token(), into: Page(database: self))
-            try await send()
-            try follow(zones: try await server.allZones)
+            let session = Session(database: self)
+            try await server.fetchChanges(into: session)
+            try await server.sendChanges(from: session)
         }
     }
 
-    /// Where a server's fetch saves what it brings, a page at a time.
-    public struct Page: Sendable {
+    /// What a server sees of the database while it syncs. The app never gets one.
+    ///
+    /// Each method is the database's own, under the same name. A server may keep its session, such as to save
+    /// changes a sync engine delivers between syncs.
+    public struct Session: Sendable {
         let database: Database
 
         /// The schema of each registered type, keyed by type name, such as `"Note"`.
         public var schemas: [String: JSONSchema] { database.schemas }
 
-        /// Saves the rows `entities` decode to, removes the values `ids` name, and saves `token`, all together.
-        ///
-        /// An entity that cannot be decoded is logged and skipped. A token that cannot be encoded is logged and not
-        /// saved, so the next sync fetches this page again.
-        public func save(_ entities: [Server.Entity], removing ids: [Server.Identifier] = [], through token: Server.Token) throws {
-            var rows: [Row] = []
-            for entity in entities {
-                do { rows += try database.server.decode(entity, schemas: schemas) } catch {
-                    database.log("undecodable entity skipped: \(error)")
-                }
-            }
-            rows += ids.map { Row(id: $0, json: nil, tag: nil) }
-            let text = try? JSONRepresentation(token).text
-            if text == nil { database.log("token cannot be encoded, not saved") }
-            try database.save(server: rows, token: text)
+        /// The token last saved, or `nil` to fetch everything.
+        public func token() throws(Error) -> Server.Token? {
+            try database.token()
+        }
+
+        /// Saves rows from the server and `token`, all together. A row whose `json` is `nil` is a removal.
+        public func save(_ rows: [Row], through token: Server.Token) throws(Error) {
+            try database.save(rows, through: token)
+        }
+
+        /// Every change the server has not confirmed: a row with the JSON of each pending value, and one without JSON
+        /// for each local removal, each with its last tag.
+        public func pending() throws(Error) -> [Row] {
+            try database.pending()
+        }
+
+        /// Confirms each of `rows`, as it was sent, with the server's new tag.
+        public func confirm(_ rows: [Row]) throws(Error) {
+            try database.confirm(rows)
+        }
+
+        /// The stored JSON for `id`, or `nil` when there is none, such as to follow a relationship while sending.
+        public func json(for id: Server.Identifier) throws(Error) -> Data? {
+            try database.json(for: id)
+        }
+
+        /// Removes everything when `account`, such as a user record name, differs from the account last synced, then
+        /// remembers `account`. `nil` means signed out.
+        public func follow(account: (any Encodable)?) throws(Error) {
+            try database.follow(account: account)
+        }
+
+        /// Removes each zone in the last list but missing from `zones`, then remembers `zones`.
+        public func follow(zones: Set<Server.Zone>) throws(Error) {
+            try database.follow(zones: zones)
+        }
+
+        /// Removes every value in `zone`, including changes not sent yet, such as when the server removed it.
+        public func remove(zone: Server.Zone) throws(Error) {
+            try database.remove(zone: zone)
+        }
+
+        /// Removes everything, or only what the database knows of the server when `keepingValues` is `true`.
+        public func removeAll(keepingValues: Bool) throws(Error) {
+            try database.removeAll(keepingValues: keepingValues)
         }
     }
 
@@ -100,7 +126,7 @@ extension Database {
     /// Removes everything when `account` differs from the account last synced, then remembers `account`.
     ///
     /// The first account keeps the values saved before it, so data made while signed out is sent to it.
-    func follow(account: Server.Account?) throws(Error) {
+    func follow(account: (any Encodable)?) throws(Error) {
         let text = account.map { JSONRepresentation(identifier: $0).text }
         let synced = try execute("SELECT value FROM sync WHERE name = 'account'").first?.first ?? nil
         guard synced != text else { return }
@@ -126,42 +152,19 @@ extension Database {
         return token
     }
 
-    /// Sends every change the server has not confirmed, and saves each confirmation as it arrives.
+    /// Saves rows from the server and `token`, all together.
     ///
-    /// A row the server cannot encode is logged and stays pending.
-    func send() async throws {
-        let pending = try pending()
-        guard !pending.isEmpty else { return }
-        let entities = try encode(pending)
-        guard !entities.isEmpty else { return }
-        let sent = Dictionary(pending.map { ($0.id.text, $0) }, uniquingKeysWith: { $1 })
-        try await server.send(entities) { [self] saved in
-            var rows: [Row] = []
-            for entity in saved {
-                do { rows += try server.decode(entity, schemas: schemas) } catch {
-                    log("undecodable saved entity, left pending: \(error)")
-                }
-            }
-            try confirm(rows, sent: sent)
-        }
+    /// A token that cannot be encoded is logged and not saved, so the next sync fetches these rows again.
+    func save(_ rows: [Row], through token: Server.Token) throws(Error) {
+        let text = try? JSONRepresentation(token).text
+        if text == nil { log("token cannot be encoded, not saved") }
+        try save(server: rows, token: text)
     }
 
-    /// The entities that send `rows`, read while the connection is held so `reading` sees one state.
-    private func encode(_ rows: [Row]) throws(Error) -> [Server.Entity] {
-        try connection.withLock { (connection) throws(Error) in
-            var entities: [Server.Entity] = []
-            for row in rows {
-                do {
-                    entities += try server.encode(row, schemas: schemas) { id throws(Error) in
-                        let text = try connection.execute(#"SELECT value FROM "values" WHERE id = ?"#, [id.text]).first?.first ?? nil
-                        return text.map { Data($0.utf8) }
-                    }
-                } catch {
-                    log("cannot be encoded, left pending: \(error)", for: row.id)
-                }
-            }
-            return entities
-        }
+    /// The stored JSON for `id`, or `nil` when there is none.
+    func json(for id: Server.Identifier) throws(Error) -> Data? {
+        let text = try execute(#"SELECT value FROM "values" WHERE id = ?"#, [id.text]).first?.first ?? nil
+        return text.map { Data($0.utf8) }
     }
 }
 
@@ -185,12 +188,5 @@ extension Database {
             try removeValues(in: zone)
         }
         try execute("INSERT OR REPLACE INTO sync (name, value) VALUES ('zones', ?)", [JSONRepresentation(identifier: Array(listed)).text])
-    }
-}
-
-extension Database.Page {
-    /// Removes every value in `zone`, since it was removed on the server, including changes not sent yet.
-    public func remove(zone: Server.Zone) throws {
-        try database.removeValues(in: zone)
     }
 }

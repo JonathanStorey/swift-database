@@ -88,45 +88,39 @@ Only SQLite errors throw. Everything else is handled and logged:
 
 ### Syncing
 
-A server conforms to `SyncableServer`. The protocol holds only what the database calls while it syncs:
+A server conforms to `SyncableServer` and owns how it syncs. `sync()` calls `fetchChanges(into:)`, then
+`sendChanges(from:)`, so every upload carries the server's latest tag, and each works through a `Session`:
 
 ```swift
 public protocol SyncableServer: Sendable {
     associatedtype Identifier: DatabaseIdentifier
     associatedtype Token: Codable & Sendable = Never
-    associatedtype Entity: Sendable = Database<Self>.Row
-    associatedtype Account: Hashable & Codable & Sendable = Never
 
-    var account: Account? { get async throws }
-    var allZones: Set<Identifier.Zone> { get async throws }
-    func encode(_ row: Database<Self>.Row, schemas: [String: JSONSchema], reading: (Identifier) throws -> Data?) throws -> [Entity]
-    func decode(_ entity: Entity, schemas: [String: JSONSchema]) throws -> [Database<Self>.Row]
-    func fetch(since token: Token?, into page: Database<Self>.Page) async throws
-    func send(_ entities: [Entity], batch: @Sendable ([Entity]) throws -> Void) async throws
+    func fetchChanges(into session: Database<Self>.Session) async throws
+    func sendChanges(from session: Database<Self>.Session) async throws
 }
 
 let database = try Database(for: Note.self, server: NotesServer())
 try await database.sync()
 ```
 
-- `Token` is the server's bookmark, such as a `Date` or a cursor per zone. The database stores it in the same
-  transaction as the page it covers, so a sync that stops partway resumes where it left off.
-- `fetch` saves each page with `page.save(entities, removing: ids, through: token)`. A server that learns of a removed
-  zone from its fetch calls `page.remove(zone:)`.
-- `encode` turns a pending row into the server's entities. A row whose `json` is `nil` is a removal. `reading` gives
-  read-only access to other stored values, such as to follow a relationship.
-- `decode` turns an entity back into rows, with no access to the database, so entities decode the same in any order.
-- `send` uploads entities and hands back each batch the server saved. A row is confirmed when an entity for it comes
-  back, with the new tag. A row the server leaves out stays pending.
-- A server that keeps JSON leaves `Entity` as `Database.Row`, whose `encode` and `decode` pass rows through.
-- A server with accounts answers `account`. When it changes, `sync` removes everything before fetching. A server with
-  `Account == Never` keeps the default, which is always `nil`.
-- A server with zones lists them in `allZones`. `sync` asks before fetching and again after sending, and removes each
-  zone the last list had but the new one lacks. A zone never listed is never removed, so the default, an empty list,
-  removes nothing. A server whose zone is `DefaultZone` keeps the default `[.default]`.
+A `Session` is what a server sees of the database. The app never gets one. Each method is the database's own:
+
+- `token()` is the token last saved, and `save(_ rows:through:)` saves a page of rows with the token that covers it,
+  together, so a sync that stops partway resumes where it left off. A row whose `json` is `nil` is a removal.
+- `pending()` is every change not yet confirmed, and `confirm(_ rows:)` confirms each row as it was sent, with the
+  server's new tag. A row the server leaves out stays pending and is sent again next sync.
+- `json(for:)` reads another stored value, such as to follow a relationship while sending.
+- `follow(account:)` removes everything when the signed-in account differs from the last one.
+- `follow(zones:)` removes each zone the last list had but the new one lacks. A zone never listed is never removed.
+- `remove(zone:)` removes a zone the server reports deleted, and `removeAll(keepingValues:)` handles a server whose
+  copy was wiped.
+
+A server converts between rows and its own format, such as `CKRecord`, itself. It may keep its session, such as to
+save changes a sync engine delivers between syncs.
 
 A server whose `Token` is `Never`, the default, has nothing to fetch or send, so `sync()` on its database does nothing.
-`Server.Zone` is shorthand for `Server.Identifier.Zone`, except in a `where` clause, which needs the full name,, and `DatabaseIdentifier<Zone>` names an identifier by its zone.
+`Server.Zone` is shorthand for `Server.Identifier.Zone`, except in a `where` clause, which needs the full name.
 Overlapping calls to `sync()` share work: while one runs, every new call waits for the one run queued after it.
 
 ### CloudKit's public database
@@ -161,8 +155,8 @@ try await server.remove(zone: "work")   // on the server, and on every device at
 Each zone is its own CouchDB database: `swiftdb_default` for the default zone, and `swiftdb-` followed by the name in
 lowercase base32 for each named one. Each value is a document named `<type>:<id as JSON>`, with the value's JSON in a
 `json` field and its `_rev` as the tag, so an upload made against an older revision is refused and merged on the next
-sync. `allZones` lists its databases, so one that disappears from the server is removed on every device, and the token
-holds each database's `last_seq`. CI runs two devices against a real CouchDB server on Linux.
+sync. Each sync lists its databases with `follow(zones:)`, so one that disappears from the server is removed on every
+device, and the token holds each database's `last_seq`. CI runs two devices against a real CouchDB server on Linux.
 
 `Database` is a `Sendable` class whose calls are synchronous except `sync()`. A `Mutex` gives one caller at a time
 exclusive use of the connection, so it can be shared across threads and tasks.
