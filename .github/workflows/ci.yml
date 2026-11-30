@@ -9,6 +9,17 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     container: swift:6.4
+    # A CouchDB server for CouchSyncServer's end-to-end tests, reached from the job's container as `couchdb`.
+    services:
+      couchdb:
+        image: couchdb:3
+        env:
+          COUCHDB_USER: swiftdb
+          COUCHDB_PASSWORD: swiftdb-ci-password
+    env:
+      COUCHDB_URL: http://couchdb:5984
+      COUCHDB_USER: swiftdb
+      COUCHDB_PASSWORD: swiftdb-ci-password
     steps:
       - uses: actions/checkout@v4
       - run: apt-get update && apt-get install -y libsqlite3-dev

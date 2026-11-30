@@ -300,20 +300,50 @@ struct SaveTests {
         #expect(try database.row("3").value == json(#"{"id":"3","title":7,"views":"many"}"#))
     }
 
-    @Test func mergesAServerValueOfAnotherShapeWithLocalChanges() throws {
+    @Test func aServerValueOfAnotherShapeReplacesLocalChanges() throws {
         let database = try Database(for: [Post.self], root: nil)
+        try database.seed(synced: #"{"id":"1","title":"A","views":10}"#, local: #"{"id":"1","title":"B","views":12}"#, type: "Post")
+        // A newer version made `views` text: merging would upload our number over it.
+        try database.save(server: [server(#"{"id":"1","title":"A","views":"many"}"#, type: "Post", tag: tag)])
+        let row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":"A","views":"many"}"#))
+        #expect(row.revert == nil)
+        #expect(row.tag == "010203")
+        #expect(try database.pending(in: .default).isEmpty)
+    }
+
+    @Test func aServerValueMissingADeclaredKeyReplacesLocalChanges() throws {
+        let database = try Database(for: [Post.self], root: nil)
+        try database.seed(synced: #"{"id":"1","title":"A","views":10}"#, local: #"{"id":"1","title":"B","views":10}"#, type: "Post")
+        try database.save(server: [server(#"{"id":"1","title":"A"}"#, type: "Post", tag: tag)])
+        let row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":"A"}"#))
+        #expect(row.revert == nil)
+    }
+
+    @Test func aServerValueOfAnotherShapeReplacesALocalDeletion() throws {
+        let database = try Database(for: [Post.self], root: nil)
+        try database.seed(synced: #"{"id":"1","title":"A","views":10}"#, local: nil, type: "Post")
+        try database.save(server: [server(#"{"id":"1","title":7,"views":10}"#, type: "Post", tag: tag)])
+        let row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":7,"views":10}"#))
+        #expect(row.revert == nil)
+    }
+
+    @Test func undeclaredKeysStillMergeWithLocalChanges() throws {
+        let database = try Database(for: [Post.self], root: nil)
+        try database.seed(synced: #"{"id":"1","title":"A","views":10}"#, local: #"{"id":"1","title":"B","views":10}"#, type: "Post")
+        try database.save(server: [server(#"{"id":"1","title":"A","views":10,"color":"red"}"#, type: "Post", tag: tag)])
+        let row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":"B","views":10,"color":"red"}"#))
+        #expect(row.revert != nil)
+    }
+
+    @Test func anUnregisteredTypeAlwaysMerges() throws {
+        let database = try Database(root: nil)
         try database.seed(synced: #"{"id":"1","title":"A","views":10}"#, local: #"{"id":"1","title":"B","views":10}"#, type: "Post")
         try database.save(server: [server(#"{"id":"1","title":"A","views":"many"}"#, type: "Post", tag: tag)])
         #expect(try database.row("1").value == json(#"{"id":"1","title":"B","views":"many"}"#))
-    }
-
-    @Test func conflictsOverAFieldOfAnotherShapeStillSave() throws {
-        let database = try Database(for: [Post.self], root: nil)
-        try database.seed(synced: #"{"id":"1","title":"A","views":10}"#, local: #"{"id":"1","title":"B","views":12}"#, type: "Post")
-        try database.save(server: [server(#"{"id":"1","title":"A","views":"many"}"#, type: "Post", tag: tag)])
-        let value = try #require(database.row("1").value)
-        #expect(value["title"] == "B")
-        #expect(value["views"] == 12 || value["views"] == "many")
     }
 
     @Test func mergesWithAValueCreatedLocallyThatNeverSynced() throws {
@@ -337,6 +367,15 @@ struct SaveTests {
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B"}"#) && row.tag == "09")
         #expect(try database.execute(#"SELECT key FROM "values" WHERE key = '2'"#).isEmpty)
+    }
+
+    @Test func serverRemovalKeepsAValueTheServerNeverHad() throws {
+        let database = try Database(root: nil)
+        try database.save([.insert(Note(id: "1", title: "New"))])
+        try database.save(server: [.remove(type: "Note", key: "1", store: .default)])
+        let row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":"New"}"#))
+        #expect(try synced(row) == .null)
     }
 
     @Test func serverRemovalOfAMissingValueDoesNothing() throws {
@@ -459,6 +498,32 @@ struct SaveTests {
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B","color":"red"}"#))
         #expect(try synced(row) == json(#"{"id":"1","title":"A","color":"red"}"#))
+    }
+
+    @Test func appSavesOverAValueItCannotReadAreIgnored() throws {
+        let database = try Database(for: [Note.self], root: nil)
+        try database.save(server: [server(#"{"id":"1","title":7,"color":"red"}"#, tag: tag)])
+        try database.save([.insert(Note(id: "1", title: "B"))])
+        try database.save([.insert(Note(id: "1", title: "C"))])
+        let row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":7,"color":"red"}"#))
+        #expect(row.revert == nil)
+        #expect(try database.pending(in: .default).isEmpty)
+    }
+
+    @Test func appRemovalsOfAValueItCannotReadStillApply() throws {
+        let database = try Database(for: [Note.self], root: nil)
+        try database.save(server: [server(#"{"id":"1","title":7}"#, tag: tag)])
+        try database.save([.remove(Note.self, id: "1")])
+        #expect(try database.row("1").value == nil)
+        #expect(try database.pending(in: .default).count == 1)
+    }
+
+    @Test func appSavesOverAnUnregisteredValueStillApply() throws {
+        let unregistered = try Database(root: nil)
+        try unregistered.save(server: [server(#"{"id":"1","title":7}"#, tag: tag)])
+        try unregistered.save([.insert(Note(id: "1", title: "B"))])
+        #expect(try unregistered.row("1").value == json(#"{"id":"1","title":"B"}"#))
     }
 
     @Test func unregisteredAppTypesReplaceTheWholeValue() throws {
