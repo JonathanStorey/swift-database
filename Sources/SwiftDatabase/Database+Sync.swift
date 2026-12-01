@@ -69,13 +69,13 @@ extension Database {
         }
 
         /// The pending row for each of `ids`, leaving out those with no `revert`.
-        public func fetch(pending ids: some Collection<Server.Identifier>) throws(Error) -> [Row] {
+        public func fetch(pending ids: some Collection<Row.ID>) throws(Error) -> [Row] {
             try open().fetch(pending: ids)
         }
 
         /// The stored row for `id`, or `nil` when there is none, such as to follow a relationship while sending. Its
         /// `json` is `nil` for a local removal.
-        public func fetch(id: Server.Identifier) throws(Error) -> Row? {
+        public func fetch(id: Row.ID) throws(Error) -> Row? {
             try open().fetch(id: id)
         }
 
@@ -216,13 +216,13 @@ extension Database.Session {
 
         /// Sets `value` back to the base and `revert` to `NULL`, keeping the `tag`, such as after the server refused
         /// the change for good. A row that never synced is deleted.
-        public mutating func revert(id: Server.Identifier) {
+        public mutating func revert(id: Row.ID) {
             operations.append(.revert(id))
         }
 
         /// Deletes the row the server removed, even one with pending changes, unless the server never had it, such as
         /// one created here since our own removal was sent.
-        public mutating func delete(id: Server.Identifier) {
+        public mutating func delete(id: Row.ID) {
             operations.append(.delete(id))
         }
 
@@ -254,7 +254,7 @@ extension Database.Session {
         ///
         /// The bytes are the server's own, such as an error code. Any other write to the row clears them, such as the
         /// app saving the value again, so a server can skip a row with an error until it changes.
-        public mutating func save(error: Data?, for id: Server.Identifier) {
+        public mutating func save(error: Data?, for id: Row.ID) {
             operations.append(.error(error, id: id))
         }
 
@@ -270,13 +270,13 @@ extension Database.Session {
     enum Operation: Sendable {
         case merge(Database.Row)
         case rebase(Database.Row)
-        case revert(Server.Identifier)
-        case delete(Server.Identifier)
+        case revert(Row.ID)
+        case delete(Row.ID)
         case rebaseZone(Server.Zone)
         case deleteZone(Server.Zone)
         case rebaseAll
         case deleteAll
-        case error(Data?, id: Server.Identifier)
+        case error(Data?, id: Row.ID)
         case token(Server.Token?, key: String)
     }
 }

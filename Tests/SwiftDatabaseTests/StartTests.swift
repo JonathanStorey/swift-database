@@ -5,7 +5,7 @@ import Testing
 
 /// A server that starts like a sync engine: it keeps its session, observes it, and fails to start while `failing`.
 private final class StartingServer: SyncableServer {
-    typealias Identifier = RecordID<String?>
+    typealias Zone = String?
     typealias Token = Int
     struct Failure: Error {}
 

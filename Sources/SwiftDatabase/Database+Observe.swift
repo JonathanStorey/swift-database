@@ -5,7 +5,7 @@ extension Database {
     /// Changes the database committed together: the values saved or removed, and who made them.
     public struct Transaction: Sendable {
         /// Every value saved or removed.
-        public let ids: Set<Server.Identifier>
+        public let ids: Set<Row.ID>
         /// Who made the changes: `nil` for the app, or the server's type name, such as `"CouchSyncServer"`.
         public let author: String?
     }
@@ -42,9 +42,9 @@ extension Database {
     /// Runs `body` in one SQLite transaction while holding the connection, then hands each observer the identifiers
     /// `body` collected, made by `author`, and returns what `body` returns.
     @discardableResult
-    func write<Result: Sendable>(by author: String?, _ body: @Sendable (borrowing Connection, inout Set<Server.Identifier>) throws(Error) -> Result) throws(Error) -> Result {
+    func write<Result: Sendable>(by author: String?, _ body: @Sendable (borrowing Connection, inout Set<Row.ID>) throws(Error) -> Result) throws(Error) -> Result {
         try connection.withLock { (connection) throws(Error) -> Result in
-            var ids: Set<Server.Identifier> = []
+            var ids: Set<Row.ID> = []
             let result = try connection.transaction { (connection) throws(Error) -> Result in
                 try body(connection, &ids)
             }

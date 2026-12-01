@@ -15,7 +15,7 @@ import Versioning
 /// Each zone's feed position is a token saved under its database's name, so removing a zone's CouchDB database, such
 /// as with `remove(zone:)`, removes that zone on every device at its next sync.
 public struct CouchSyncServer: SyncableServer {
-    public typealias Identifier = RecordID<String?>
+    public typealias Zone = String?
     /// Where one CouchDB database's changes feed left off, saved under the database's name.
     public typealias Token = String
 
@@ -211,7 +211,7 @@ extension CouchSyncServer {
     }
 
     /// The document id for `id`: `<type>:<id as JSON>`, with sorted keys.
-    static func documentID(for id: Identifier) -> String {
+    static func documentID(for id: Database<Self>.Row.ID) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let json = (try? encoder.encode(id.id)).map { String(decoding: $0, as: UTF8.self) } ?? "null"
@@ -224,7 +224,7 @@ extension CouchSyncServer {
         guard !result.id.hasPrefix("_"), let separator = result.id.firstIndex(of: ":"),
               let id = try? JSONDecoder().decode(JSONRepresentation.self, from: Data(result.id[result.id.index(after: separator)...].utf8))
         else { return nil }
-        let identifier = Identifier(type: String(result.id[..<separator]), id: id, zone: zone)
+        let identifier = Database<Self>.Row.ID(type: String(result.id[..<separator]), id: id, zone: zone)
         if result.deleted == true || result.doc?.deleted == true {
             return Database<Self>.Row(id: identifier, json: nil, tag: nil)
         }

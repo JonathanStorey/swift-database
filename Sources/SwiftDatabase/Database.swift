@@ -6,7 +6,7 @@ public import Versioning
 
 /// A SQLite database that stores Swift values and syncs them with `Server`.
 ///
-/// Every value is kept in one file, under the JSON text of its server's `Identifier`. `LocalDatabase` never syncs.
+/// Every value is kept in one file, under the JSON text of its `Row.ID`. `LocalDatabase` never syncs.
 ///
 /// Every call is synchronous except `sync()`. A `Mutex` gives one caller at a time exclusive use of the connection,
 /// so a `Database` can be shared freely across threads and tasks.
@@ -102,7 +102,7 @@ extension Database {
 
     /// One stored value, as the database hands it to a server and a server hands it back.
     public struct Row: Identifiable, Sendable, Hashable {
-        public let id: Server.Identifier
+        public let id: ID
         /// The value encoded as JSON, or `nil` for a removal.
         public let json: Data?
         /// Opaque bytes from the server, such as an eTag or sync metadata, or `nil` when there are none.
@@ -111,7 +111,7 @@ extension Database {
         /// but the server's next `save(error:for:)` clears it.
         public let error: Data?
 
-        public init(id: Server.Identifier, json: Data?, tag: Data?, error: Data? = nil) {
+        public init(id: ID, json: Data?, tag: Data?, error: Data? = nil) {
             self.id = id
             self.json = json
             self.tag = tag

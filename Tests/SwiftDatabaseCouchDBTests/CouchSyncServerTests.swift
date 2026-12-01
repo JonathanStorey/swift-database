@@ -59,26 +59,26 @@ struct CouchMappingTests {
     }
 
     @Test func aDocumentIDIsTheTypeAndTheIDAsJSON() {
-        #expect(CouchSyncServer.documentID(for: RecordID<String?>(type: "Note", id: "a:b", zone: nil)) == #"Note:"a:b""#)
-        #expect(CouchSyncServer.documentID(for: RecordID<String?>(type: "Note", id: 7, zone: "work")) == "Note:7")
-        let compound = RecordID<String?>(type: "Note", id: ["b": 1, "a": 2], zone: nil)
+        #expect(CouchSyncServer.documentID(for: Row.ID(type: "Note", id: "a:b", zone: nil)) == #"Note:"a:b""#)
+        #expect(CouchSyncServer.documentID(for: Row.ID(type: "Note", id: 7, zone: "work")) == "Note:7")
+        let compound = Row.ID(type: "Note", id: ["b": 1, "a": 2], zone: nil)
         #expect(CouchSyncServer.documentID(for: compound) == #"Note:{"a":2,"b":1}"#)
     }
 
     @Test func aDocumentIsARowWithItsRevisionAsTag() throws {
         let result = try decode(#"{"id":"Note:\"a:b\"","doc":{"_id":"Note:\"a:b\"","_rev":"2-x","json":"{\"id\":\"a:b\"}"}}"#)
         let row = CouchSyncServer.row(from: result, in: nil)
-        #expect(row == Row(id: RecordID<String?>(type: "Note", id: "a:b", zone: nil), json: Data(#"{"id":"a:b"}"#.utf8), tag: Data("2-x".utf8)))
+        #expect(row == Row(id: Row.ID(type: "Note", id: "a:b", zone: nil), json: Data(#"{"id":"a:b"}"#.utf8), tag: Data("2-x".utf8)))
     }
 
     @Test func aDocumentTakesTheZoneOfItsDatabase() throws {
         let result = try decode(#"{"id":"Note:\"1\"","doc":{"_rev":"1-a","_id":"x","json":"{}"}}"#)
-        #expect(CouchSyncServer.row(from: result, in: "work")?.id == RecordID(type: "Note", id: "1", zone: "work"))
+        #expect(CouchSyncServer.row(from: result, in: "work")?.id == Row.ID(type: "Note", id: "1", zone: "work"))
     }
 
     @Test func aDeletedDocumentIsARemoval() throws {
         let result = try decode(#"{"id":"Note:\"1\"","deleted":true,"doc":{"_id":"Note:\"1\"","_rev":"3-y","_deleted":true}}"#)
-        #expect(CouchSyncServer.row(from: result, in: nil) == Row(id: RecordID<String?>(type: "Note", id: "1", zone: nil), json: nil, tag: nil))
+        #expect(CouchSyncServer.row(from: result, in: nil) == Row(id: Row.ID(type: "Note", id: "1", zone: nil), json: nil, tag: nil))
     }
 
     @Test func designAndForeignDocumentsBringNothing() throws {
@@ -147,7 +147,7 @@ private struct Couch {
     /// over its current revision.
     func overwrite(_ type: String, key: String, json: String) async throws {
         let database = CouchSyncServer.databaseName(for: nil)
-        let id = CouchSyncServer.documentID(for: RecordID(type: type, id: key, zone: nil))
+        let id = CouchSyncServer.documentID(for: Row.ID(type: type, id: key, zone: nil))
         let current = try JSONSerialization.jsonObject(with: try await send("GET", database, id).data) as? [String: Any]
         let document: [String: Any] = ["_id": id, "_rev": try #require(current?["_rev"] as? String), "json": json]
         let status = try await send("PUT", database, id, body: try JSONSerialization.data(withJSONObject: document)).status
@@ -156,7 +156,7 @@ private struct Couch {
 
     /// The JSON the server holds for `key` of `type` in the default zone.
     func json(_ type: String, key: String) async throws -> [String: Any]? {
-        let id = CouchSyncServer.documentID(for: RecordID(type: type, id: key, zone: nil))
+        let id = CouchSyncServer.documentID(for: Row.ID(type: type, id: key, zone: nil))
         let document = try JSONSerialization.jsonObject(with: try await send("GET", CouchSyncServer.databaseName(for: nil), id).data) as? [String: Any]
         guard let text = document?["json"] as? String else { return nil }
         return try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
@@ -243,7 +243,7 @@ struct CouchSyncServerTests {
         let a = try couch.device()
         try a.save(Note(id: "1", title: "A"))
         try await a.sync()
-        let stale = Row(id: RecordID<String?>(type: "Note", id: "1", zone: nil), json: Data(#"{"id":"1","title":"Old"}"#.utf8), tag: Data("1-stale".utf8))
+        let stale = Row(id: Row.ID(type: "Note", id: "1", zone: nil), json: Data(#"{"id":"1","title":"Old"}"#.utf8), tag: Data("1-stale".utf8))
         let accepted = try await couch.server.upload([stale][...], to: CouchSyncServer.databaseName(for: nil))
         #expect(accepted.isEmpty)
     }

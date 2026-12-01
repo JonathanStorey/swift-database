@@ -28,7 +28,8 @@ private struct Memo: Codable, Identifiable, Equatable {
 /// only when it carries the record's current version, and a fetch reports every insertion and deletion since a
 /// sequence number.
 private final class FakeCloud: SyncableServer {
-    typealias Identifier = RecordID<String?>
+    typealias Zone = String?
+    typealias Identifier = Database<FakeCloud>.Row.ID
     typealias Token = Int
     typealias Row = Database<FakeCloud>.Row
 
@@ -102,7 +103,7 @@ private final class FakeCloud: SyncableServer {
 
     /// The server's live value for `key` of `type` in `zone`, or `nil` when missing or deleted.
     func value(_ key: String, type: String = "Memo", in zone: String? = nil) -> JSONRepresentation? {
-        state.withLock { $0.records[RecordID(type: type, id: key, zone: zone)]?.json }.flatMap(JSONRepresentation.init(data:))
+        state.withLock { $0.records[Identifier(type: type, id: key, zone: zone)]?.json }.flatMap(JSONRepresentation.init(data:))
     }
 }
 

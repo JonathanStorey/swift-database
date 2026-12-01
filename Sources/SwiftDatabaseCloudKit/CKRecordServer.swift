@@ -18,7 +18,7 @@ import Synchronization
 /// and its container, the Remote notifications background mode, and `CKSharingSupported` in its Info.plist to accept
 /// shares. Use one server, and one database, per container.
 public final class CKRecordServer: SyncableServer {
-    public typealias Identifier = RecordID<ZoneID?>
+    public typealias Zone = ZoneID?
     /// One engine's saved state, saved under its database's key: `"private"` or `"shared"`.
     public typealias Token = CKSyncEngine.State.Serialization
 
@@ -154,7 +154,7 @@ extension CKRecordServer {
         /// Each value iCloud refused for a reason that retrying will not fix. A change to a zone shared read-only is
         /// undone. Any other stays pending with the error's code saved in its row, and is tried again once the app
         /// saves it again.
-        public internal(set) var failures: [Identifier: CKError] = [:]
+        public internal(set) var failures: [Database<CKRecordServer>.Row.ID: CKError] = [:]
 
         /// The databases fetching and sending: `"private"` or `"shared"`.
         var fetching: Set<String> = []

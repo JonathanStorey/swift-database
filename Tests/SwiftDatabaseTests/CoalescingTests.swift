@@ -6,7 +6,7 @@ import Versioning
 
 /// A server whose first fetch waits until the test opens it, so other syncs arrive while it runs.
 private final class SlowServer: SyncableServer {
-    typealias Identifier = RecordID<String?>
+    typealias Zone = String?
     typealias Token = Int
     typealias Row = Database<SlowServer>.Row
     struct Failure: Error {}

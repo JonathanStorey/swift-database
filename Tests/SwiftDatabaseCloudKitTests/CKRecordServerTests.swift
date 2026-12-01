@@ -12,8 +12,8 @@ struct CKRecordServerTests {
     let json = Data(#"{"id":"42","title":"A"}"#.utf8)
     let files = FileManager.default.temporaryDirectory.appending(path: "CKRecordServerTests-\(UUID().uuidString)")
 
-    func id(_ key: String = "42", in zone: CKRecordServer.ZoneID? = nil) -> CKRecordServer.Identifier {
-        CKRecordServer.Identifier(type: "Note", id: key, zone: zone)
+    func id(_ key: String = "42", in zone: CKRecordServer.ZoneID? = nil) -> Row.ID {
+        Row.ID(type: "Note", id: key, zone: zone)
     }
 
     @Test func theDefaultZoneIsTheUsersOwnSwiftDatabaseZone() {

@@ -48,20 +48,22 @@ itself to update the UI.
 syncs. Every value lives in one SQLite file, `file: nil` keeps it in memory, and `Database.defaultFile` is
 `<Server>.sqlite` in a `Database` folder in Application Support.
 
-Each value is stored under its server's `Identifier`, written as JSON with sorted keys and no `null` fields, such as
-`{"id":"42","type":"Note"}`. The identifier's `type` and `zone` are indexed. Because a `nil` field reads the same as a
-missing one, an identifier type may gain optional fields without losing what is stored.
+Each value is stored under its `Row.ID`, its type's name, its `Identifiable.id` and its zone, written as JSON with sorted
+keys and no `null` fields, such as `{"id":"42","type":"Note"}`. Its `type` and `zone` are indexed. Because a `nil` zone
+reads the same as a missing one, a server may move from `DefaultZone` to an optional zone without losing what is
+stored.
 
 Each registered type's `JSONSchema` is kept in memory. A stored value the current type cannot decode is fetched as
 missing.
 
 ### Zones
 
-Every identifier has a `zone`, a group of values a server keeps, shares and removes together. Its type, `Zone`, decides
-how an app names one:
+Every value has a `zone`, a group of values a server keeps, shares and removes together. The server's `Zone` type
+decides how an app names one, and anything else the server needs in an address, such as a CloudKit zone's owner, goes
+inside it:
 
 - `DefaultZone`, an enum whose only case is `.default`, means a server without zones. It is stored as absent.
-- An optional zone, such as `String?`, has a default zone, `nil`. `Local` and `CouchSyncServer` use `RecordID<String?>`.
+- An optional zone, such as `String?`, has a default zone, `nil`. `Local` and `CouchSyncServer` use `String?`.
 - Any other zone, such as `String`, must always be named.
 
 Every call takes `in zone:`, and a database whose zone is `DefaultZone` or optional also has each call without it, for
@@ -102,7 +104,7 @@ A server conforms to `SyncableServer` and owns how it syncs. `sync()` calls `fet
 
 ```swift
 public protocol SyncableServer: Sendable {
-    associatedtype Identifier: DatabaseIdentifier
+    associatedtype Zone: Hashable & Codable & Sendable = DefaultZone
     associatedtype Token: Codable & Sendable = Never
 
     func start(session: Database<Self>.Session) async throws          // default: does nothing
@@ -155,7 +157,6 @@ its session to save what arrives between syncs, and call `session.observe` to he
 `DatabaseError.closed`.
 
 A server whose `Token` is `Never`, the default, has nothing to fetch or send, so `sync()` on its database does nothing.
-`Server.Zone` is shorthand for `Server.Identifier.Zone`, except in a `where` clause, which needs the full name.
 Overlapping calls to `sync()` share work: while one runs, every new call waits for the one run queued after it.
 
 ### CloudKit's public database

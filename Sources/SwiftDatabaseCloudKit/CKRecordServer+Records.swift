@@ -25,7 +25,7 @@ extension CKRecordServer {
 
     /// The record ID for `id`: `<type>:<id as JSON>` in its zone, since record names are unique across every record
     /// type in a zone.
-    static func recordID(for id: Identifier) -> CKRecord.ID {
+    static func recordID(for id: Row.ID) -> CKRecord.ID {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let json = (try? encoder.encode(id.id)).map { String(decoding: $0, as: UTF8.self) } ?? "null"
@@ -33,12 +33,12 @@ extension CKRecordServer {
     }
 
     /// The identifier `recordID` names, or `nil` when it is not one of ours, such as a zone's share.
-    static func identifier(for recordID: CKRecord.ID) -> Identifier? {
+    static func identifier(for recordID: CKRecord.ID) -> Row.ID? {
         let name = recordID.recordName
         guard let separator = name.firstIndex(of: ":"),
               let id = try? JSONDecoder().decode(JSONRepresentation.self, from: Data(name[name.index(after: separator)...].utf8))
         else { return nil }
-        return Identifier(type: String(name[..<separator]), id: id, zone: zone(for: recordID.zoneID))
+        return Row.ID(type: String(name[..<separator]), id: id, zone: zone(for: recordID.zoneID))
     }
 
     /// The row `record` brings: its JSON, from its `json` field or its `jsonAsset` file, with its system fields as

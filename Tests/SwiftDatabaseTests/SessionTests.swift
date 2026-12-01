@@ -5,7 +5,7 @@ import Testing
 
 /// A server with a token per key, as a server with several cursors keeps them.
 struct KeyedServer: SyncableServer {
-    typealias Identifier = RecordID<String?>
+    typealias Zone = String?
     typealias Token = Int
 
     func fetchChanges(into session: Database<KeyedServer>.Session) async throws {}
@@ -14,8 +14,8 @@ struct KeyedServer: SyncableServer {
 
 private typealias Row = Database<KeyedServer>.Row
 
-private func id(_ key: String, in zone: String? = nil) -> RecordID<String?> {
-    RecordID(type: "Note", id: key, zone: zone)
+private func id(_ key: String, in zone: String? = nil) -> Database<KeyedServer>.Row.ID {
+    Database<KeyedServer>.Row.ID(type: "Note", id: key, zone: zone)
 }
 
 private func row(_ key: String, _ title: String, tag: UInt8, in zone: String? = nil) -> Row {
@@ -67,7 +67,7 @@ struct SessionTests {
         try session.transaction { $0.merge(row: row("3", "C", tag: 7)) }
         try database.save([Note(id: "1", title: "A"), Note(id: "2", title: "B")])
         #expect(try session.fetch(pending: [id("1"), id("3")]).map(\.id) == [id("1")])
-        #expect(try session.fetch(pending: [RecordID<String?>]()).isEmpty)
+        #expect(try session.fetch(pending: [Database<KeyedServer>.Row.ID]()).isEmpty)
         #expect(try session.fetch(id: id("3"))?.tag == Data([7]))
         #expect(try session.fetch(id: id("9")) == nil)
     }
@@ -199,7 +199,7 @@ struct SessionTests {
     }
 
     @Test func aBatchIsObservedOnceAndARebaseNotAtAll() throws {
-        let seen = Mutex<[Set<RecordID<String?>>]>([])
+        let seen = Mutex<[Set<Database<KeyedServer>.Row.ID>]>([])
         let observer = database.observe { transaction in seen.withLock { $0.append(transaction.ids) } }
         try database.save(Note(id: "1", title: "A"))
         let sent = try session.pending()

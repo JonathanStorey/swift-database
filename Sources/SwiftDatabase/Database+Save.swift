@@ -79,7 +79,7 @@ extension Database {
     /// The value of `type` with `id` in `zone`, or `nil` when there is none, it was removed, or `type` cannot read
     /// it.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) throws(Error) -> T? where T.ID: Codable & Sendable {
-        let identifier = Server.Identifier(type: String(describing: type), id: id, zone: zone)
+        let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
         let text = try execute(#"SELECT value FROM "values" WHERE id = ?"#, [identifier.text]).first?.first ?? nil
         guard let text else { return nil }
         do { return try JSONDecoder().decode(type, from: Data(text.utf8)) } catch {
@@ -110,13 +110,13 @@ extension Database {
     /// Moves the base of each row matching `condition` to nothing: its tag is dropped and its value is pending as
     /// new, and each local removal or unreadable value among them is deleted, since the server has nothing left for
     /// it, adding those to `ids`.
-    private func rebase(where condition: String, _ arguments: [(any Sendable)?], in connection: borrowing Connection, changing ids: inout Set<Server.Identifier>) throws(Error) {
+    private func rebase(where condition: String, _ arguments: [(any Sendable)?], in connection: borrowing Connection, changing ids: inout Set<Row.ID>) throws(Error) {
         for columns in try connection.execute(#"SELECT id, value FROM "values" WHERE "# + condition, arguments) {
             guard let key = columns[0] else { continue }
             guard let current = Stored(value: columns[1], revert: nil).current, current != .null else {
                 if columns[1] != nil { log("\(key) unreadable value removed") }
                 try connection.delete(key)
-                if let id = Server.Identifier(text: key) { ids.insert(id) }
+                if let id = Row.ID(text: key) { ids.insert(id) }
                 continue
             }
             try connection.replace(key, tag: nil, value: columns[1], revert: JSONRepresentation.null.difference(from: current).text)
@@ -124,13 +124,13 @@ extension Database {
     }
 
     /// Deletes each row matching `condition`, adding them to `ids`.
-    private func delete(where condition: String, _ arguments: [(any Sendable)?], in connection: borrowing Connection, changing ids: inout Set<Server.Identifier>) throws(Error) {
-        ids.formUnion(try connection.execute(#"SELECT id FROM "values" WHERE "# + condition, arguments).compactMap { $0[0].flatMap(Server.Identifier.init(text:)) })
+    private func delete(where condition: String, _ arguments: [(any Sendable)?], in connection: borrowing Connection, changing ids: inout Set<Row.ID>) throws(Error) {
+        ids.formUnion(try connection.execute(#"SELECT id FROM "values" WHERE "# + condition, arguments).compactMap { $0[0].flatMap(Row.ID.init(text:)) })
         try connection.execute(#"DELETE FROM "values" WHERE "# + condition, arguments)
     }
 
     /// Sets the value of `id` back to its base, or deletes it when it never synced, and returns whether it changed.
-    private func revert(_ id: Server.Identifier, in connection: borrowing Connection) throws(Error) -> Bool {
+    private func revert(_ id: Row.ID, in connection: borrowing Connection) throws(Error) -> Bool {
         let key = id.text
         guard let stored = try connection.stored(key), stored.revert != nil else { return false }
         guard let synced = stored.synced else {
@@ -152,7 +152,7 @@ extension Database {
     }
 
     /// `ids` as one JSON array of their stored text, for SQLite's `json_each`.
-    private static func list(_ ids: some Collection<Server.Identifier>) -> String {
+    private static func list(_ ids: some Collection<Row.ID>) -> String {
         JSONRepresentation(identifier: ids.map(\.text)).text
     }
 
@@ -276,7 +276,7 @@ extension Database {
 
     /// Removes a value the server removed, even one with unsynced changes, unless the server never had it: a value
     /// created locally since, such as after our own removal came back, has nothing on the server to remove.
-    private func removeFromServer(_ id: Server.Identifier, in connection: borrowing Connection) throws(Error) {
+    private func removeFromServer(_ id: Row.ID, in connection: borrowing Connection) throws(Error) {
         let key = id.text
         if let stored = try connection.stored(key), stored.value != nil, stored.revert != nil, stored.synced == .null {
             return
@@ -340,13 +340,13 @@ extension Database {
     }
 
     /// The change for each of `ids` the server has not confirmed, leaving out those with none.
-    func fetch(pending ids: some Collection<Server.Identifier>) throws(Error) -> [Row] {
+    func fetch(pending ids: some Collection<Row.ID>) throws(Error) -> [Row] {
         guard !ids.isEmpty else { return [] }
         return try rows(where: "revert IS NOT NULL AND id IN (SELECT value FROM json_each(?))", [Self.list(ids)])
     }
 
     /// The stored row for `id`, or `nil` when there is none.
-    func fetch(id: Server.Identifier) throws(Error) -> Row? {
+    func fetch(id: Row.ID) throws(Error) -> Row? {
         try rows(where: "id = ?", [id.text]).first
     }
 
@@ -359,7 +359,7 @@ extension Database {
             """#, arguments)
         return rows.compactMap { columns -> Row? in
             guard let key = columns[0] else { return nil }
-            guard let id = Server.Identifier(text: key) else {
+            guard let id = Row.ID(text: key) else {
                 log("\(key) unreadable identifier, left out")
                 return nil
             }
@@ -373,7 +373,7 @@ extension Database {
     ///
     /// Whatever the value holds beyond the new base, such as an edit the app made while the upload was in flight,
     /// stays pending against it, so it is sent next and never merged twice.
-    private func rebase(_ row: Row, in connection: borrowing Connection, changing ids: inout Set<Server.Identifier>) throws(Error) -> Bool {
+    private func rebase(_ row: Row, in connection: borrowing Connection, changing ids: inout Set<Row.ID>) throws(Error) -> Bool {
         let key = row.id.text
         // The new base: the JSON, or nothing.
         let base: JSONRepresentation
@@ -416,7 +416,7 @@ extension Database {
     }
 
     /// Reports a problem with one value, in the form `{"id":"42","type":"Item"} message`.
-    func log(_ message: String, for id: Server.Identifier) {
+    func log(_ message: String, for id: Row.ID) {
         log("\(id.text) \(message)")
     }
 
@@ -437,16 +437,16 @@ extension Database.Row {
     init<T: Codable & Identifiable>(_ value: T, zone: Server.Zone) where T.ID: Codable & Sendable {
         let json: Data
         do { json = try JSONEncoder().encode(value) } catch { preconditionFailure("Cannot encode \(T.self): \(error)") }
-        self.init(id: Server.Identifier(type: String(describing: T.self), id: value.id, zone: zone), json: json, tag: nil)
+        self.init(id: Row.ID(type: String(describing: T.self), id: value.id, zone: zone), json: json, tag: nil)
     }
 
     /// A row from the app that removes the value of `type` with `id` from `zone`.
     init<T: Identifiable>(removing type: T.Type, id: T.ID, zone: Server.Zone) where T.ID: Codable & Sendable {
-        self.init(id: Server.Identifier(type: String(describing: type), id: id, zone: zone), json: nil, tag: nil)
+        self.init(id: Row.ID(type: String(describing: type), id: id, zone: zone), json: nil, tag: nil)
     }
 }
 
-extension Database where Server.Identifier.Zone: ExpressibleByNilLiteral {
+extension Database where Server.Zone: ExpressibleByNilLiteral {
     /// Saves `value` in the default zone.
     public func save<T: Codable & Identifiable>(_ value: T) throws(Error) where T.ID: Codable & Sendable {
         try save(value, in: nil)
@@ -473,7 +473,7 @@ extension Database where Server.Identifier.Zone: ExpressibleByNilLiteral {
     }
 }
 
-extension Database.Batch where Server.Identifier.Zone: ExpressibleByNilLiteral {
+extension Database.Batch where Server.Zone: ExpressibleByNilLiteral {
     /// Saves `value` in the default zone.
     public mutating func save<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
         save(value, in: nil)
@@ -495,7 +495,7 @@ extension Database.Batch where Server.Identifier.Zone: ExpressibleByNilLiteral {
     }
 }
 
-extension Database where Server.Identifier.Zone == DefaultZone {
+extension Database where Server.Zone == DefaultZone {
     /// Saves `value` in the default zone.
     public func save<T: Codable & Identifiable>(_ value: T) throws(Error) where T.ID: Codable & Sendable {
         try save(value, in: .default)
@@ -522,7 +522,7 @@ extension Database where Server.Identifier.Zone == DefaultZone {
     }
 }
 
-extension Database.Batch where Server.Identifier.Zone == DefaultZone {
+extension Database.Batch where Server.Zone == DefaultZone {
     /// Saves `value` in the default zone.
     public mutating func save<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
         save(value, in: .default)

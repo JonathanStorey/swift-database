@@ -5,8 +5,13 @@
 /// server needs. Anything else a server offers, such
 /// as deleting a zone or sharing one, is a method on the server's own type.
 public protocol SyncableServer: Sendable {
-    /// What the server calls one value, including its zone.
-    associatedtype Identifier: DatabaseIdentifier
+    /// What names a zone, a group of values the server keeps, shares and removes together, such as a CloudKit zone
+    /// with its owner.
+    ///
+    /// `DefaultZone`, the default, means a server without zones. An optional zone, such as `String?`, has a default
+    /// zone, `nil`, and any other zone, such as `String`, must always be named. Each value's address is a `Row.ID`:
+    /// its type's name, its `Identifiable.id` and its zone.
+    associatedtype Zone: Hashable & Codable & Sendable = DefaultZone
     /// The server's bookmark for what it has already fetched, such as a `Date` or a cursor.
     ///
     /// Only the server knows what it means. The database stores each one encoded under a key the server picks, such
@@ -38,9 +43,6 @@ public protocol SyncableServer: Sendable {
 }
 
 extension SyncableServer {
-    /// The server's zone, the zone of its identifier.
-    public typealias Zone = Identifier.Zone
-
     /// Nothing to start: the server works only when the database syncs.
     public func start(session: Database<Self>.Session) async throws {}
 }
@@ -55,7 +57,7 @@ extension SyncableServer where Token == Never {
 
 /// The server of a database that never syncs, with values grouped by optional zone names.
 public struct Local: SyncableServer {
-    public typealias Identifier = RecordID<String?>
+    public typealias Zone = String?
 
     public init() {}
 }

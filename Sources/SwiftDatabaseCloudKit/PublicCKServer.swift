@@ -14,7 +14,6 @@ import Versioning
 ///
 /// In the CloudKit Dashboard, mark `modificationDate` queryable and sortable for every record type, or fetching fails.
 public struct PublicCKServer: SyncableServer {
-    public typealias Identifier = RecordID<DefaultZone>
     /// The server's latest `modificationDate` the database has seen.
     public typealias Token = Date
 
@@ -91,7 +90,7 @@ extension PublicCKServer {
     static let fields: [CKRecord.FieldKey] = ["json", "isDeleted"]
 
     /// The record ID for `id`: `<type>:<id as JSON>`, since record names are unique across every record type.
-    static func recordID(for id: Identifier) -> CKRecord.ID {
+    static func recordID(for id: Database<Self>.Row.ID) -> CKRecord.ID {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let json = (try? encoder.encode(id.id)).map { String(decoding: $0, as: UTF8.self) } ?? "null"
@@ -105,7 +104,7 @@ extension PublicCKServer {
         guard name.hasPrefix(type + ":"),
               let id = try? JSONDecoder().decode(JSONRepresentation.self, from: Data(name.dropFirst(type.count + 1).utf8))
         else { return nil }
-        let identifier = Identifier(type: type, id: id, zone: .default)
+        let identifier = Database<Self>.Row.ID(type: type, id: id, zone: .default)
         if (record["isDeleted"] as? NSNumber)?.boolValue == true {
             return Database<Self>.Row(id: identifier, json: nil, tag: nil)
         }

@@ -6,7 +6,8 @@ import Versioning
 
 /// A server whose tokens count pages: token `n` covers the first `n` pages.
 private final class PagedServer: SyncableServer {
-    typealias Identifier = RecordID<String?>
+    typealias Zone = String?
+    typealias Identifier = Database<PagedServer>.Row.ID
     typealias Token = Int
     typealias Row = Database<PagedServer>.Row
     struct Failure: Error {}
@@ -53,7 +54,7 @@ private final class PagedServer: SyncableServer {
 /// It keeps the account last synced as a token, and deletes everything when the account changes, so the first
 /// account keeps what was saved while signed out.
 private final class AccountServer: SyncableServer {
-    typealias Identifier = RecordID<String?>
+    typealias Zone = String?
     typealias Token = String
     struct Failure: Error {}
 
@@ -79,7 +80,8 @@ private final class AccountServer: SyncableServer {
 
 /// A server that sends each `Link` with the title of the `Note` with the same id, read while sending.
 private final class RelationServer: SyncableServer {
-    typealias Identifier = RecordID<String?>
+    typealias Zone = String?
+    typealias Identifier = Database<RelationServer>.Row.ID
     typealias Token = Int
     typealias Row = Database<RelationServer>.Row
 
@@ -182,7 +184,7 @@ struct SyncTests {
     }
 
     @Test func aPageRemovesTheIdentifiersItNames() async throws {
-        let server = PagedServer([[note("1"), note("2")], []], removals: [1: [RecordID<String?>(type: "Note", id: "1", zone: nil)]])
+        let server = PagedServer([[note("1"), note("2")], []], removals: [1: [PagedServer.Row.ID(type: "Note", id: "1", zone: nil)]])
         let database = try Database(for: [], server: server, file: nil)
         try await database.sync()
         #expect(try database.execute(#"SELECT id ->> '$.id' FROM "values""#).map { $0[0] } == ["2"])

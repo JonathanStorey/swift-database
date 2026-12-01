@@ -13,8 +13,8 @@ private final class Recorder: Sendable {
     }
 }
 
-private func id(_ key: String, in zone: String? = nil) -> RecordID<String?> {
-    RecordID(type: "Note", id: key, zone: zone)
+private func id(_ key: String, in zone: String? = nil) -> LocalDatabase.Row.ID {
+    LocalDatabase.Row.ID(type: "Note", id: key, zone: zone)
 }
 
 struct ObserveTests {

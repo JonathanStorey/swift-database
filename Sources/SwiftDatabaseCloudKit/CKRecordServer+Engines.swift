@@ -196,7 +196,7 @@ extension CKRecordServer {
 
         /// Hands the engines each pending value among `ids`, such as the app's latest changes. A value iCloud refused
         /// is among them only once the app saved it again, which cleared its error.
-        func track(_ ids: Set<Identifier>) throws(DatabaseError) {
+        func track(_ ids: Set<Row.ID>) throws(DatabaseError) {
             track(try session.fetch(pending: ids).filter { $0.error == nil })
         }
 
@@ -354,8 +354,8 @@ extension CKRecordServer {
         /// - A full iCloud, or a batch that failed with others, is sent again, since the engine drops it.
         /// - Any other refusal is reported per value, and stays pending without being sent again during this launch.
         private func sent(_ changes: CKSyncEngine.Event.SentRecordZoneChanges) async throws {
-            var confirmed: [Row] = [], theirs: [Row] = [], retry: Set<Identifier> = [], refused: [Identifier: CKError] = [:]
-            var lost: Set<Identifier> = [], readOnly: Set<Identifier> = []
+            var confirmed: [Row] = [], theirs: [Row] = [], retry: Set<Row.ID> = [], refused: [Row.ID: CKError] = [:]
+            var lost: Set<Row.ID> = [], readOnly: Set<Row.ID> = []
             var created: Set<CKRecordZone.ID> = [], gone: Set<CKRecordZone.ID> = []
             var problem: CKError?
             for record in changes.savedRecords {
