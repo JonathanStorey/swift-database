@@ -130,11 +130,14 @@ that base).
 | `delete(zone:)` | deleted | | | A zone the server removed. |
 | `rebaseAll()` | kept | from nothing | `NULL` | Everything the server lost, sent again as new. |
 | `deleteAll()` | deleted | | | Every row and token, such as after signing out. |
+| `save(error:for:)` | | | | The server's own bytes about a refusal, in the row's `error` column. |
 | `save(token:for:)` | | | | A token under a key, or none with `nil`. |
 
 A page and its token go in one transaction, so a sync that stops partway resumes where it left off. A row whose
 `json` is `nil` is a removal. `rebase(row:)` onto a row with neither JSON nor tag sends the value again as new. A
 transaction returns the rows it could not rebase, which stay pending. A server with one token leaves out the key.
+Any write but `save(error:for:)` clears a row's `error`, so a server can skip a refused row, which it reads in
+`Row.error`, until the app saves it again.
 
 ```swift
 try session.transaction { batch in
