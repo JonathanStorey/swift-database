@@ -437,12 +437,12 @@ extension Database.Row {
     init<T: Codable & Identifiable>(_ value: T, zone: Server.Zone) where T.ID: Codable & Sendable {
         let json: Data
         do { json = try JSONEncoder().encode(value) } catch { preconditionFailure("Cannot encode \(T.self): \(error)") }
-        self.init(id: Row.ID(type: String(describing: T.self), id: value.id, zone: zone), json: json, tag: nil)
+        self.init(id: ID(type: String(describing: T.self), id: value.id, zone: zone), json: json, tag: nil)
     }
 
     /// A row from the app that removes the value of `type` with `id` from `zone`.
     init<T: Identifiable>(removing type: T.Type, id: T.ID, zone: Server.Zone) where T.ID: Codable & Sendable {
-        self.init(id: Row.ID(type: String(describing: type), id: id, zone: zone), json: nil, tag: nil)
+        self.init(id: ID(type: String(describing: type), id: id, zone: zone), json: nil, tag: nil)
     }
 }
 
