@@ -27,7 +27,7 @@ public struct PublicCKServer: SyncableServer {
 
     /// Fetches every record modified at or after `token`, one registered type after another, a page at a time.
     ///
-    /// Pages keep the starting token, so a fetch that stops partway starts over from it, and only the last save
+    /// Pages leave the token as it is, so a fetch that stops partway starts over from it, and only the last save
     /// moves the token to the newest `modificationDate` seen. Querying at or after it, rather than after it, never
     /// skips two records saved in the same instant. The overlap comes back as values already saved.
     public func fetchChanges(into session: Database<Self>.Session) async throws {
@@ -40,12 +40,15 @@ public struct PublicCKServer: SyncableServer {
             while true {
                 let records = results.matchResults.compactMap { try? $0.1.get() }
                 latest = records.compactMap(\.modificationDate).reduce(latest) { Swift.max($0, $1) }
-                try session.save(rows: records.compactMap(Self.row(from:)), token: start)
+                let rows = records.compactMap(Self.row(from:))
+                try session.transaction { batch in
+                    for row in rows { batch.merge(row: row) }
+                }
                 guard let cursor = results.queryCursor else { break }
                 results = try await database.records(continuingMatchFrom: cursor, desiredKeys: Self.fields)
             }
         }
-        try session.save(rows: [], token: latest)
+        try session.transaction { $0.save(token: latest) }
     }
 
     /// Saves each pending row as a record, in batches of at most 400, each only if the server's record is unchanged
@@ -74,7 +77,10 @@ public struct PublicCKServer: SyncableServer {
             try await upload(Array(records[half...]), to: session)
             return
         }
-        try session.confirm(results.values.compactMap { try? $0.get() }.compactMap(Self.row(from:)))
+        let accepted = results.values.compactMap { try? $0.get() }.compactMap(Self.row(from:))
+        try session.transaction { batch in
+            for row in accepted { batch.rebase(row: row) }
+        }
     }
 }
 

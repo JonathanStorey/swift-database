@@ -31,23 +31,40 @@ struct SessionTests {
         session = Database<KeyedServer>.Session(database: database)
     }
 
-    @Test func withTokenChangesTheTokenInPlace() throws {
-        try session.withToken { $0 = ["private": 1] }
-        try session.withToken { $0?["shared"] = 2 }
-        #expect(try session.token() == ["private": 1, "shared": 2])
-        try session.withToken { $0 = nil }
+    @Test func tokensAreSavedAndDeletedByKey() throws {
+        try session.transaction { batch in
+            batch.save(token: 1, for: "private")
+            batch.save(token: 2, for: "shared")
+        }
+        #expect(try session.token(for: "private") == 1)
+        #expect(try session.tokens() == ["private": 1, "shared": 2])
+        try session.transaction { $0.save(token: nil, for: "private") }
+        #expect(try session.tokens() == ["shared": 2])
         #expect(try session.token() == nil)
     }
 
-    @Test func savingRowsAloneKeepsTheToken() throws {
-        try session.save(rows: [row("1", "A", tag: 1)], token: ["private": 1])
-        try session.save(rows: [row("2", "B", tag: 1)])
-        #expect(try session.token() == ["private": 1])
+    @Test func mergingRowsKeepsTheTokens() throws {
+        try session.transaction { batch in
+            batch.merge(row: row("1", "A", tag: 1))
+            batch.save(token: 1)
+        }
+        try session.transaction { $0.merge(row: row("2", "B", tag: 1)) }
+        #expect(try session.token() == 1)
         #expect(try database.fetch(Note.self, id: "2") == Note(id: "2", title: "B"))
     }
 
+    @Test func aBatchThatThrowsWritesNothing() throws {
+        #expect(throws: DatabaseError.self) {
+            try session.transaction { (batch) throws(DatabaseError) in
+                batch.merge(row: row("1", "A", tag: 1))
+                throw DatabaseError(code: 1, message: "stop")
+            }
+        }
+        #expect(try session.fetch(id: id("1")) == nil)
+    }
+
     @Test func fetchFindsStoredAndPendingRows() throws {
-        try session.save(rows: [row("3", "C", tag: 7)])
+        try session.transaction { $0.merge(row: row("3", "C", tag: 7)) }
         try database.save([Note(id: "1", title: "A"), Note(id: "2", title: "B")])
         #expect(try session.fetch(pending: [id("1"), id("3")]).map(\.id) == [id("1")])
         #expect(try session.fetch(pending: [RecordID<String?>]()).isEmpty)
@@ -55,40 +72,102 @@ struct SessionTests {
         #expect(try session.fetch(id: id("9")) == nil)
     }
 
-    @Test func confirmReturnsWhatItCouldNot() throws {
+    @Test func rebaseMovesTheBaseAndKeepsTheValue() throws {
         try database.save(Note(id: "1", title: "A"))
-        let broken = Row(id: id("1"), json: Data("not JSON".utf8), tag: Data([1]))
-        #expect(try session.confirm([broken]) == [broken])
-        #expect(try session.fetch(pending: [id("1")]).count == 1)
-    }
-
-    @Test func revertDropsUnconfirmedChanges() throws {
-        try session.save(rows: [row("1", "A", tag: 1)])
-        try database.save([Note(id: "1", title: "B"), Note(id: "2", title: "New")])
-        try session.revert([id("1"), id("2")])
-        #expect(try database.fetch(Note.self, id: "1") == Note(id: "1", title: "A"))
-        #expect(try session.fetch(id: id("1"))?.tag == Data([1]))
-        #expect(try database.fetch(Note.self, id: "2") == nil)
+        let sent = try #require(try session.pending().first)
+        try database.save(Note(id: "1", title: "B"))
+        try session.transaction { $0.rebase(row: Row(id: sent.id, json: sent.json, tag: Data([1]))) }
+        #expect(try database.fetch(Note.self, id: "1") == Note(id: "1", title: "B"))
+        let pending = try session.pending()
+        #expect(pending.map(\.tag) == [Data([1])])
+        try session.transaction { $0.rebase(row: Row(id: sent.id, json: pending[0].json, tag: Data([2]))) }
         #expect(try session.pending().isEmpty)
     }
 
-    @Test func forgetSendsAValueAgainAsNew() throws {
-        try session.save(rows: [row("1", "A", tag: 1), row("2", "B", tag: 1)])
+    @Test func rebaseReturnsWhatItCouldNot() throws {
+        try database.save(Note(id: "1", title: "A"))
+        let broken = Row(id: id("1"), json: Data("not JSON".utf8), tag: Data([1]))
+        #expect(try session.transaction { $0.rebase(row: broken) } == [broken])
+        #expect(try session.fetch(pending: [id("1")]).count == 1)
+    }
+
+    @Test func rebasingOntoNothingSendsAValueAgainAsNew() throws {
+        try session.transaction { batch in
+            batch.merge(row: row("1", "A", tag: 1))
+            batch.merge(row: row("2", "B", tag: 1))
+        }
         try database.remove(Note.self, id: "2")
-        try session.forget([id("1"), id("2")])
+        try session.transaction { batch in
+            for key in ["1", "2"] { batch.rebase(row: Row(id: id(key), json: nil, tag: nil)) }
+        }
         let pending = try session.pending()
         #expect(pending.map(\.id) == [id("1")])
         #expect(pending.first?.tag == nil)
         #expect(try session.fetch(id: id("2")) == nil)
     }
 
-    @Test func removingAllInAZoneLeavesOtherZones() throws {
-        try session.save(rows: [row("1", "A", tag: 1, in: "work"), row("2", "B", tag: 1)])
-        try session.removeAll(keepingValues: true, in: "work")
+    @Test func revertSetsTheValueBackToTheBase() throws {
+        try session.transaction { $0.merge(row: row("1", "A", tag: 1)) }
+        try database.save([Note(id: "1", title: "B"), Note(id: "2", title: "New")])
+        try session.transaction { batch in
+            batch.revert(id: id("1"))
+            batch.revert(id: id("2"))
+        }
+        #expect(try database.fetch(Note.self, id: "1") == Note(id: "1", title: "A"))
+        #expect(try session.fetch(id: id("1"))?.tag == Data([1]))
+        #expect(try database.fetch(Note.self, id: "2") == nil)
+        #expect(try session.pending().isEmpty)
+    }
+
+    @Test func deleteKeepsARowTheServerNeverHad() throws {
+        try session.transaction { $0.merge(row: row("1", "A", tag: 1)) }
+        try database.save([Note(id: "1", title: "B"), Note(id: "2", title: "New")])
+        try session.transaction { batch in
+            batch.delete(id: id("1"))
+            batch.delete(id: id("2"))
+        }
+        #expect(try database.fetch(Note.self, id: "1") == nil)
+        #expect(try database.fetch(Note.self, id: "2") == Note(id: "2", title: "New"))
+    }
+
+    @Test func zoneOperationsLeaveOtherZones() throws {
+        try session.transaction { batch in
+            batch.merge(row: row("1", "A", tag: 1, in: "work"))
+            batch.merge(row: row("2", "B", tag: 1))
+        }
+        try session.transaction { $0.rebase(zone: "work") }
         #expect(try session.pending().map(\.id) == [id("1", in: "work")])
         #expect(try session.fetch(id: id("2"))?.tag == Data([1]))
-        try session.removeAll(keepingValues: false, in: "work")
+        try session.transaction { $0.delete(zone: "work") }
         #expect(try session.fetch(id: id("1", in: "work")) == nil)
         #expect(try session.fetch(id: id("2")) != nil)
+    }
+
+    @Test func deleteAllDeletesEveryRowAndToken() throws {
+        try session.transaction { batch in
+            batch.merge(row: row("1", "A", tag: 1, in: "work"))
+            batch.save(token: 1, for: "private")
+        }
+        try database.save(Note(id: "2", title: "New"))
+        try session.transaction { $0.deleteAll() }
+        #expect(try database.ids().isEmpty)
+        #expect(try session.tokens().isEmpty)
+    }
+
+    @Test func aBatchIsObservedOnceAndARebaseNotAtAll() throws {
+        let seen = Mutex<[Set<RecordID<String?>>]>([])
+        let observer = database.observe { transaction in seen.withLock { $0.append(transaction.ids) } }
+        try database.save(Note(id: "1", title: "A"))
+        let sent = try session.pending()
+        try session.transaction { batch in
+            for row in sent { batch.rebase(row: Row(id: row.id, json: row.json, tag: Data([1]))) }
+        }
+        try session.transaction { batch in
+            batch.merge(row: row("2", "B", tag: 1))
+            batch.merge(row: row("3", "C", tag: 1))
+        }
+        database.waitForObservers()
+        #expect(seen.withLock { $0 } == [[id("1")], [id("2"), id("3")]])
+        _ = observer
     }
 }

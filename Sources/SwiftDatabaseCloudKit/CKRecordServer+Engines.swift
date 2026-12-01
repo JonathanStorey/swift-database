@@ -34,7 +34,7 @@ extension CKRecordServer {
             /// Counts each set of engines, so events from replaced engines are ignored.
             var generation = 0
             var delegate: Delegate?
-            /// Each engine, keyed like the token: `"private"` or `"shared"`.
+            /// Each engine, keyed like its token: `"private"` or `"shared"`.
             var engines: [String: CKSyncEngine] = [:]
             var observer: Database<CKRecordServer>.Observer?
             /// The user's own zones known to exist on the server.
@@ -68,12 +68,12 @@ extension CKRecordServer {
         func start() throws(DatabaseError) {
             // Nothing is being sent yet, so every file left from an earlier launch is stale.
             try? FileManager.default.removeItem(at: files)
-            let token = try session.token() ?? [:]
+            let tokens = try session.tokens()
             let delegate = state.withLock { state in
                 state.delegate = Delegate(engines: self, generation: state.generation)
                 return state.delegate
             }
-            if let delegate { makeEngines(from: token, delegate: delegate) }
+            if let delegate { makeEngines(from: tokens, delegate: delegate) }
             let observer = try session.observe { [weak self] transaction in
                 // Only the app's own changes: the server's are already on the server.
                 guard transaction.author == nil, let self else { return }
@@ -83,11 +83,11 @@ extension CKRecordServer {
             try enroll()
         }
 
-        /// Makes an engine for each database, starting from `token`.
-        private func makeEngines(from token: Token, delegate: Delegate) {
+        /// Makes an engine for each database, starting from its token in `tokens`.
+        private func makeEngines(from tokens: [String: Token], delegate: Delegate) {
             let engines = [
-                "private": CKSyncEngine(CKSyncEngine.Configuration(database: container.privateCloudDatabase, stateSerialization: token["private"], delegate: delegate)),
-                "shared": CKSyncEngine(CKSyncEngine.Configuration(database: container.sharedCloudDatabase, stateSerialization: token["shared"], delegate: delegate)),
+                "private": CKSyncEngine(CKSyncEngine.Configuration(database: container.privateCloudDatabase, stateSerialization: tokens["private"], delegate: delegate)),
+                "shared": CKSyncEngine(CKSyncEngine.Configuration(database: container.sharedCloudDatabase, stateSerialization: tokens["shared"], delegate: delegate)),
             ]
             state.withLock { $0.engines = engines }
         }
@@ -95,7 +95,10 @@ extension CKRecordServer {
         /// Replaces the engines with new ones that start from nothing, as after the account changed, and ignores
         /// every later event from the old ones.
         private func restart() throws(DatabaseError) {
-            try session.withToken { $0 = nil }
+            try session.transaction { batch in
+                batch.save(token: nil, for: "private")
+                batch.save(token: nil, for: "shared")
+            }
             let delegate = state.withLock { state in
                 state.generation += 1
                 state.zones = []
@@ -117,12 +120,7 @@ extension CKRecordServer {
             do {
                 switch event {
                 case .stateUpdate(let update):
-                    let serialization = update.stateSerialization
-                    try session.withToken { token in
-                        var engines = token ?? [:]
-                        engines[key] = serialization
-                        token = engines
-                    }
+                    try session.transaction { $0.save(token: update.stateSerialization, for: key) }
                 case .accountChange(let change):
                     // Both engines report the same change: the private one acts for both.
                     if key == "private" { try await changeAccount(change.changeType) }
@@ -260,27 +258,29 @@ extension CKRecordServer {
                 engine.state.remove(pendingDatabaseChanges: creations)
                 engine.state.add(pendingDatabaseChanges: [.deleteZone(zoneID)])
             }
-            try session.remove(zone: CKRecordServer.zone(for: zoneID))
+            try session.transaction { $0.delete(zone: CKRecordServer.zone(for: zoneID)) }
         }
 
-        /// Follows the account: the first one keeps what was saved while signed out and sends it, and signing out or
-        /// switching removes everything and starts the engines over.
+        /// Follows the account, as Apple's sample does: signing in keeps what was saved while signed out and sends it,
+        /// and signing out or switching deletes everything and starts the engines over.
+        ///
+        /// The engines remember the account in their state, so an account changed while the app was not running is
+        /// reported at the next launch.
         private func changeAccount(_ change: CKSyncEngine.Event.AccountChange.ChangeType) async throws {
             switch change {
-            case .signIn(let user):
+            case .signIn:
                 // Also reported each time engines start from nothing, for the same account.
-                try session.follow(account: user.recordName)
                 try enroll()
                 await report { $0.account = .available }
-            case .switchAccounts(_, let user):
-                try session.follow(account: user.recordName)
+            case .switchAccounts:
+                try session.transaction { $0.deleteAll() }
                 try restart()
                 await report { status in
                     status.account = .available
                     status.failures = [:]
                 }
             case .signOut:
-                try session.follow(account: nil)
+                try session.transaction { $0.deleteAll() }
                 try restart()
                 await report { status in
                     status.account = .noAccount
@@ -300,21 +300,24 @@ extension CKRecordServer {
         private func changeZones(_ changes: CKSyncEngine.Event.FetchedDatabaseChanges) throws(DatabaseError) {
             let added = changes.modifications.map(\.zoneID).filter(\.isOwn)
             state.withLock { $0.zones.formUnion(added) }
+            let deleted = changes.deletions.map(\.zoneID)
+            state.withLock { $0.zones.subtract(deleted) }
             var purged = false, reset = false
-            for deletion in changes.deletions {
-                state.withLock { _ = $0.zones.remove(deletion.zoneID) }
-                let zone = CKRecordServer.zone(for: deletion.zoneID)
-                switch deletion.reason {
-                case .purged:
-                    purged = true
-                case .encryptedDataReset:
-                    try session.removeAll(keepingValues: true, in: zone)
-                    reset = true
-                default:
-                    try session.remove(zone: zone)
+            try session.transaction { batch in
+                for deletion in changes.deletions {
+                    let zone = CKRecordServer.zone(for: deletion.zoneID)
+                    switch deletion.reason {
+                    case .purged:
+                        purged = true
+                    case .encryptedDataReset:
+                        batch.rebase(zone: zone)
+                        reset = true
+                    default:
+                        batch.delete(zone: zone)
+                    }
                 }
+                if purged { batch.deleteAll() }
             }
-            if purged { try session.removeAll(keepingValues: false) }
             if purged || reset { try restart() }
         }
 
@@ -322,7 +325,9 @@ extension CKRecordServer {
         private func fetched(_ changes: CKSyncEngine.Event.FetchedRecordZoneChanges) async throws {
             var rows = changes.modifications.compactMap { CKRecordServer.row(from: $0.record) }
             rows += changes.deletions.compactMap { CKRecordServer.identifier(for: $0.recordID) }.map { Row(id: $0, json: nil, tag: nil) }
-            try session.save(rows: rows)
+            try session.transaction { batch in
+                for row in rows { batch.merge(row: row) }
+            }
             let count = rows.count
             await report { $0.fetched += count }
         }
@@ -412,11 +417,14 @@ extension CKRecordServer {
                     refused[id] = error
                 }
             }
-            let unconfirmed = Set(try session.confirm(confirmed).map(\.id))
-            try session.save(rows: theirs)
-            try session.forget(lost)
-            try session.revert(readOnly)
-            for zoneID in gone { try session.remove(zone: CKRecordServer.zone(for: zoneID)) }
+            let unconfirmed = Set(try session.transaction { batch in
+                for row in confirmed { batch.rebase(row: row) }
+                for row in theirs { batch.merge(row: row) }
+                // Onto nothing, so each is sent again as new.
+                for id in lost { batch.rebase(row: Row(id: id, json: nil, tag: nil)) }
+                for id in readOnly { batch.revert(id: id) }
+                for zoneID in gone { batch.delete(zone: CKRecordServer.zone(for: zoneID)) }
+            }.map(\.id))
             for id in unconfirmed { logger.error("\(id.type, privacy: .public) not confirmed, not sent again") }
             let refusedIDs = Set(refused.keys).union(unconfirmed)
             state.withLock { state in

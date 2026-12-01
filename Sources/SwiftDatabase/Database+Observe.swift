@@ -40,21 +40,23 @@ extension Database {
     var serverAuthor: String { String(describing: Server.self) }
 
     /// Runs `body` in one SQLite transaction while holding the connection, then hands each observer the identifiers
-    /// `body` collected, made by `author`.
-    func write(by author: String?, _ body: @Sendable (borrowing Connection, inout Set<Server.Identifier>) throws(Error) -> Void) throws(Error) {
-        try connection.withLock { (connection) throws(Error) in
+    /// `body` collected, made by `author`, and returns what `body` returns.
+    @discardableResult
+    func write<Result: Sendable>(by author: String?, _ body: @Sendable (borrowing Connection, inout Set<Server.Identifier>) throws(Error) -> Result) throws(Error) -> Result {
+        try connection.withLock { (connection) throws(Error) -> Result in
             var ids: Set<Server.Identifier> = []
-            try connection.transaction { (connection) throws(Error) in
+            let result = try connection.transaction { (connection) throws(Error) -> Result in
                 try body(connection, &ids)
             }
             guard !ids.isEmpty, observers.withLock({ observers in
                 guard !observers.handlers.isEmpty else { return false }
                 observers.waiting += 1
                 return true
-            }) else { return }
+            }) else { return result }
             // Queued while the connection is held, so transactions are delivered in the order they committed.
             let transaction = Transaction(ids: ids, author: author)
             delivery.async { [weak self] in self?.deliver(transaction) }
+            return result
         }
     }
 

@@ -69,7 +69,11 @@ private final class FakeCloud: SyncableServer {
             let records = state.records.values.filter { $0.sequence > (token ?? 0) }.sorted { $0.sequence < $1.sequence }
             return (records, state.sequence)
         }
-        try session.save(rows: records.map(row(from:)), token: latest)
+        let rows = records.map(row(from:))
+        try session.transaction { batch in
+            for row in rows { batch.merge(row: row) }
+            batch.save(token: latest)
+        }
     }
 
     func sendChanges(from session: Database<FakeCloud>.Session) async throws {
@@ -90,7 +94,10 @@ private final class FakeCloud: SyncableServer {
             }
             return saved
         }
-        try session.confirm(saved.map(row(from:)))
+        let accepted = saved.map(row(from:))
+        try session.transaction { batch in
+            for row in accepted { batch.rebase(row: row) }
+        }
     }
 
     /// The server's live value for `key` of `type` in `zone`, or `nil` when missing or deleted.

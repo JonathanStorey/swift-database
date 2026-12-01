@@ -49,7 +49,9 @@ private final class Uploader: SyncableServer {
         sent.withLock { $0 += rows }
         try inFlight.withLock { $0 }?()
         guard accepts else { return }
-        try session.confirm(rows.map { Row(id: $0.id, json: $0.json, tag: tag) })
+        try session.transaction { batch in
+            for row in rows { batch.rebase(row: Row(id: row.id, json: row.json, tag: tag)) }
+        }
     }
 }
 private extension Database {

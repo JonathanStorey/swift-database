@@ -114,23 +114,33 @@ let database = try Database(for: Note.self, server: NotesServer())
 try await database.sync()
 ```
 
-A `Session` is what a server sees of the database. The app never gets one. Each method is the database's own:
+A `Session` is what a server sees of the database. The app never gets one. It reads with `token(for:)`, `tokens()`,
+`pending()`, `fetch(pending:)` and `fetch(id:)`, and writes only through `transaction { batch in }`, which applies
+every operation in one SQLite transaction. Each operation is named for the columns of a stored row: `value` (the
+current JSON), `revert` (the difference back to the base, the last synced JSON) and `tag` (the server's version of
+that base).
 
-- `token()` is the token last saved, and `save(rows:token:)` saves a page of rows with the token that covers it,
-  together, so a sync that stops partway resumes where it left off. A row whose `json` is `nil` is a removal. A
-  server that saves its token on its own, such as a sync engine, uses `save(rows:)` and changes the token in place
-  with `withToken { }`, under the database's lock.
-- `pending()` is every change not yet confirmed, and `fetch(pending:)` the changes for some identifiers.
-  `confirm(_ rows:)` confirms each row as it was sent, with the server's new tag, and returns those it could not. A
-  row the server leaves out stays pending and is sent again next sync.
-- `fetch(id:)` reads another stored row, such as to follow a relationship while sending.
-- `revert(_ ids:)` drops changes the server refused for good, and `forget(_ ids:)` drops the server's tag so a value
-  it lost is sent again as new.
-- `follow(account:)` removes everything when the signed-in account differs from the last one.
-- `follow(zones:)` removes each zone the last list had but the new one lacks, for a server that lists every zone. A
-  zone never listed is never removed.
-- `remove(zone:)` removes a zone the server reports deleted, and `removeAll(keepingValues:)`, everywhere or `in:` one
-  zone, handles a server whose copy was wiped.
+| Operation | `value` | `revert` | `tag` | Used for |
+|---|---|---|---|---|
+| `merge(row:)` | merged | recomputed | row's | A row the server sent. Local edits merge on top. |
+| `rebase(row:)` | kept | recomputed | row's | A row the server accepted, as it was sent. |
+| `revert(id:)` | the base | `NULL` | kept | A change the server refused for good. |
+| `delete(id:)` | deleted | | | A row the server removed. |
+| `rebase(zone:)` | kept | from nothing | `NULL` | A zone the server lost, sent again as new. |
+| `delete(zone:)` | deleted | | | A zone the server removed. |
+| `deleteAll()` | deleted | | | Every row and token, such as after signing out. |
+| `save(token:for:)` | | | | A token under a key, or none with `nil`. |
+
+A page and its token go in one transaction, so a sync that stops partway resumes where it left off. A row whose
+`json` is `nil` is a removal. `rebase(row:)` onto a row with neither JSON nor tag sends the value again as new. A
+transaction returns the rows it could not rebase, which stay pending. A server with one token leaves out the key.
+
+```swift
+try session.transaction { batch in
+    for row in page { batch.merge(row: row) }
+    batch.save(token: cursor)
+}
+```
 
 A server converts between rows and its own format, such as `CKRecord`, itself.
 
@@ -203,8 +213,8 @@ try await server.remove(zone: "work")   // on the server, and on every device at
 Each zone is its own CouchDB database: `swiftdb_default` for the default zone, and `swiftdb-` followed by the name in
 lowercase base32 for each named one. Each value is a document named `<type>:<id as JSON>`, with the value's JSON in a
 `json` field and its `_rev` as the tag, so an upload made against an older revision is refused and merged on the next
-sync. Each sync lists its databases with `follow(zones:)`, so one that disappears from the server is removed on every
-device, and the token holds each database's `last_seq`. CI runs two devices against a real CouchDB server on Linux.
+sync. Each database's `last_seq` is a token saved under its name, so a token whose database is no longer listed is a
+zone removed on the server, and it is removed on every device. CI runs two devices against a real CouchDB server on Linux.
 
 `Database` is a `Sendable` class whose calls are synchronous except `sync()`. A `Mutex` gives one caller at a time
 exclusive use of the connection, so it can be shared across threads and tasks.

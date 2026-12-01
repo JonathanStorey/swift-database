@@ -300,7 +300,7 @@ struct CouchSyncServerTests {
         #expect(try a.pending().isEmpty)
         try await b.sync()
         #expect(try b.titles().count == 1201)
-        #expect(try b.token() != nil)
+        #expect(try !b.tokens().isEmpty)
     }
 
     @Test func aSecondSyncFetchesOnlyWhatChanged() async throws {
@@ -309,13 +309,14 @@ struct CouchSyncServerTests {
         try a.save(Note(id: "1", title: "A"))
         try await a.sync()
         try await b.sync()
-        let first = try #require(try b.token())
+        let first = try b.tokens()
+        #expect(!first.isEmpty)
         try await b.sync()
-        #expect(try b.token() == first)
+        #expect(try b.tokens() == first)
         try a.save(Note(id: "2", title: "B"))
         try await a.sync()
         try await b.sync()
-        #expect(try b.token() != first)
+        #expect(try b.tokens() != first)
         #expect(try b.titles() == ["1": "A", "2": "B"])
     }
 

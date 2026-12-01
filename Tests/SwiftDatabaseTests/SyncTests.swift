@@ -18,10 +18,6 @@ private final class PagedServer: SyncableServer {
     let failingPage: Int?
     /// A zone removed by the next fetch, if any.
     let removedZone = Mutex<String??>(nil)
-    /// The zones the server lists.
-    let listed = Mutex<Set<String?>>([])
-    /// The zones the server lists once a fetch ends, as if another device made a zone during the sync.
-    let listedAfterFetch = Mutex<Set<String?>?>(nil)
     /// Each fetch's token, in order.
     let tokens = Mutex<[Int?]>([])
 
@@ -32,29 +28,33 @@ private final class PagedServer: SyncableServer {
     }
 
     func fetchChanges(into session: Database<PagedServer>.Session) async throws {
-        try session.follow(zones: listed.withLock { $0 })
         let token = try session.token()
         tokens.withLock { $0.append(token) }
-        if let zone = removedZone.withLock({ $0 }) { try session.remove(zone: zone) }
+        if let zone = removedZone.withLock({ $0 }) { try session.transaction { $0.delete(zone: zone) } }
         for number in (token ?? 0)..<pages.count {
             if number + 1 == failingPage { throw Failure() }
-            let removed = (removals[number] ?? []).map { Row(id: $0, json: nil, tag: nil) }
-            try session.save(rows: pages[number] + removed, token: number + 1)
+            let page = pages[number]
+            let removed = removals[number] ?? []
+            try session.transaction { batch in
+                for row in page { batch.merge(row: row) }
+                for id in removed { batch.delete(id: id) }
+                batch.save(token: number + 1)
+            }
         }
         // Caught up: an empty page still saves the latest token.
-        try session.save(rows: [], token: pages.count)
-        if let zones = listedAfterFetch.withLock({ $0 }) { listed.withLock { $0 = zones } }
+        try session.transaction { $0.save(token: pages.count) }
     }
 
-    func sendChanges(from session: Database<PagedServer>.Session) async throws {
-        try session.follow(zones: listed.withLock { $0 })
-    }
+    func sendChanges(from session: Database<PagedServer>.Session) async throws {}
 }
 
 /// A server whose account the test sets, which fails to answer when `failing` is set.
+///
+/// It keeps the account last synced as a token, and deletes everything when the account changes, so the first
+/// account keeps what was saved while signed out.
 private final class AccountServer: SyncableServer {
     typealias Identifier = RecordID<String?>
-    typealias Token = Int
+    typealias Token = String
     struct Failure: Error {}
 
     let current = Mutex<String?>(nil)
@@ -63,7 +63,14 @@ private final class AccountServer: SyncableServer {
 
     func fetchChanges(into session: Database<AccountServer>.Session) async throws {
         if failing.withLock({ $0 }) { throw Failure() }
-        try session.follow(account: current.withLock { $0 })
+        let account = current.withLock { $0 }
+        let synced = try session.token(for: "account")
+        if account != synced {
+            try session.transaction { batch in
+                if synced != nil { batch.deleteAll() }
+                batch.save(token: account, for: "account")
+            }
+        }
         fetches.withLock { $0 += 1 }
     }
 
@@ -94,7 +101,9 @@ private final class RelationServer: SyncableServer {
             return Record(row: row, related: note?.title)
         }
         sent.withLock { $0 += records }
-        try session.confirm(records.map(\.row))
+        try session.transaction { batch in
+            for record in records { batch.rebase(row: record.row) }
+        }
     }
 }
 
@@ -155,7 +164,7 @@ struct SyncTests {
     @Test func anUnreadableTokenFetchesEverything() async throws {
         let server = PagedServer([[note("1")]])
         let database = try Database(for: [], server: server, file: nil)
-        try database.execute(#"INSERT INTO sync (name, value) VALUES ('token', '"not a number"')"#)
+        try database.execute(#"INSERT INTO sync (name, value) VALUES ('', '"not a number"')"#)
         try await database.sync()
         #expect(server.tokens.withLock { $0 } == [nil])
     }
@@ -188,77 +197,6 @@ struct SyncTests {
         try await database.sync()
         #expect(try database.fetch(Note.self, id: "1", in: "work") == nil)
         #expect(try database.fetch(Note.self, id: "1", in: "home") != nil)
-    }
-
-    // MARK: Listed zones
-
-    @Test func aZoneTheServerNoLongerListsIsRemovedWithItsUnsentChanges() async throws {
-        let server = PagedServer([])
-        let database = try Database(for: [Note.self], server: server, file: nil)
-        server.listed.withLock { $0 = [nil, "work", "home"] }
-        try await database.sync()
-        try database.save(server: [serverRow("1", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: Data([1]), zone: "work")])
-        try database.save(Note(id: "2", title: "B"), in: "work")
-        try database.save(server: [serverRow("1", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: Data([1]), zone: "home")])
-        server.listed.withLock { $0 = [nil, "home"] }
-        try await database.sync()
-        #expect(try database.fetch(Note.self, id: "1", in: "work") == nil)
-        #expect(try database.fetch(Note.self, id: "2", in: "work") == nil)
-        #expect(try database.fetch(Note.self, id: "1", in: "home") != nil)
-    }
-
-    @Test func aZoneNeverListedIsKeptSoTheServerCanCreateIt() async throws {
-        let server = PagedServer([])
-        let database = try Database(for: [Note.self], server: server, file: nil)
-        server.listed.withLock { $0 = ["home"] }
-        try await database.sync()
-        try database.save(Note(id: "1", title: "A"), in: "new")
-        try await database.sync()
-        #expect(try database.fetch(Note.self, id: "1", in: "new") != nil)
-    }
-
-    @Test func theDefaultZoneIsRemovedOnlyWhenTheServerDropsIt() async throws {
-        let server = PagedServer([[note("1")]])
-        let database = try Database(for: [Note.self], server: server, file: nil)
-        server.listed.withLock { $0 = [nil] }
-        try await database.sync()
-        #expect(try database.ids().count == 1)
-        server.listed.withLock { $0 = ["work"] }
-        try await database.sync()
-        #expect(try database.ids().isEmpty)
-    }
-
-    @Test func anEmptyListRemovesNothing() async throws {
-        let server = PagedServer([[note("1")]])
-        let database = try Database(for: [Note.self], server: server, file: nil)
-        try await database.sync()
-        try await database.sync()
-        #expect(try database.ids().count == 1)
-    }
-
-    @Test func aZoneCreatedDuringASyncIsNoticedWhenRemoved() async throws {
-        let server = PagedServer([])
-        let database = try Database(for: [Note.self], server: server, file: nil)
-        try database.save(Note(id: "1", title: "Packing"), in: "trip")
-        server.listed.withLock { $0 = [nil] }
-        server.listedAfterFetch.withLock { $0 = [nil, "trip"] }
-        try await database.sync()
-        server.listedAfterFetch.withLock { $0 = nil }
-        server.listed.withLock { $0 = [nil] }
-        try await database.sync()
-        #expect(try database.fetch(Note.self, id: "1", in: "trip") == nil)
-    }
-
-    @Test func removingAllForgetsTheListedZones() async throws {
-        let server = PagedServer([])
-        let database = try Database(for: [Note.self], server: server, file: nil)
-        server.listed.withLock { $0 = ["work"] }
-        try await database.sync()
-        try database.removeAll(keepingValues: true)
-        try database.save(Note(id: "1", title: "A"), in: "work")
-        server.listed.withLock { $0 = [] }
-        try await database.sync()
-        #expect(try database.fetch(Note.self, id: "1", in: "work") != nil)
     }
 
     // MARK: Accounts

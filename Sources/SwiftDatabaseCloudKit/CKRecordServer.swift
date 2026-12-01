@@ -19,8 +19,8 @@ import Synchronization
 /// shares. Use one server, and one database, per container.
 public final class CKRecordServer: SyncableServer {
     public typealias Identifier = RecordID<ZoneID?>
-    /// Each engine's saved state, keyed by database: `"private"` or `"shared"`.
-    public typealias Token = [String: CKSyncEngine.State.Serialization]
+    /// One engine's saved state, saved under its database's key: `"private"` or `"shared"`.
+    public typealias Token = CKSyncEngine.State.Serialization
 
     /// A CloudKit zone the app names: the user's own when `owner` is `nil`, otherwise one shared by the user whose
     /// record name is `owner`.

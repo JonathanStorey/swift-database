@@ -52,38 +52,23 @@ extension Database {
         /// The schema of each registered type, keyed by type name, such as `"Note"`, or none once closed.
         public var schemas: [String: JSONSchema] { database?.schemas ?? [:] }
 
-        /// The token last saved, or `nil` to fetch everything.
-        public func token() throws(Error) -> Server.Token? {
-            try open().token()
+        /// The token saved under `key`, or `nil` to fetch everything. A server with one token leaves out `key`.
+        public func token(for key: String = "") throws(Error) -> Server.Token? {
+            try open().token(for: key)
         }
 
-        /// Changes the saved token in place, such as one engine's part of it, under the database's lock, so two
-        /// callers never undo each other's change. `nil` is no token.
-        ///
-        /// `body` must not use the session or the database, which wait for the lock it holds.
-        public func withToken(_ body: @Sendable (inout Server.Token?) -> Void) throws(Error) {
-            try open().withToken(body)
+        /// Every saved token, by key, such as to find a zone the server no longer lists.
+        public func tokens() throws(Error) -> [String: Server.Token] {
+            try open().tokens()
         }
 
-        /// Saves rows from the server and `token`, all together, such as a page and the token that ends it. A row
-        /// whose `json` is `nil` is a removal.
-        public func save(rows: [Row], token: Server.Token) throws(Error) {
-            try open().save(rows: rows, token: token)
-        }
-
-        /// Saves rows from the server, leaving the token as it is, for a server that saves its token on its own.
-        public func save(rows: [Row]) throws(Error) {
-            guard !rows.isEmpty else { return }
-            try open().save(server: rows)
-        }
-
-        /// Every change the server has not confirmed: a row with the JSON of each pending value, and one without JSON
-        /// for each local removal, each with its last tag.
+        /// Every row with a `revert`, as it is sent: a row with the JSON of each pending value, and one without JSON
+        /// for each local removal, each with its `tag`.
         public func pending() throws(Error) -> [Row] {
             try open().pending()
         }
 
-        /// The change for each of `ids` the server has not confirmed, leaving out those with none.
+        /// The pending row for each of `ids`, leaving out those with no `revert`.
         public func fetch(pending ids: some Collection<Server.Identifier>) throws(Error) -> [Row] {
             try open().fetch(pending: ids)
         }
@@ -94,55 +79,16 @@ extension Database {
             try open().fetch(id: id)
         }
 
-        /// Confirms each of `rows`, as it was sent, with the server's new tag, and returns those it could not, which
-        /// stay pending, such as one whose JSON is not an object. Send those again only after they change.
+        /// Runs `body`, then applies every operation it made, in order, in one SQLite transaction, and returns each
+        /// row `rebase(row:)` could not move the base to, which stays pending, such as one whose JSON is not an
+        /// object. Send those again only after they change.
+        ///
+        /// When `body` throws, nothing is written.
         @discardableResult
-        public func confirm(_ rows: [Row]) throws(Error) -> [Row] {
-            try open().confirm(rows)
-        }
-
-        /// Returns each of `ids` to its last synced value, dropping its unconfirmed changes, or removes it when it never
-        /// synced, such as after the server refused it for good.
-        public func revert(_ ids: some Collection<Server.Identifier>) throws(Error) {
-            let database = try open()
-            try database.revert(ids, by: database.serverAuthor)
-        }
-
-        /// Forgets the server's copy of each of `ids`: its tag is dropped and its value is pending as new, such as when
-        /// the server lost the record. A local removal is dropped, since there is nothing left to remove.
-        public func forget(_ ids: some Collection<Server.Identifier>) throws(Error) {
-            let database = try open()
-            try database.forget(ids, by: database.serverAuthor)
-        }
-
-        /// Removes everything when `account`, such as a user record name, differs from the account last synced, then
-        /// remembers `account`. `nil` means signed out.
-        public func follow(account: (any Encodable)?) throws(Error) {
-            try open().follow(account: account)
-        }
-
-        /// Removes each zone in the last list but missing from `zones`, then remembers `zones`.
-        public func follow(zones: Set<Server.Zone>) throws(Error) {
-            try open().follow(zones: zones)
-        }
-
-        /// Removes every value in `zone`, including changes not sent yet, such as when the server removed it.
-        public func remove(zone: Server.Zone) throws(Error) {
-            let database = try open()
-            try database.removeValues(in: zone, by: database.serverAuthor)
-        }
-
-        /// Removes everything, or only what the database knows of the server when `keepingValues` is `true`.
-        public func removeAll(keepingValues: Bool) throws(Error) {
-            let database = try open()
-            try database.removeAll(keepingValues: keepingValues, by: database.serverAuthor)
-        }
-
-        /// Removes every value in `zone`, or only what the database knows of the server there when `keepingValues`
-        /// is `true`, such as after the server lost that zone.
-        public func removeAll(keepingValues: Bool, in zone: Server.Zone) throws(Error) {
-            let database = try open()
-            try database.removeAll(keepingValues: keepingValues, in: zone, by: database.serverAuthor)
+        public func transaction(_ body: (inout Batch) throws(Error) -> Void) throws(Error) -> [Row] {
+            var batch = Batch()
+            try body(&batch)
+            return try open().apply(batch.operations)
         }
 
         /// Calls `handler` with each committed transaction, in the order they committed, until the returned observer
@@ -201,59 +147,29 @@ extension Database {
         var queued: Run?
     }
 
-    /// Removes everything when `account` differs from the account last synced, then remembers `account`.
-    ///
-    /// The first account keeps the values saved before it, so data made while signed out is sent to it.
-    func follow(account: (any Encodable)?) throws(Error) {
-        let text = account.map { JSONRepresentation(identifier: $0).text }
-        let synced = try execute("SELECT value FROM sync WHERE name = 'account'").first?.first ?? nil
-        guard synced != text else { return }
-        if synced != nil {
-            log("account changed, removed everything")
-            try removeAll(keepingValues: false, by: serverAuthor)
-        }
-        if let text {
-            try execute("INSERT OR REPLACE INTO sync (name, value) VALUES ('account', ?)", [text])
-        } else {
-            try execute("DELETE FROM sync WHERE name = 'account'")
-        }
-    }
-
-    /// The saved token, or `nil` when there is none or it cannot be decoded.
-    func token() throws(Error) -> Server.Token? {
-        let text = try execute("SELECT value FROM sync WHERE name = 'token'").first?.first ?? nil
+    /// The token saved under `key`, or `nil` when there is none or it cannot be decoded.
+    func token(for key: String = "") throws(Error) -> Server.Token? {
+        let text = try execute("SELECT value FROM sync WHERE name = ?", [key]).first?.first ?? nil
         guard let text else { return nil }
         guard let token = try? JSONDecoder().decode(Server.Token.self, from: Data(text.utf8)) else {
-            log("unreadable token, fetching everything")
+            log("unreadable token \(key), fetching everything")
             return nil
         }
         return token
     }
 
-    /// Saves rows from the server and `token`, all together.
-    ///
-    /// A token that cannot be encoded is logged and not saved, so the next sync fetches these rows again.
-    func save(rows: [Row], token: Server.Token) throws(Error) {
-        let text = try? JSONRepresentation(token).text
-        if text == nil { log("token cannot be encoded, not saved") }
-        try save(server: rows, token: text)
-    }
-
-    /// Changes the saved token in place, in one transaction while holding the connection.
-    func withToken(_ body: @Sendable (inout Server.Token?) -> Void) throws(Error) {
-        try connection.withLock { (connection) throws(Error) in
-            try connection.transaction { (connection) throws(Error) in
-                let text = try connection.execute("SELECT value FROM sync WHERE name = 'token'").first?.first ?? nil
-                var token = text.flatMap { try? JSONDecoder().decode(Server.Token.self, from: Data($0.utf8)) }
-                body(&token)
-                guard let token else {
-                    try connection.execute("DELETE FROM sync WHERE name = 'token'")
-                    return
-                }
-                guard let text = try? JSONRepresentation(token).text else { return log("token cannot be encoded, not saved") }
-                try connection.execute("INSERT OR REPLACE INTO sync (name, value) VALUES ('token', ?)", [text])
+    /// Every token that can be decoded, by key.
+    func tokens() throws(Error) -> [String: Server.Token] {
+        var tokens: [String: Server.Token] = [:]
+        for columns in try execute("SELECT name, value FROM sync") {
+            guard let key = columns[0], let text = columns[1] else { continue }
+            guard let token = try? JSONDecoder().decode(Server.Token.self, from: Data(text.utf8)) else {
+                log("unreadable token \(key), fetching everything")
+                continue
             }
+            tokens[key] = token
         }
+        return tokens
     }
 }
 
@@ -264,18 +180,85 @@ extension Database {
     public func remove(zone: Server.Zone) throws(Error) {
         try removeValues(in: zone, by: nil)
     }
+}
 
-    /// Removes each zone in the last list but missing from `listed`, since it was removed on the server, along with
-    /// any changes not sent yet, then remembers `listed`.
+extension Database.Session {
+    /// The writes a server makes together, applied by the session's `transaction(_:)` in one SQLite transaction, in
+    /// the order they were made.
     ///
-    /// A zone never listed is never removed, so an empty list removes nothing.
-    func follow(zones listed: Set<Server.Zone>) throws(Error) {
-        let text = try execute("SELECT value FROM sync WHERE name = 'zones'").first?.first ?? nil
-        let remembered = text.flatMap { try? JSONDecoder().decode([Server.Zone].self, from: Data($0.utf8)) } ?? []
-        for zone in remembered where !listed.contains(zone) {
-            log("\(JSONRepresentation(identifier: zone).text) removed on the server, removed here")
-            try removeValues(in: zone, by: serverAuthor)
+    /// Each operation is named for the columns it writes. A stored row keeps the current JSON in `value`, the
+    /// difference back to the last synced JSON, its base, in `revert`, and the server's version of that base in `tag`.
+    /// A row with a `revert` is pending.
+    public struct Batch: Sendable {
+        var operations: [Operation] = []
+
+        /// Merges `row`, which the server sent: its JSON becomes the base and its tag the `tag`, and any local changes
+        /// are merged on top, which may change `value`. A row without JSON is a removal, as `delete(id:)`.
+        ///
+        /// Each type and property that conforms to `Mergeable` settles its own conflicts, and every remaining conflict
+        /// keeps the database's `mergeStrategy` side. A local removal stands against a server edit. JSON equal to
+        /// `value`, such as our own upload coming back, ends the pending change without merging. JSON the registered
+        /// type cannot read, such as a newer version's, replaces local changes. JSON that is not an object is dropped,
+        /// but its tag is kept.
+        public mutating func merge(row: Database.Row) {
+            operations.append(.merge(row))
         }
-        try execute("INSERT OR REPLACE INTO sync (name, value) VALUES ('zones', ?)", [JSONRepresentation(identifier: Array(listed)).text])
+
+        /// Moves the base to `row`'s JSON and the `tag` to its tag, leaving `value` as it is, such as when the server
+        /// accepted `row` as it was sent. Whatever `value` holds beyond the new base, such as an edit made during the
+        /// upload, stays pending.
+        ///
+        /// A row without JSON or tag moves the base to nothing, so `value` is sent again as new, such as after the
+        /// server lost it, and a local removal is dropped, since there is nothing left to remove.
+        public mutating func rebase(row: Database.Row) {
+            operations.append(.rebase(row))
+        }
+
+        /// Sets `value` back to the base and `revert` to `NULL`, keeping the `tag`, such as after the server refused
+        /// the change for good. A row that never synced is deleted.
+        public mutating func revert(id: Server.Identifier) {
+            operations.append(.revert(id))
+        }
+
+        /// Deletes the row the server removed, even one with pending changes, unless the server never had it, such as
+        /// one created here since our own removal was sent.
+        public mutating func delete(id: Server.Identifier) {
+            operations.append(.delete(id))
+        }
+
+        /// Moves the base of every row in `zone` to nothing, as `rebase(row:)` does with an empty row, such as after
+        /// the server lost the zone.
+        public mutating func rebase(zone: Server.Zone) {
+            operations.append(.rebaseZone(zone))
+        }
+
+        /// Deletes every row in `zone`, pending or not, such as after the server removed the zone.
+        public mutating func delete(zone: Server.Zone) {
+            operations.append(.deleteZone(zone))
+        }
+
+        /// Deletes every row and every token, such as after the user signed out.
+        public mutating func deleteAll() {
+            operations.append(.deleteAll)
+        }
+
+        /// Saves `token` under `key`, or deletes it when `token` is `nil`. A server with one token leaves out `key`.
+        ///
+        /// Save a page's token with the page's rows, so a fetch that stops partway resumes after the last page saved.
+        public mutating func save(token: Server.Token?, for key: String = "") {
+            operations.append(.token(token, key: key))
+        }
+    }
+
+    /// One write in a `Batch`.
+    enum Operation: Sendable {
+        case merge(Database.Row)
+        case rebase(Database.Row)
+        case revert(Server.Identifier)
+        case delete(Server.Identifier)
+        case rebaseZone(Server.Zone)
+        case deleteZone(Server.Zone)
+        case deleteAll
+        case token(Server.Token?, key: String)
     }
 }

@@ -12,12 +12,12 @@ import Versioning
 /// one document with the id `<type>:<id as JSON>` and its JSON as text in a `json` field. A document's `_rev` is its
 /// tag, so CouchDB refuses an upload made against an older revision.
 ///
-/// `allZones` lists every database, so removing a zone's CouchDB database, such as with `remove(zone:)`, removes that
-/// zone on every device at its next sync.
+/// Each zone's feed position is a token saved under its database's name, so removing a zone's CouchDB database, such
+/// as with `remove(zone:)`, removes that zone on every device at its next sync.
 public struct CouchSyncServer: SyncableServer {
     public typealias Identifier = RecordID<String?>
-    /// Where each CouchDB database's changes feed left off, keyed by database name.
-    public typealias Token = [String: String]
+    /// Where one CouchDB database's changes feed left off, saved under the database's name.
+    public typealias Token = String
 
     let url: URL
     let authorization: String
@@ -40,37 +40,51 @@ public struct CouchSyncServer: SyncableServer {
         return try JSONDecoder().decode([String].self, from: response.data)
     }
 
-    /// Removes each zone whose database was deleted, then fetches every zone's changes feed since the saved token,
-    /// a page at a time, each saved with the sequences that end it.
+    /// Removes each zone whose database was deleted, then fetches every zone's changes feed since its saved token,
+    /// a page at a time, each saved with the sequence that ends it.
+    ///
+    /// A zone whose database was ever fetched or created here has a token, so a token without a listed database is
+    /// a zone deleted on the server.
     public func fetchChanges(into session: Database<Self>.Session) async throws {
         let names = try await databaseNames()
-        try session.follow(zones: Set(names.compactMap(Self.zone(named:))))
-        // Only listed databases, so a removed one is forgotten.
-        var token = (try session.token() ?? [:]).filter { names.contains($0.key) }
+        let gone = try session.tokens().keys.filter { !names.contains($0) }
+        if !gone.isEmpty {
+            try session.transaction { batch in
+                for name in gone {
+                    if let zone = Self.zone(named: name) { batch.delete(zone: zone) }
+                    batch.save(token: nil, for: name)
+                }
+            }
+        }
         for name in names.sorted() {
             guard let zone = Self.zone(named: name) else { continue }
+            var since = try session.token(for: name) ?? "0"
             while true {
                 let response = try await request("GET", name, "_changes", query: [
                     URLQueryItem(name: "include_docs", value: "true"),
-                    URLQueryItem(name: "since", value: token[name] ?? "0"),
+                    URLQueryItem(name: "since", value: since),
                     URLQueryItem(name: "limit", value: String(Self.batchLimit)),
                 ])
                 // Removed since it was listed: the next sync removes it.
                 if response.status == 404 { break }
                 try response.check()
                 let changes = try JSONDecoder().decode(ChangesPage.self, from: response.data)
-                token[name] = changes.lastSeq.text
-                try session.save(rows: changes.results.compactMap { Self.row(from: $0, in: zone) }, token: token)
+                since = changes.lastSeq.text
+                let rows = changes.results.compactMap { Self.row(from: $0, in: zone) }
+                try session.transaction { [since] batch in
+                    for row in rows { batch.merge(row: row) }
+                    batch.save(token: since, for: name)
+                }
                 guard changes.pending ?? (changes.results.count < Self.batchLimit ? 0 : 1) > 0 else { break }
             }
         }
     }
 
     /// Creates each zone's database when needed, uploads its pending rows in bulk requests of at most 500
-    /// documents, then lists the zones again, so a zone created here is removed if its database is deleted later.
+    /// documents, and gives a zone created here a token, so it is removed if its database is deleted later.
     ///
     /// A document whose revision changed on the server is refused by CouchDB and left out, so the next fetch merges
-    /// it. A removal of something the server never had is confirmed without a request.
+    /// it. A removal of something the server never had is rebased without a request.
     public func sendChanges(from session: Database<Self>.Session) async throws {
         let rows = try session.pending()
         guard !rows.isEmpty else { return }
@@ -79,14 +93,20 @@ public struct CouchSyncServer: SyncableServer {
             let created = try await request("PUT", name)
             // 412: it already exists.
             if created.status != 412 { try created.check() }
+            if try session.token(for: name) == nil {
+                // Its feed starts from the beginning, so its first fetch also brings what other devices saved.
+                try session.transaction { $0.save(token: "0", for: name) }
+            }
             var start = rows.startIndex
             while start < rows.endIndex {
                 let end = min(start + Self.batchLimit, rows.endIndex)
-                try session.confirm(try await upload(rows[start..<end], to: name))
+                let accepted = try await upload(rows[start..<end], to: name)
+                try session.transaction { batch in
+                    for row in accepted { batch.rebase(row: row) }
+                }
                 start = end
             }
         }
-        try session.follow(zones: try await allZones)
     }
 
     /// Deletes `zone`'s database, or the default zone's when `nil`, which removes the zone on every device at its
