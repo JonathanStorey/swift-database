@@ -39,10 +39,10 @@ private final class PagedServer: SyncableServer {
         for number in (token ?? 0)..<pages.count {
             if number + 1 == failingPage { throw Failure() }
             let removed = (removals[number] ?? []).map { Row(id: $0, json: nil, tag: nil) }
-            try session.save(pages[number] + removed, through: number + 1)
+            try session.save(rows: pages[number] + removed, token: number + 1)
         }
         // Caught up: an empty page still saves the latest token.
-        try session.save([], through: pages.count)
+        try session.save(rows: [], token: pages.count)
         if let zones = listedAfterFetch.withLock({ $0 }) { listed.withLock { $0 = zones } }
     }
 
@@ -89,7 +89,7 @@ private final class RelationServer: SyncableServer {
     func sendChanges(from session: Database<RelationServer>.Session) async throws {
         let records = try session.pending().map { row in
             guard row.id.type == "Link" else { return Record(row: row) }
-            let note = try session.json(for: Identifier(type: "Note", id: row.id.id, zone: row.id.zone))
+            let note = try session.fetch(id: Identifier(type: "Note", id: row.id.id, zone: row.id.zone))?.json
                 .flatMap { try? JSONDecoder().decode(Note.self, from: $0) }
             return Record(row: row, related: note?.title)
         }

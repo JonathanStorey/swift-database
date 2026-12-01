@@ -56,7 +56,7 @@ public final class CKRecordServer: SyncableServer {
         let engines = Engines(container: container, session: session, status: status)
         // A server started again, such as after a failure, replaces the engines it had.
         self.engines.withLock { $0 = engines }
-        try engines.start(from: session.token() ?? [:])
+        try engines.start()
         let account = (try? await container.accountStatus()) ?? .couldNotDetermine
         await MainActor.run { [status] in status.account = account }
     }
@@ -151,8 +151,8 @@ extension CKRecordServer {
         public internal(set) var account = CKAccountStatus.couldNotDetermine
         /// What stopped the last fetch or send, such as the network or a full iCloud, or `nil` once one succeeds.
         public internal(set) var error: (any Error)?
-        /// Each value iCloud refused for a reason that retrying will not fix, such as a zone shared read-only. It
-        /// stays pending, and is tried again when the app saves it again or launches.
+        /// Each value iCloud refused for a reason that retrying will not fix. A change to a zone shared read-only is
+        /// undone. Any other stays pending, and is tried again when the app saves it again or launches.
         public internal(set) var failures: [Identifier: CKError] = [:]
 
         /// The databases fetching and sending: `"private"` or `"shared"`.

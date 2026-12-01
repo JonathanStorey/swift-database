@@ -110,24 +110,83 @@ extension Database {
                 return
             }
             try connection.execute("DELETE FROM sync WHERE name IN ('token', 'zones')")
-            for columns in try connection.execute(#"SELECT id, value FROM "values""#) {
+            try forget(where: "1", [], in: connection, removing: &ids)
+        }
+    }
+
+    /// Removes every value in `zone`, or only what it knows of the server there when `keepingValues` is `true`, for
+    /// `author`.
+    func removeAll(keepingValues: Bool, in zone: Server.Zone, by author: String?) throws(Error) {
+        guard keepingValues else { return try removeValues(in: zone, by: author) }
+        let (condition, arguments) = Self.condition(for: zone)
+        try write(by: author) { (connection, ids) throws(Error) in
+            try forget(where: condition, arguments, in: connection, removing: &ids)
+        }
+    }
+
+    /// Forgets the server's copy of each of `ids`, for `author`.
+    func forget(_ ids: some Collection<Server.Identifier>, by author: String?) throws(Error) {
+        guard !ids.isEmpty else { return }
+        let list = Self.list(ids)
+        try write(by: author) { (connection, ids) throws(Error) in
+            try forget(where: "id IN (SELECT value FROM json_each(?))", [list], in: connection, removing: &ids)
+        }
+    }
+
+    /// Drops the tag of each value matching `condition` and makes it pending as new, and removes each local removal
+    /// or unreadable value among them, since the server has nothing left for it, adding those to `ids`.
+    private func forget(where condition: String, _ arguments: [(any Sendable)?], in connection: borrowing Connection, removing ids: inout Set<Server.Identifier>) throws(Error) {
+        for columns in try connection.execute(#"SELECT id, value FROM "values" WHERE "# + condition, arguments) {
+            guard let key = columns[0] else { continue }
+            guard let current = Stored(value: columns[1], revert: nil).current, current != .null else {
+                if columns[1] != nil { log("\(key) unreadable value removed") }
+                try connection.delete(key)
+                if let id = Server.Identifier(text: key) { ids.insert(id) }
+                continue
+            }
+            try connection.replace(key, tag: nil, value: columns[1], revert: JSONRepresentation.null.difference(from: current).text)
+        }
+    }
+
+    /// Returns each of `ids` with unconfirmed changes to its last synced value, or removes it when it never synced, for
+    /// `author`.
+    func revert(_ ids: some Collection<Server.Identifier>, by author: String?) throws(Error) {
+        guard !ids.isEmpty else { return }
+        let list = Self.list(ids)
+        try write(by: author) { (connection, ids) throws(Error) in
+            let rows = try connection.execute(#"""
+                SELECT id, value, revert FROM "values" WHERE revert IS NOT NULL AND id IN (SELECT value FROM json_each(?))
+                """#, [list])
+            for columns in rows {
                 guard let key = columns[0] else { continue }
-                guard let current = Stored(value: columns[1], revert: nil).current, current != .null else {
-                    if columns[1] != nil { log("\(key) unreadable value removed") }
-                    try connection.delete(key)
-                    if let id = Server.Identifier(text: key) { ids.insert(id) }
+                guard let synced = Stored(value: columns[1], revert: columns[2]).synced else {
+                    log("\(key) unreadable local changes, not reverted")
                     continue
                 }
-                try connection.replace(key, tag: nil, value: columns[1], revert: JSONRepresentation.null.difference(from: current).text)
+                if synced == .null {
+                    try connection.delete(key)
+                } else {
+                    try connection.update(key, value: synced.storedText, revert: nil)
+                }
+                if let id = Server.Identifier(text: key) { ids.insert(id) }
             }
         }
     }
 
+    /// The SQL condition, and its arguments, that match every value in `zone`.
+    private static func condition(for zone: Server.Zone) -> (String, [(any Sendable)?]) {
+        let json = JSONRepresentation(identifier: zone)
+        return json == .null ? ("id -> '$.zone' IS NULL", []) : ("id -> '$.zone' = json(?)", [json.text])
+    }
+
+    /// `ids` as one JSON array of their stored text, for SQLite's `json_each`.
+    private static func list(_ ids: some Collection<Server.Identifier>) -> String {
+        JSONRepresentation(identifier: ids.map(\.text)).text
+    }
+
     /// Removes every value in `zone`, including changes not sent yet, for `author`.
     func removeValues(in zone: Server.Zone, by author: String?) throws(Error) {
-        let json = JSONRepresentation(identifier: zone)
-        let condition = json == .null ? "id -> '$.zone' IS NULL" : "id -> '$.zone' = json(?)"
-        let arguments: [(any Sendable)?] = json == .null ? [] : [json.text]
+        let (condition, arguments) = Self.condition(for: zone)
         try write(by: author) { (connection, ids) throws(Error) in
             ids = Set(try connection.execute(#"SELECT id FROM "values" WHERE "# + condition, arguments).compactMap { $0[0].flatMap(Server.Identifier.init(text:)) })
             try connection.execute(#"DELETE FROM "values" WHERE "# + condition, arguments)
@@ -279,14 +338,30 @@ extension Database {
     /// Every change the server has not confirmed, as it is sent: a row with the JSON of each pending value, and
     /// one without JSON for each local removal, with its stored tag.
     func pending() throws(Error) -> [Row] {
+        try rows(where: "revert IS NOT NULL")
+    }
+
+    /// The change for each of `ids` the server has not confirmed, leaving out those with none.
+    func fetch(pending ids: some Collection<Server.Identifier>) throws(Error) -> [Row] {
+        guard !ids.isEmpty else { return [] }
+        return try rows(where: "revert IS NOT NULL AND id IN (SELECT value FROM json_each(?))", [Self.list(ids)])
+    }
+
+    /// The stored row for `id`, or `nil` when there is none.
+    func fetch(id: Server.Identifier) throws(Error) -> Row? {
+        try rows(where: "id = ?", [id.text]).first
+    }
+
+    /// Each stored row matching `condition`, in identifier order, with its stored tag.
+    private func rows(where condition: String, _ arguments: [(any Sendable)?] = []) throws(Error) -> [Row] {
         let rows = try execute(#"""
             SELECT id, CASE WHEN tag IS NULL THEN NULL ELSE hex(tag) END, value
-            FROM "values" WHERE revert IS NOT NULL ORDER BY id
-            """#)
+            FROM "values" WHERE \#(condition) ORDER BY id
+            """#, arguments)
         return rows.compactMap { columns -> Row? in
             guard let key = columns[0] else { return nil }
             guard let id = Server.Identifier(text: key) else {
-                log("\(key) unreadable identifier, not sent")
+                log("\(key) unreadable identifier, left out")
                 return nil
             }
             return Row(id: id, json: columns[2].map { Data($0.utf8) }, tag: columns[1].flatMap(Data.init(hex:)))
@@ -298,25 +373,30 @@ extension Database {
     ///
     /// The server now holds exactly what was sent, so it becomes the last synced value. An edit the app made while
     /// the upload was in flight stays pending against it, so it is sent next and never merged twice.
-    func confirm(_ rows: [Row]) throws(Error) {
-        guard !rows.isEmpty else { return }
-        try connection.withLock { (connection) throws(Error) in
+    ///
+    /// Returns the rows it could not confirm, which stay pending.
+    func confirm(_ rows: [Row]) throws(Error) -> [Row] {
+        guard !rows.isEmpty else { return [] }
+        return try connection.withLock { (connection) throws(Error) in
             try connection.transaction { (connection) throws(Error) in
+                var unconfirmed: [Row] = []
                 for row in rows {
-                    try confirm(row, tag: row.tag, in: connection)
+                    if try !confirm(row, tag: row.tag, in: connection) { unconfirmed.append(row) }
                 }
+                return unconfirmed
             }
         }
     }
 
-    /// Makes what `sent` sent the last synced value, with the server's `tag`.
-    private func confirm(_ sent: Row, tag: Data?, in connection: borrowing Connection) throws(Error) {
+    /// Makes what `sent` sent the last synced value, with the server's `tag`, and returns whether it could.
+    private func confirm(_ sent: Row, tag: Data?, in connection: borrowing Connection) throws(Error) -> Bool {
         let key = sent.id.text
         // What the server now holds: the sent value, or nothing after a removal.
         let theirs: JSONRepresentation
         if let json = sent.json {
             guard let value = JSONRepresentation(object: json) else {
-                return log("sent value is not a JSON object, left pending", for: sent.id)
+                log("sent value is not a JSON object, left pending", for: sent.id)
+                return false
             }
             theirs = value
         } else {
@@ -324,20 +404,26 @@ extension Database {
         }
         guard let stored = try connection.stored(key) else {
             // A value that never synced and was removed during the upload: the server's new copy must go next.
-            guard theirs != .null else { return }
-            return try connection.replace(key, tag: tag, value: nil, revert: theirs.difference(from: .null).text)
+            if theirs != .null { try connection.replace(key, tag: tag, value: nil, revert: theirs.difference(from: .null).text) }
+            return true
         }
         guard let current = stored.current else {
             log("unreadable stored value replaced by the confirmed one", for: sent.id)
-            return try connection.replace(key, tag: tag, value: theirs.storedText, revert: nil)
+            try connection.replace(key, tag: tag, value: theirs.storedText, revert: nil)
+            return true
         }
         if current == theirs {
             // In sync: a confirmed removal leaves nothing behind.
-            if theirs == .null { return try connection.delete(key) }
-            return try connection.replace(key, tag: tag, value: stored.value, revert: nil)
+            if theirs == .null {
+                try connection.delete(key)
+            } else {
+                try connection.replace(key, tag: tag, value: stored.value, revert: nil)
+            }
+            return true
         }
         // Edited during the upload. After a removal the server has no record, so no tag applies.
         try connection.replace(key, tag: theirs == .null ? nil : tag, value: stored.value, revert: theirs.difference(from: current).text)
+        return true
     }
 
     /// Reports a problem with one value, in the form `{"id":"42","type":"Item"} message`.

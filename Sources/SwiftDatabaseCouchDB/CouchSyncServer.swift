@@ -60,7 +60,7 @@ public struct CouchSyncServer: SyncableServer {
                 try response.check()
                 let changes = try JSONDecoder().decode(ChangesPage.self, from: response.data)
                 token[name] = changes.lastSeq.text
-                try session.save(changes.results.compactMap { Self.row(from: $0, in: zone) }, through: token)
+                try session.save(rows: changes.results.compactMap { Self.row(from: $0, in: zone) }, token: token)
                 guard changes.pending ?? (changes.results.count < Self.batchLimit ? 0 : 1) > 0 else { break }
             }
         }

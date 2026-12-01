@@ -40,12 +40,12 @@ public struct PublicCKServer: SyncableServer {
             while true {
                 let records = results.matchResults.compactMap { try? $0.1.get() }
                 latest = records.compactMap(\.modificationDate).reduce(latest) { Swift.max($0, $1) }
-                try session.save(records.compactMap(Self.row(from:)), through: start)
+                try session.save(rows: records.compactMap(Self.row(from:)), token: start)
                 guard let cursor = results.queryCursor else { break }
                 results = try await database.records(continuingMatchFrom: cursor, desiredKeys: Self.fields)
             }
         }
-        try session.save([], through: latest)
+        try session.save(rows: [], token: latest)
     }
 
     /// Saves each pending row as a record, in batches of at most 400, each only if the server's record is unchanged

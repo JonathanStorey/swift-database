@@ -21,7 +21,7 @@ public protocol SyncableServer: Sendable {
 
     /// Brings the server's changes here, such as its account, its zones and pages of rows.
     ///
-    /// Save each page with `session.save(_:through:)`, in order, with the token that covers everything up to and
+    /// Save each page with `session.save(rows:token:)`, in order, with the token that covers everything up to and
     /// including it, so a fetch that stops partway resumes after the last page saved. Throw when the server fails,
     /// and rethrow an error from `session`, which means nothing was saved.
     func fetchChanges(into session: Database<Self>.Session) async throws

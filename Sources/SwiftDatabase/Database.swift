@@ -1,4 +1,5 @@
 import CSQLite
+import Dispatch
 public import Foundation
 import Synchronization
 public import Versioning
@@ -21,8 +22,10 @@ public final class Database<Server: SyncableServer>: Sendable {
     public let server: Server
     /// The sync running, with the one queued after it.
     let runs = Mutex(Runs())
-    /// Each observer's handler, with the committed transactions waiting for them.
+    /// Each observer's handler, with how many committed transactions wait for them.
     let observers = Mutex(Observers())
+    /// The serial queue that hands committed transactions to observers, in order.
+    let delivery = DispatchQueue(label: "SwiftDatabase.observers")
     /// The server's start, once it has begun, until it fails.
     let started = Mutex<Task<Void, any Swift.Error>?>(nil)
 

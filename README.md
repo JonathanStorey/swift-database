@@ -40,8 +40,9 @@ let observer = database.observe { transaction in   // until `observer` is releas
 ```
 
 `observe` hands every observer each committed transaction, in commit order: the identifiers it saved or removed, and
-its `author`, `nil` for the app or the server's type name. A handler runs once the database is free, so it may read
-it, and hops to the main actor itself to update the UI.
+its `author`, `nil` for the app or the server's type name. A handler runs after the write returns, on the database's
+own serial queue, so it may read and write the database, a writer never waits for it, and it hops to the main actor
+itself to update the UI.
 
 `Database<Server>` is generic over the server it syncs with, and `LocalDatabase` is `Database<Local>`, which never
 syncs. Every value lives in one SQLite file, `file: nil` keeps it in memory, and `Database.defaultFile` is
@@ -115,15 +116,21 @@ try await database.sync()
 
 A `Session` is what a server sees of the database. The app never gets one. Each method is the database's own:
 
-- `token()` is the token last saved, and `save(_ rows:through:)` saves a page of rows with the token that covers it,
-  together, so a sync that stops partway resumes where it left off. A row whose `json` is `nil` is a removal.
-- `pending()` is every change not yet confirmed, and `confirm(_ rows:)` confirms each row as it was sent, with the
-  server's new tag. A row the server leaves out stays pending and is sent again next sync.
-- `json(for:)` reads another stored value, such as to follow a relationship while sending.
+- `token()` is the token last saved, and `save(rows:token:)` saves a page of rows with the token that covers it,
+  together, so a sync that stops partway resumes where it left off. A row whose `json` is `nil` is a removal. A
+  server that saves its token on its own, such as a sync engine, uses `save(rows:)` and changes the token in place
+  with `withToken { }`, under the database's lock.
+- `pending()` is every change not yet confirmed, and `fetch(pending:)` the changes for some identifiers.
+  `confirm(_ rows:)` confirms each row as it was sent, with the server's new tag, and returns those it could not. A
+  row the server leaves out stays pending and is sent again next sync.
+- `fetch(id:)` reads another stored row, such as to follow a relationship while sending.
+- `revert(_ ids:)` drops changes the server refused for good, and `forget(_ ids:)` drops the server's tag so a value
+  it lost is sent again as new.
 - `follow(account:)` removes everything when the signed-in account differs from the last one.
-- `follow(zones:)` removes each zone the last list had but the new one lacks. A zone never listed is never removed.
-- `remove(zone:)` removes a zone the server reports deleted, and `removeAll(keepingValues:)` handles a server whose
-  copy was wiped.
+- `follow(zones:)` removes each zone the last list had but the new one lacks, for a server that lists every zone. A
+  zone never listed is never removed.
+- `remove(zone:)` removes a zone the server reports deleted, and `removeAll(keepingValues:)`, everywhere or `in:` one
+  zone, handles a server whose copy was wiped.
 
 A server converts between rows and its own format, such as `CKRecord`, itself.
 

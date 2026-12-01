@@ -57,9 +57,24 @@ extension Database {
             try open().token()
         }
 
-        /// Saves rows from the server and `token`, all together. A row whose `json` is `nil` is a removal.
-        public func save(_ rows: [Row], through token: Server.Token) throws(Error) {
-            try open().save(rows, through: token)
+        /// Changes the saved token in place, such as one engine's part of it, under the database's lock, so two
+        /// callers never undo each other's change. `nil` is no token.
+        ///
+        /// `body` must not use the session or the database, which wait for the lock it holds.
+        public func withToken(_ body: @Sendable (inout Server.Token?) -> Void) throws(Error) {
+            try open().withToken(body)
+        }
+
+        /// Saves rows from the server and `token`, all together, such as a page and the token that ends it. A row
+        /// whose `json` is `nil` is a removal.
+        public func save(rows: [Row], token: Server.Token) throws(Error) {
+            try open().save(rows: rows, token: token)
+        }
+
+        /// Saves rows from the server, leaving the token as it is, for a server that saves its token on its own.
+        public func save(rows: [Row]) throws(Error) {
+            guard !rows.isEmpty else { return }
+            try open().save(server: rows)
         }
 
         /// Every change the server has not confirmed: a row with the JSON of each pending value, and one without JSON
@@ -68,14 +83,36 @@ extension Database {
             try open().pending()
         }
 
-        /// Confirms each of `rows`, as it was sent, with the server's new tag.
-        public func confirm(_ rows: [Row]) throws(Error) {
+        /// The change for each of `ids` the server has not confirmed, leaving out those with none.
+        public func fetch(pending ids: some Collection<Server.Identifier>) throws(Error) -> [Row] {
+            try open().fetch(pending: ids)
+        }
+
+        /// The stored row for `id`, or `nil` when there is none, such as to follow a relationship while sending. Its
+        /// `json` is `nil` for a local removal.
+        public func fetch(id: Server.Identifier) throws(Error) -> Row? {
+            try open().fetch(id: id)
+        }
+
+        /// Confirms each of `rows`, as it was sent, with the server's new tag, and returns those it could not, which
+        /// stay pending, such as one whose JSON is not an object. Send those again only after they change.
+        @discardableResult
+        public func confirm(_ rows: [Row]) throws(Error) -> [Row] {
             try open().confirm(rows)
         }
 
-        /// The stored JSON for `id`, or `nil` when there is none, such as to follow a relationship while sending.
-        public func json(for id: Server.Identifier) throws(Error) -> Data? {
-            try open().json(for: id)
+        /// Returns each of `ids` to its last synced value, dropping its unconfirmed changes, or removes it when it never
+        /// synced, such as after the server refused it for good.
+        public func revert(_ ids: some Collection<Server.Identifier>) throws(Error) {
+            let database = try open()
+            try database.revert(ids, by: database.serverAuthor)
+        }
+
+        /// Forgets the server's copy of each of `ids`: its tag is dropped and its value is pending as new, such as when
+        /// the server lost the record. A local removal is dropped, since there is nothing left to remove.
+        public func forget(_ ids: some Collection<Server.Identifier>) throws(Error) {
+            let database = try open()
+            try database.forget(ids, by: database.serverAuthor)
         }
 
         /// Removes everything when `account`, such as a user record name, differs from the account last synced, then
@@ -99,6 +136,13 @@ extension Database {
         public func removeAll(keepingValues: Bool) throws(Error) {
             let database = try open()
             try database.removeAll(keepingValues: keepingValues, by: database.serverAuthor)
+        }
+
+        /// Removes every value in `zone`, or only what the database knows of the server there when `keepingValues`
+        /// is `true`, such as after the server lost that zone.
+        public func removeAll(keepingValues: Bool, in zone: Server.Zone) throws(Error) {
+            let database = try open()
+            try database.removeAll(keepingValues: keepingValues, in: zone, by: database.serverAuthor)
         }
 
         /// Calls `handler` with each committed transaction, in the order they committed, until the returned observer
@@ -189,16 +233,27 @@ extension Database {
     /// Saves rows from the server and `token`, all together.
     ///
     /// A token that cannot be encoded is logged and not saved, so the next sync fetches these rows again.
-    func save(_ rows: [Row], through token: Server.Token) throws(Error) {
+    func save(rows: [Row], token: Server.Token) throws(Error) {
         let text = try? JSONRepresentation(token).text
         if text == nil { log("token cannot be encoded, not saved") }
         try save(server: rows, token: text)
     }
 
-    /// The stored JSON for `id`, or `nil` when there is none.
-    func json(for id: Server.Identifier) throws(Error) -> Data? {
-        let text = try execute(#"SELECT value FROM "values" WHERE id = ?"#, [id.text]).first?.first ?? nil
-        return text.map { Data($0.utf8) }
+    /// Changes the saved token in place, in one transaction while holding the connection.
+    func withToken(_ body: @Sendable (inout Server.Token?) -> Void) throws(Error) {
+        try connection.withLock { (connection) throws(Error) in
+            try connection.transaction { (connection) throws(Error) in
+                let text = try connection.execute("SELECT value FROM sync WHERE name = 'token'").first?.first ?? nil
+                var token = text.flatMap { try? JSONDecoder().decode(Server.Token.self, from: Data($0.utf8)) }
+                body(&token)
+                guard let token else {
+                    try connection.execute("DELETE FROM sync WHERE name = 'token'")
+                    return
+                }
+                guard let text = try? JSONRepresentation(token).text else { return log("token cannot be encoded, not saved") }
+                try connection.execute("INSERT OR REPLACE INTO sync (name, value) VALUES ('token', ?)", [text])
+            }
+        }
     }
 }
 

@@ -69,7 +69,7 @@ private final class FakeCloud: SyncableServer {
             let records = state.records.values.filter { $0.sequence > (token ?? 0) }.sorted { $0.sequence < $1.sequence }
             return (records, state.sequence)
         }
-        try session.save(records.map(row(from:)), through: latest)
+        try session.save(rows: records.map(row(from:)), token: latest)
     }
 
     func sendChanges(from session: Database<FakeCloud>.Session) async throws {
