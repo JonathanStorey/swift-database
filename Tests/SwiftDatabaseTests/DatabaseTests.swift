@@ -51,7 +51,7 @@ struct DatabaseTests {
 
     @Test func createsTheValuesTableAndItsIndexes() throws {
         let database = try LocalDatabase(for: [], file: nil)
-        #expect(try database.execute(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#) == [["id"], ["value"], ["revert"], ["tag"]])
+        #expect(try database.execute(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#) == [["id"], ["value"], ["revert"], ["tag"], ["error"]])
         #expect(try database.execute(#"SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'values' AND sql IS NOT NULL ORDER BY name"#)
             == [["values_pending"], ["values_type"], ["values_zone"]])
     }
