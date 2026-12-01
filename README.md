@@ -128,6 +128,7 @@ that base).
 | `delete(id:)` | deleted | | | A row the server removed. |
 | `rebase(zone:)` | kept | from nothing | `NULL` | A zone the server lost, sent again as new. |
 | `delete(zone:)` | deleted | | | A zone the server removed. |
+| `rebaseAll()` | kept | from nothing | `NULL` | Everything the server lost, sent again as new. |
 | `deleteAll()` | deleted | | | Every row and token, such as after signing out. |
 | `save(token:for:)` | | | | A token under a key, or none with `nil`. |
 

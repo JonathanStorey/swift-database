@@ -207,6 +207,8 @@ extension Database {
                 case .deleteZone(let zone):
                     let (condition, arguments) = Self.condition(for: zone)
                     try delete(where: condition, arguments, in: connection, changing: &ids)
+                case .rebaseAll:
+                    try rebase(where: "1", [], in: connection, changing: &ids)
                 case .deleteAll:
                     try delete(where: "1", [], in: connection, changing: &ids)
                     try connection.execute("DELETE FROM sync")

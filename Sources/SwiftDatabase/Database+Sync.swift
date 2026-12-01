@@ -237,6 +237,12 @@ extension Database.Session {
             operations.append(.deleteZone(zone))
         }
 
+        /// Moves the base of every row to nothing, as `rebase(zone:)` does for one zone, such as after the server lost
+        /// everything. Tokens are left as they are, for the server to save or delete.
+        public mutating func rebaseAll() {
+            operations.append(.rebaseAll)
+        }
+
         /// Deletes every row and every token, such as after the user signed out.
         public mutating func deleteAll() {
             operations.append(.deleteAll)
@@ -258,6 +264,7 @@ extension Database.Session {
         case delete(Server.Identifier)
         case rebaseZone(Server.Zone)
         case deleteZone(Server.Zone)
+        case rebaseAll
         case deleteAll
         case token(Server.Token?, key: String)
     }

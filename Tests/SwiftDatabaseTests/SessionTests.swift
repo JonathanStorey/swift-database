@@ -143,6 +143,21 @@ struct SessionTests {
         #expect(try session.fetch(id: id("2")) != nil)
     }
 
+    @Test func rebaseAllSendsEveryValueAgainAsNewAndKeepsTheTokens() throws {
+        try session.transaction { batch in
+            batch.merge(row: row("1", "A", tag: 1, in: "work"))
+            batch.merge(row: row("2", "B", tag: 1))
+            batch.save(token: 1)
+        }
+        try database.remove(Note.self, id: "2")
+        try session.transaction { $0.rebaseAll() }
+        let pending = try session.pending()
+        #expect(pending.map(\.id) == [id("1", in: "work")])
+        #expect(pending.first?.tag == nil)
+        #expect(try session.fetch(id: id("2")) == nil)
+        #expect(try session.token() == 1)
+    }
+
     @Test func deleteAllDeletesEveryRowAndToken() throws {
         try session.transaction { batch in
             batch.merge(row: row("1", "A", tag: 1, in: "work"))
