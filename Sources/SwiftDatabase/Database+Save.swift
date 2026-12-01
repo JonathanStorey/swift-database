@@ -350,11 +350,11 @@ extension Database {
         try rows(where: "id = ?", [id.text]).first
     }
 
-    /// Each stored row matching `condition`, in identifier order, with its stored tag.
+    /// Each stored row matching `condition`, in identifier order, with its stored tag and revert difference.
     private func rows(where condition: String, _ arguments: [(any Sendable)?] = []) throws(Error) -> [Row] {
         let rows = try execute(#"""
             SELECT id, CASE WHEN tag IS NULL THEN NULL ELSE hex(tag) END, value,
-                CASE WHEN error IS NULL THEN NULL ELSE hex(error) END
+                CASE WHEN error IS NULL THEN NULL ELSE hex(error) END, revert
             FROM "values" WHERE \#(condition) ORDER BY id
             """#, arguments)
         return rows.compactMap { columns -> Row? in
@@ -363,7 +363,9 @@ extension Database {
                 log("\(key) unreadable identifier, left out")
                 return nil
             }
-            return Row(id: id, json: columns[2].map { Data($0.utf8) }, tag: columns[1].flatMap(Data.init(hex:)), error: columns[3].flatMap(Data.init(hex:)))
+            var row = Row(id: id, json: columns[2].map { Data($0.utf8) }, tag: columns[1].flatMap(Data.init(hex:)), error: columns[3].flatMap(Data.init(hex:)))
+            row.revert = columns[4].flatMap(JSONDifference.init(text:))
+            return row
         }
     }
 

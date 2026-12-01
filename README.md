@@ -136,7 +136,8 @@ that base).
 | `save(token:for:)` | | | | A token under a key, or none with `nil`. |
 
 A page and its token go in one transaction, so a sync that stops partway resumes where it left off. A row whose
-`json` is `nil` is a removal. `rebase(row:)` onto a row with neither JSON nor tag sends the value again as new. A
+`json` is `nil` is a removal. A row the database hands a server carries its `revert`, read-only, whose paths name
+what changed since the last sync. `rebase(row:)` onto a row with neither JSON nor tag sends the value again as new. A
 transaction returns the rows it could not rebase, which stay pending. A server with one token leaves out the key.
 Any write but `save(error:for:)` clears a row's `error`, so a server can skip a refused row, which it reads in
 `Row.error`, until the app saves it again.
@@ -174,6 +175,18 @@ try await database.sync()
 Each value is a record of its type's name, named `<type>:<id as JSON>`, with the value's JSON in a `json` field.
 Removals are kept as records with `isDeleted` set to `1`, since the public database never reports deletions. In the
 CloudKit Dashboard, mark `modificationDate` queryable and sortable for each record type.
+
+### Records with real fields
+
+`CKRecordEncoder` encodes a row as a record whose fields are the value's own top-level keys, typed from its schema:
+`Int64`, `Double`, `String`, `Bytes` and lists of them. A `Decimal` keeps its exact text, and a `Date` is a `Double`
+with `.deferredToDate`, the default, or a Date/Time field with `.timestamp`. Anything else, such as a nested object,
+goes in one `json` field. A row with a tag sets only the keys its `revert` names, so only what changed is sent:
+
+```swift
+let encoder = CKRecordEncoder(schemas: database.schemas)
+let record = encoder.encode(row: row)        // row.revert names what changed since the last sync
+```
 
 ### iCloud with CKSyncEngine
 

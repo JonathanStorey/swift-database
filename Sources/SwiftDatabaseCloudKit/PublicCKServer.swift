@@ -91,10 +91,7 @@ extension PublicCKServer {
 
     /// The record ID for `id`: `<type>:<id as JSON>`, since record names are unique across every record type.
     static func recordID(for id: Database<Self>.Row.ID) -> CKRecord.ID {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let json = (try? encoder.encode(id.id)).map { String(decoding: $0, as: UTF8.self) } ?? "null"
-        return CKRecord.ID(recordName: "\(id.type):\(json)")
+        CKRecord.ID(recordName: id.recordName)
     }
 
     /// The row `record` brings: a removal when it is marked deleted, otherwise its `json` with its system fields as

@@ -32,7 +32,8 @@ let package = Package(
         .library(name: "SwiftDatabaseCouchDB", targets: ["SwiftDatabaseCouchDB"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/JonathanStorey/swift-versioning", from: "0.4.0"),
+        // Until swift-versioning #81 (number formats) is tagged, then back to `from:` that tag.
+        .package(url: "https://github.com/JonathanStorey/swift-versioning", branch: "claude/schema-number-formats"),
     ],
     targets: [
         .systemLibrary(
@@ -76,7 +77,11 @@ let package = Package(
         ),
         .testTarget(
             name: "SwiftDatabaseCloudKitTests",
-            dependencies: ["SwiftDatabase", "SwiftDatabaseCloudKit"],
+            dependencies: [
+                "SwiftDatabase",
+                "SwiftDatabaseCloudKit",
+                .product(name: "Versioning", package: "swift-versioning"),
+            ],
             swiftSettings: swiftSettings
         ),
         .testTarget(

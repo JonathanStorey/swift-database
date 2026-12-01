@@ -110,6 +110,10 @@ extension Database {
         /// Opaque bytes the server saved about its last refusal of this row, or `nil` when there is none. Any write
         /// but the server's next `save(error:for:)` clears it.
         public let error: Data?
+        /// The difference that takes `json` back to the last synced value, or `nil` when there is nothing to send,
+        /// or the row was built by a server. Its paths name what changed: a value never synced reverts to nothing, so
+        /// a difference at the root names every key.
+        public internal(set) var revert: JSONDifference?
 
         public init(id: ID, json: Data?, tag: Data?, error: Data? = nil) {
             self.id = id

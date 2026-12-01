@@ -129,7 +129,8 @@ struct SendTests {
         try database.remove(Note(id: "1", title: "A"))
         try await database.sync()
         let sent = try #require(server.sent.withLock { $0 }.first)
-        #expect(sent == Uploader.Row(id: Uploader.Row.ID(type: "Note", id: "1", zone: nil), json: nil, tag: Data([1])))
+        #expect(sent.id == Uploader.Row.ID(type: "Note", id: "1", zone: nil) && sent.json == nil && sent.tag == Data([1]))
+        #expect(sent.revert != nil, "A removal reverts to the synced value.")
         #expect(try database.stored("1") == nil)
     }
 
@@ -164,7 +165,9 @@ struct SendTests {
         let row = try #require(try database.stored("1"))
         #expect(row.value == nil)
         #expect(row.tag == "07")
-        #expect(try database.pending() == [Uploader.Row(id: Uploader.Row.ID(type: "Note", id: "1", zone: nil), json: nil, tag: Data([7]))])
+        let pending = try database.pending()
+        #expect(pending.map(\.id) == [Uploader.Row.ID(type: "Note", id: "1", zone: nil)])
+        #expect(pending.first?.json == nil && pending.first?.tag == Data([7]) && pending.first?.revert != nil)
     }
 
     @Test func aRecreationDuringARemovalsUploadIsSentAsNew() async throws {
