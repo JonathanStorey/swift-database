@@ -4,7 +4,7 @@ import Synchronization
 import Testing
 
 /// A server whose token is a dictionary, as a server with several cursors keeps it.
-private struct KeyedServer: SyncableServer {
+struct KeyedServer: SyncableServer {
     typealias Identifier = RecordID<String?>
     typealias Token = [String: Int]
 
