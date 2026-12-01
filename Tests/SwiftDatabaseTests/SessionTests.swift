@@ -3,10 +3,10 @@ import Foundation
 import Synchronization
 import Testing
 
-/// A server whose token is a dictionary, as a server with several cursors keeps it.
+/// A server with a token per key, as a server with several cursors keeps them.
 struct KeyedServer: SyncableServer {
     typealias Identifier = RecordID<String?>
-    typealias Token = [String: Int]
+    typealias Token = Int
 
     func fetchChanges(into session: Database<KeyedServer>.Session) async throws {}
     func sendChanges(from session: Database<KeyedServer>.Session) async throws {}
