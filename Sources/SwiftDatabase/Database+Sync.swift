@@ -248,6 +248,16 @@ extension Database.Session {
             operations.append(.deleteAll)
         }
 
+        /// Saves `error` in the row for `id`, or clears it when `error` is `nil`, leaving every other column as it is,
+        /// such as after the server refused the row for a reason that retrying will not fix. Nothing is saved when
+        /// there is no row.
+        ///
+        /// The bytes are the server's own, such as an error code. Any other write to the row clears them, such as the
+        /// app saving the value again, so a server can skip a row with an error until it changes.
+        public mutating func save(error: Data?, for id: Server.Identifier) {
+            operations.append(.error(error, id: id))
+        }
+
         /// Saves `token` under `key`, or deletes it when `token` is `nil`. A server with one token leaves out `key`.
         ///
         /// Save a page's token with the page's rows, so a fetch that stops partway resumes after the last page saved.
@@ -266,6 +276,7 @@ extension Database.Session {
         case deleteZone(Server.Zone)
         case rebaseAll
         case deleteAll
+        case error(Data?, id: Server.Identifier)
         case token(Server.Token?, key: String)
     }
 }

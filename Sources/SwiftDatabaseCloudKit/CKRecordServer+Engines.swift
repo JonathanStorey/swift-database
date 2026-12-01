@@ -39,8 +39,6 @@ extension CKRecordServer {
             var observer: Database<CKRecordServer>.Observer?
             /// The user's own zones known to exist on the server.
             var zones: Set<CKRecordZone.ID> = []
-            /// Values iCloud refused for good, not handed to the engines again until the app saves them or relaunches.
-            var refused: Set<Identifier> = []
             /// The files of each record sent as a `jsonAsset`, oldest first, until the server answers for them.
             var spills: [CKRecord.ID: [URL]] = [:]
         }
@@ -102,7 +100,6 @@ extension CKRecordServer {
             let delegate = state.withLock { state in
                 state.generation += 1
                 state.zones = []
-                state.refused = []
                 state.spills = [:]
                 let delegate = Delegate(engines: self, generation: state.generation)
                 state.delegate = delegate
@@ -182,7 +179,8 @@ extension CKRecordServer {
             let rows: [CKRecord.ID: Row]
             do {
                 let ids = changes.compactMap(\.changedRecordID).compactMap(CKRecordServer.identifier(for:))
-                rows = Dictionary(try session.fetch(pending: ids).map { (CKRecordServer.recordID(for: $0.id), $0) }, uniquingKeysWith: { first, _ in first })
+                // A row with an error waits for the app to save it again, so it is dropped as stale.
+                rows = Dictionary(try session.fetch(pending: ids).filter { $0.error == nil }.map { (CKRecordServer.recordID(for: $0.id), $0) }, uniquingKeysWith: { first, _ in first })
             } catch {
                 logger.error("Pending values unreadable: \(String(describing: error), privacy: .public)")
                 return nil
@@ -196,11 +194,10 @@ extension CKRecordServer {
             }
         }
 
-        /// Hands the engines each pending value among `ids`, the app's latest changes, giving a value iCloud refused
-        /// another try.
+        /// Hands the engines each pending value among `ids`, such as the app's latest changes. A value iCloud refused
+        /// is among them only once the app saved it again, which cleared its error.
         func track(_ ids: Set<Identifier>) throws(DatabaseError) {
-            state.withLock { $0.refused.subtract(ids) }
-            track(try session.fetch(pending: ids))
+            track(try session.fetch(pending: ids).filter { $0.error == nil })
         }
 
         /// Hands each of `rows` to its zone's engine, as a save, or as a removal when it has no JSON, in place of the
@@ -233,16 +230,16 @@ extension CKRecordServer {
             }
         }
 
-        /// Hands the engines pending values they do not track yet, up to `window`, leaving out those refused for good.
+        /// Hands the engines pending values they do not track yet, up to `window`, leaving out those with an error,
+        /// which iCloud refused for good, until the app saves them again.
         ///
         /// It waits until the engines track half a window or less, so a large upload reads the database's pending
         /// values once every half window rather than after every batch.
         func enroll() throws(DatabaseError) {
             let tracked = Set(all.flatMap { $0.state.pendingRecordZoneChanges.compactMap(\.changedRecordID) })
             guard tracked.count <= CKRecordServer.window / 2 else { return }
-            let refused = state.withLock { $0.refused }
             let rows = try session.pending().lazy
-                .filter { !refused.contains($0.id) && !tracked.contains(CKRecordServer.recordID(for: $0.id)) }
+                .filter { $0.error == nil && !tracked.contains(CKRecordServer.recordID(for: $0.id)) }
                 .prefix(CKRecordServer.window - tracked.count)
             track(Array(rows))
         }
@@ -426,11 +423,16 @@ extension CKRecordServer {
                 for zoneID in gone { batch.delete(zone: CKRecordServer.zone(for: zoneID)) }
             }.map(\.id))
             for id in unconfirmed { logger.error("\(id.type, privacy: .public) not confirmed, not sent again") }
-            let refusedIDs = Set(refused.keys).union(unconfirmed)
-            state.withLock { state in
-                state.zones.subtract(created)
-                state.refused.formUnion(refusedIDs)
+            // Saved as errors, so they wait for the app to save them again, even across launches. A change to a zone
+            // shared read-only was reverted instead.
+            let failed = refused.filter { !readOnly.contains($0.key) }.mapValues(\.code)
+                .merging(unconfirmed.map { ($0, CKError.Code.invalidArguments) }) { first, _ in first }
+            if !failed.isEmpty {
+                try session.transaction { batch in
+                    for (id, code) in failed { batch.save(error: Data(String(code.rawValue).utf8), for: id) }
+                }
             }
+            state.withLock { $0.zones.subtract(created) }
             for (id, error) in refused { logger.error("\(id.type, privacy: .public) refused: \(String(describing: error), privacy: .public)") }
             try track(retry)
             let sent = confirmed.map(\.id).filter { !unconfirmed.contains($0) }

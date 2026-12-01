@@ -212,6 +212,8 @@ extension Database {
                 case .deleteAll:
                     try delete(where: "1", [], in: connection, changing: &ids)
                     try connection.execute("DELETE FROM sync")
+                case .error(let error, let id):
+                    try connection.update(id.text, error: error)
                 case .token(let token, let key):
                     guard let token else {
                         try connection.execute("DELETE FROM sync WHERE name = ?", [key])
@@ -351,7 +353,8 @@ extension Database {
     /// Each stored row matching `condition`, in identifier order, with its stored tag.
     private func rows(where condition: String, _ arguments: [(any Sendable)?] = []) throws(Error) -> [Row] {
         let rows = try execute(#"""
-            SELECT id, CASE WHEN tag IS NULL THEN NULL ELSE hex(tag) END, value
+            SELECT id, CASE WHEN tag IS NULL THEN NULL ELSE hex(tag) END, value,
+                CASE WHEN error IS NULL THEN NULL ELSE hex(error) END
             FROM "values" WHERE \#(condition) ORDER BY id
             """#, arguments)
         return rows.compactMap { columns -> Row? in
@@ -360,7 +363,7 @@ extension Database {
                 log("\(key) unreadable identifier, left out")
                 return nil
             }
-            return Row(id: id, json: columns[2].map { Data($0.utf8) }, tag: columns[1].flatMap(Data.init(hex:)))
+            return Row(id: id, json: columns[2].map { Data($0.utf8) }, tag: columns[1].flatMap(Data.init(hex:)), error: columns[3].flatMap(Data.init(hex:)))
         }
     }
 
@@ -567,23 +570,28 @@ private extension Connection {
             .first.map { Stored(value: $0[0], revert: $0[1]) }
     }
 
-    /// Stores `value` and `revert`, keeping any stored tag.
+    /// Stores `value` and `revert`, keeping any stored tag and clearing any error.
     func update(_ key: String, value: String?, revert: String?) throws(DatabaseError) {
         try execute(#"""
             INSERT INTO "values" (id, value, revert) VALUES (?, ?, ?)
-            ON CONFLICT (id) DO UPDATE SET value = excluded.value, revert = excluded.revert
+            ON CONFLICT (id) DO UPDATE SET value = excluded.value, revert = excluded.revert, error = NULL
             """#, [key, value, revert])
     }
 
-    /// Stores `tag`, keeping any stored value and revert.
+    /// Stores `tag`, keeping any stored value and revert and clearing any error.
     func update(_ key: String, tag: Data?) throws(DatabaseError) {
         try execute(#"""
             INSERT INTO "values" (id, tag) VALUES (?, ?)
-            ON CONFLICT (id) DO UPDATE SET tag = excluded.tag
+            ON CONFLICT (id) DO UPDATE SET tag = excluded.tag, error = NULL
             """#, [key, tag])
     }
 
-    /// Stores `tag`, `value` and `revert`.
+    /// Stores `error` in an existing row, changing nothing else.
+    func update(_ key: String, error: Data?) throws(DatabaseError) {
+        try execute(#"UPDATE "values" SET error = ? WHERE id = ?"#, [error, key])
+    }
+
+    /// Stores `tag`, `value` and `revert`, clearing any error.
     func replace(_ key: String, tag: Data?, value: String?, revert: String?) throws(DatabaseError) {
         try execute(#"INSERT OR REPLACE INTO "values" (id, tag, value, revert) VALUES (?, ?, ?, ?)"#, [key, tag, value, revert])
     }

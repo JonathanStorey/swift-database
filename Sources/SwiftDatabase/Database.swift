@@ -107,11 +107,15 @@ extension Database {
         public let json: Data?
         /// Opaque bytes from the server, such as an eTag or sync metadata, or `nil` when there are none.
         public let tag: Data?
+        /// Opaque bytes the server saved about its last refusal of this row, or `nil` when there is none. Any write
+        /// but the server's next `save(error:for:)` clears it.
+        public let error: Data?
 
-        public init(id: Server.Identifier, json: Data?, tag: Data?) {
+        public init(id: Server.Identifier, json: Data?, tag: Data?, error: Data? = nil) {
             self.id = id
             self.json = json
             self.tag = tag
+            self.error = error
         }
     }
 

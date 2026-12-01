@@ -158,6 +158,35 @@ struct SessionTests {
         #expect(try session.token() == 1)
     }
 
+    @Test func anErrorIsKeptUntilAnotherWrite() throws {
+        try session.transaction { $0.merge(row: row("1", "A", tag: 1)) }
+        try database.save(Note(id: "1", title: "B"))
+        try session.transaction { batch in
+            batch.save(error: Data([7]), for: id("1"))
+            batch.save(error: Data([7]), for: id("9"))
+        }
+        #expect(try session.pending().map(\.error) == [Data([7])])
+        #expect(try session.fetch(id: id("9")) == nil)
+        #expect(try database.fetch(Note.self, id: "1") == Note(id: "1", title: "B"))
+        try database.save(Note(id: "1", title: "C"))
+        #expect(try session.fetch(id: id("1"))?.error == nil)
+        try session.transaction { $0.save(error: Data([7]), for: id("1")) }
+        try session.transaction { $0.merge(row: row("1", "D", tag: 2)) }
+        #expect(try session.fetch(id: id("1"))?.error == nil)
+    }
+
+    @Test func aFileWithoutTheErrorColumnGainsIt() throws {
+        let file = URL.temporaryDirectory.appending(components: UUID().uuidString, "Database.sqlite")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        do {
+            let old = try Connection(path: file.path(percentEncoded: false))
+            try old.execute(#"CREATE TABLE "values" (id TEXT PRIMARY KEY, value TEXT, revert TEXT, tag BLOB) STRICT, WITHOUT ROWID"#)
+        }
+        let database = try Database(for: [Note.self], server: KeyedServer(), file: file)
+        try database.save(Note(id: "1", title: "A"))
+        #expect(try database.pending().map(\.error) == [nil])
+    }
+
     @Test func deleteAllDeletesEveryRowAndToken() throws {
         try session.transaction { batch in
             batch.merge(row: row("1", "A", tag: 1, in: "work"))

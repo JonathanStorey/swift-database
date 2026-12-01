@@ -152,7 +152,8 @@ extension CKRecordServer {
         /// What stopped the last fetch or send, such as the network or a full iCloud, or `nil` once one succeeds.
         public internal(set) var error: (any Error)?
         /// Each value iCloud refused for a reason that retrying will not fix. A change to a zone shared read-only is
-        /// undone. Any other stays pending, and is tried again when the app saves it again or launches.
+        /// undone. Any other stays pending with the error's code saved in its row, and is tried again once the app
+        /// saves it again.
         public internal(set) var failures: [Identifier: CKError] = [:]
 
         /// The databases fetching and sending: `"private"` or `"shared"`.
