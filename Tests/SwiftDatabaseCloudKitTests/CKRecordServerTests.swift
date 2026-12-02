@@ -10,7 +10,6 @@ struct CKRecordServerTests {
     typealias Row = Database<CKRecordServer>.Row
 
     let json = Data(#"{"id":"42","title":"A"}"#.utf8)
-    let files = FileManager.default.temporaryDirectory.appending(path: "CKRecordServerTests-\(UUID().uuidString)")
 
     func id(_ key: String = "42", in zone: CKRecordServer.ZoneID? = nil) -> Row.ID {
         Row.ID(type: "Note", id: key, zone: zone)
@@ -44,37 +43,30 @@ struct CKRecordServerTests {
     @Test func aZonesShareIsNotAValue() {
         let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: CKRecordServer.zoneID(for: nil))
         #expect(CKRecordServer.identifier(for: shareID) == nil)
-        #expect(CKRecordServer.row(from: CKShare(recordZoneID: CKRecordServer.zoneID(for: nil))) == nil)
+        let share: Row? = CKRecordDecoder(schemas: [:]).decode(CKShare(recordZoneID: CKRecordServer.zoneID(for: nil)), in: nil)
+        #expect(share == nil)
     }
 
-    @Test func aValueRoundTripsThroughItsEncryptedField() throws {
-        let record = CKRecordServer.record(for: Row(id: id(), json: json, tag: nil), spillingTo: files)
+    @Test func aValueRoundTripsThroughItsFieldsInItsZone() throws {
+        let zone = CKRecordServer.ZoneID(name: "Groceries", owner: "_abc")
+        let record = CKRecordEncoder(schemas: [:]).encode(row: Row(id: id(in: zone), json: json, tag: nil), in: CKRecordServer.zoneID(for: zone))
         #expect(record.recordType == "Note")
-        #expect(record.encryptedValues["json"] as? String == #"{"id":"42","title":"A"}"#)
-        #expect(record["jsonAsset"] == nil)
-        let row = try #require(CKRecordServer.row(from: record))
-        #expect(row.id == id())
+        #expect(record.recordID == CKRecordServer.recordID(for: id(in: zone)))
+        let decoded: Row? = CKRecordDecoder(schemas: [:]).decode(record, in: CKRecordServer.zone(for: record.recordID.zoneID))
+        let row = try #require(decoded)
+        #expect(row.id == id(in: zone))
         #expect(row.json == json)
         #expect(CKRecord(systemFields: try #require(row.tag))?.recordID == record.recordID)
     }
 
-    @Test func largeJSONTravelsAsAnAsset() throws {
-        let large = Data(#"{"id":"42","title":"\#(String(repeating: "a", count: CKRecordServer.largestField))"}"#.utf8)
-        let record = CKRecordServer.record(for: Row(id: id(), json: large, tag: nil), spillingTo: files)
-        #expect(record.encryptedValues["json"] == nil)
-        let asset = try #require(record["jsonAsset"] as? CKAsset)
-        #expect(asset.fileURL?.path.hasPrefix(files.path) == true)
-        #expect(CKRecordServer.row(from: record)?.json == large)
-        try? FileManager.default.removeItem(at: files)
-    }
-
     @Test func aTagRestoresTheRecordItWasTakenFrom() {
         let original = CKRecord(recordType: "Note", recordID: CKRecordServer.recordID(for: id()))
-        let record = CKRecordServer.record(for: Row(id: id(), json: json, tag: original.systemFields), spillingTo: files)
+        let encoder = CKRecordEncoder(schemas: [:]), zoneID = CKRecordServer.zoneID(for: nil)
+        let record = encoder.encode(row: Row(id: id(), json: json, tag: original.systemFields), in: zoneID)
         #expect(record.recordID == original.recordID)
         #expect(record.creationDate == original.creationDate)
         let other = CKRecord(recordType: "Note", recordID: CKRecordServer.recordID(for: id("7")))
-        #expect(CKRecordServer.record(for: Row(id: id(), json: json, tag: other.systemFields), spillingTo: files).recordID.recordName == #"Note:"42""#)
+        #expect(encoder.encode(row: Row(id: id(), json: json, tag: other.systemFields), in: zoneID).recordID.recordName == #"Note:"42""#)
     }
 }
 #endif

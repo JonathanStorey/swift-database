@@ -214,8 +214,8 @@ try await server.accept(metadata)          // a share another user sent: its zon
 server.status.isSending                    // observable progress, pending count, errors and refusals
 ```
 
-Each value is a record named `<type>:<id as JSON>` in its zone, with its JSON encrypted in a `json` field, or in a
-`jsonAsset` file above 512 KB. The database's pending values are the list of what to send, so the engines are handed
+Each value is a record named `<type>:<id as JSON>` in its zone, whose fields `CKRecordEncoder` writes, so a change
+sends only the keys that changed. Fields are not end-to-end encrypted, and a record over 1 MB is refused. The database's pending values are the list of what to send, so the engines are handed
 them again at each start, and at most a thousand at a time. A conflict merges with the server's record and sends
 again. Signing out or switching accounts removes everything, a zone removed on the server is removed here, and after
 an encrypted-data reset every value is sent again. The app needs the iCloud capability with CloudKit, the Remote

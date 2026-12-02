@@ -27,7 +27,6 @@ extension CKRecordServer {
         let session: Session
         let status: Status
         /// Where a value too large for a record waits as a file until it is sent.
-        let files: URL
         let state = Mutex(State())
 
         struct State {
@@ -39,16 +38,15 @@ extension CKRecordServer {
             var observer: Database<CKRecordServer>.Observer?
             /// The user's own zones known to exist on the server.
             var zones: Set<CKRecordZone.ID> = []
-            /// The files of each record sent as a `jsonAsset`, oldest first, until the server answers for them.
-            var spills: [CKRecord.ID: [URL]] = [:]
+            /// The JSON of each record as sent, oldest first, until the server answers for it, since a record holds only
+            /// the keys that changed.
+            var sending: [CKRecord.ID: [Data]] = [:]
         }
 
         init(container: CKContainer, session: Session, status: Status) {
             self.container = container
             self.session = session
             self.status = status
-            files = FileManager.default.temporaryDirectory
-                .appending(path: "CKRecordServer/\(container.containerIdentifier ?? "default")", directoryHint: .isDirectory)
         }
 
         /// The engines, private first.
@@ -64,8 +62,6 @@ extension CKRecordServer {
         /// Starts both engines from the saved token, follows the app's changes, and hands the engines the pending
         /// values.
         func start() throws(DatabaseError) {
-            // Nothing is being sent yet, so every file left from an earlier launch is stale.
-            try? FileManager.default.removeItem(at: files)
             let tokens = try session.tokens()
             let delegate = state.withLock { state in
                 state.delegate = Delegate(engines: self, generation: state.generation)
@@ -100,7 +96,7 @@ extension CKRecordServer {
             let delegate = state.withLock { state in
                 state.generation += 1
                 state.zones = []
-                state.spills = [:]
+                state.sending = [:]
                 let delegate = Delegate(engines: self, generation: state.generation)
                 state.delegate = delegate
                 return delegate
@@ -189,8 +185,9 @@ extension CKRecordServer {
             if !stale.isEmpty { engine.state.remove(pendingRecordZoneChanges: stale) }
             let wanted = changes.filter { $0.isWanted(by: rows) }
             guard !wanted.isEmpty else { return nil }
+            let encoder = CKRecordEncoder(schemas: session.schemas)
             return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: wanted) { recordID in
-                rows[recordID].map { self.spilling(CKRecordServer.record(for: $0, spillingTo: self.files)) }
+                rows[recordID].map { self.sending($0, as: encoder.encode(row: $0, in: CKRecordServer.zoneID(for: $0.id.zone))) }
             }
         }
 
@@ -320,7 +317,8 @@ extension CKRecordServer {
 
         /// Saves the values and removals the server sent.
         private func fetched(_ changes: CKSyncEngine.Event.FetchedRecordZoneChanges) async throws {
-            var rows = changes.modifications.compactMap { CKRecordServer.row(from: $0.record) }
+            let decoder = CKRecordDecoder(schemas: session.schemas)
+            var rows: [Row] = changes.modifications.compactMap { decoder.decode($0.record, in: CKRecordServer.zone(for: $0.record.recordID.zoneID)) }
             rows += changes.deletions.compactMap { CKRecordServer.identifier(for: $0.recordID) }.map { Row(id: $0, json: nil, tag: nil) }
             try session.transaction { batch in
                 for row in rows { batch.merge(row: row) }
@@ -358,11 +356,13 @@ extension CKRecordServer {
             var lost: Set<Row.ID> = [], readOnly: Set<Row.ID> = []
             var created: Set<CKRecordZone.ID> = [], gone: Set<CKRecordZone.ID> = []
             var problem: CKError?
+            let decoder = CKRecordDecoder(schemas: session.schemas)
             for record in changes.savedRecords {
-                // What was sent, never what the app saved since, which stays pending.
-                let spilled = unspill(record.recordID)
-                guard let id = CKRecordServer.identifier(for: record.recordID), let json = CKRecordServer.json(of: record) ?? spilled else { continue }
-                confirmed.append(Row(id: id, json: json, tag: record.systemFields))
+                // What was sent, never what the app saved since, which stays pending. A record holds only the keys that
+                // changed, so the whole JSON comes from what was remembered, and without it the value is sent again.
+                let sent = unsend(record.recordID)
+                guard let id = CKRecordServer.identifier(for: record.recordID) else { continue }
+                if let sent { confirmed.append(Row(id: id, json: sent, tag: record.systemFields)) } else { retry.insert(id) }
             }
             for recordID in changes.deletedRecordIDs {
                 if let id = CKRecordServer.identifier(for: recordID) { confirmed.append(Row(id: id, json: nil, tag: nil)) }
@@ -384,12 +384,14 @@ extension CKRecordServer {
             }
             for failure in changes.failedRecordSaves {
                 let record = failure.record, error = failure.error
-                _ = unspill(record.recordID)
+                _ = unsend(record.recordID)
                 guard let id = CKRecordServer.identifier(for: record.recordID) else { continue }
                 let zoneID = record.recordID.zoneID
                 switch error.code {
                 case .serverRecordChanged:
-                    if let server = error.serverRecord, let row = CKRecordServer.row(from: server) { theirs.append(row) }
+                    if let server = error.serverRecord, let row: Row = decoder.decode(server, in: CKRecordServer.zone(for: server.recordID.zoneID)) {
+                        theirs.append(row)
+                    }
                     retry.insert(id)
                 case .zoneNotFound where zoneID.isOwn && record.recordChangeTag == nil:
                     // A new value in a zone never created.
@@ -444,26 +446,21 @@ extension CKRecordServer {
             }
         }
 
-        /// Remembers the file `record` sends as its `jsonAsset`, if any, until the server answers for it.
-        private func spilling(_ record: CKRecord) -> CKRecord {
-            if let file = (record["jsonAsset"] as? CKAsset)?.fileURL {
-                state.withLock { $0.spills[record.recordID, default: []].append(file) }
-            }
+        /// Remembers the JSON of `row`, which `record` sends, until the server answers for it.
+        private func sending(_ row: Row, as record: CKRecord) -> CKRecord {
+            state.withLock { $0.sending[record.recordID, default: []].append(row.json ?? Data()) }
             return record
         }
 
-        /// The JSON of the oldest file sent for `recordID`, which is removed, since the server answers for a record's
-        /// sends in the order they were made.
-        private func unspill(_ recordID: CKRecord.ID) -> Data? {
-            let file = state.withLock { state -> URL? in
-                guard var files = state.spills[recordID], !files.isEmpty else { return nil }
-                let file = files.removeFirst()
-                state.spills[recordID] = files.isEmpty ? nil : files
-                return file
+        /// The JSON of the oldest record sent as `recordID`, which is forgotten, since the server answers for a
+        /// record's sends in the order they were made.
+        private func unsend(_ recordID: CKRecord.ID) -> Data? {
+            state.withLock { state in
+                guard var sent = state.sending[recordID], !sent.isEmpty else { return nil }
+                let json = sent.removeFirst()
+                state.sending[recordID] = sent.isEmpty ? nil : sent
+                return json
             }
-            guard let file else { return nil }
-            defer { try? FileManager.default.removeItem(at: file) }
-            return try? Data(contentsOf: file)
         }
 
         /// Applies `change` to the status, on the main actor.

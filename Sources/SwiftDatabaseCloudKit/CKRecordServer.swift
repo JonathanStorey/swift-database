@@ -8,8 +8,8 @@ import Synchronization
 /// Syncs a `Database` with the signed-in user's iCloud through `CKSyncEngine`: one engine for the private database,
 /// which holds the user's own zones, and one for the shared database, which holds zones other users shared with them.
 ///
-/// Each value is one record in its zone, named `<type>:<id as JSON>`, whose JSON is encrypted in its `json` field, or
-/// kept in its `jsonAsset` file when it is too large for a record. The default zone, `nil`, is the user's own zone
+/// Each value is one record in its zone, named `<type>:<id as JSON>`, whose fields are the value's top-level keys, as
+/// `CKRecordEncoder` writes them, and a change sends only the keys that changed. The default zone, `nil`, is the user's own zone
 /// named `SwiftDatabase`. A `ZoneID` without an owner is another of the user's own zones, created on its first save,
 /// and one with an owner is a zone another user shared with them.
 ///
