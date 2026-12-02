@@ -1,5 +1,6 @@
 import CSQLite
 import Foundation
+import Synchronization
 import Versioning
 
 /// Asset files live in one folder beside the database file, each named for its bytes: the `Checksum` of the file as a
