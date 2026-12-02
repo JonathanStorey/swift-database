@@ -32,8 +32,7 @@ let package = Package(
         .library(name: "SwiftDatabaseCouchDB", targets: ["SwiftDatabaseCouchDB"]),
     ],
     dependencies: [
-        // Until swift-versioning tags its number formats and exact decimals, then back to `from:` that tag.
-        .package(url: "https://github.com/JonathanStorey/swift-versioning", branch: "main"),
+        .package(url: "https://github.com/JonathanStorey/swift-versioning", from: "0.5.0"),
     ],
     targets: [
         .systemLibrary(
