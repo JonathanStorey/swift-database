@@ -11,7 +11,7 @@ private struct Project: Codable, Identifiable {
     var id: UUID
 }
 
-private struct Page: Codable, Equatable, Identifiable {
+private struct Page: Codable, Hashable, Identifiable {
     var id: String
     var title: String
     @Reference(to: Folder.self) var folderID: Folder.ID?
