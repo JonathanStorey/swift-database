@@ -82,7 +82,9 @@ extension Database {
         let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
         let text = try execute(#"SELECT value FROM "values" WHERE id = ?"#, [identifier.text]).first?.first ?? nil
         guard let text else { return nil }
-        do { return try JSONDecoder().decode(type, from: resolvingAssets(in: Data(text.utf8), type: identifier.type)) } catch {
+        let decoder = JSONDecoder()
+        decoder.userInfo[.zone] = (try? JSONRepresentation(identifier.zone)) ?? .null
+        do { return try decoder.decode(type, from: resolvingAssets(in: Data(text.utf8), type: identifier.type)) } catch {
             log("unreadable, fetched as missing", for: identifier)
             return nil
         }

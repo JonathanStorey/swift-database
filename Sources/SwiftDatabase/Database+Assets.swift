@@ -116,14 +116,22 @@ extension [String: JSONSchema] {
     /// - Throws: `DatabaseError` with `SQLITE_MISUSE` for a type with an asset below its top level, which no server
     ///   can send as a file.
     func assetKeys() throws(DatabaseError) -> [String: Set<String>] {
+        try keys(marked: "asset", by: "@Asset")
+    }
+
+    /// The properties of each type marked with the annotation `keyword`, keyed by type name, for the types that have
+    /// any.
+    ///
+    /// - Throws: `DatabaseError` with `SQLITE_MISUSE` for a type marked below its top level, naming `wrapper`.
+    func keys(marked keyword: String, by wrapper: String) throws(DatabaseError) -> [String: Set<String>] {
         var keys: [String: Set<String>] = [:]
         for (type, schema) in self {
             var top: Set<String> = []
             if case .object(let properties, _) = schema {
-                top = Set(properties.filter { $0.value.annotations.contains(.keyword("asset")) }.map(\.key))
+                top = Set(properties.filter { $0.value.annotations.contains(.keyword(keyword)) }.map(\.key))
             }
-            guard schema.json.assetKeywordCount == top.count else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) has an @Asset below its top level. Only a top-level property can hold an asset.")
+            guard schema.json.count(of: "x-" + keyword) == top.count else {
+                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) has a \(wrapper) below its top level. Only a top-level property can hold one.")
             }
             if !top.isEmpty { keys[type] = top }
         }
@@ -132,11 +140,11 @@ extension [String: JSONSchema] {
 }
 
 private extension JSONRepresentation {
-    /// How many times `"x-asset"` appears as a key, at any depth.
-    var assetKeywordCount: Int {
+    /// How many times `key` appears as an object's key, at any depth.
+    func count(of key: String) -> Int {
         switch self {
-        case .object(let object): object.reduce(0) { $0 + ($1.key == "x-asset" ? 1 : 0) + $1.value.assetKeywordCount }
-        case .array(let elements): elements.reduce(0) { $0 + $1.assetKeywordCount }
+        case .object(let object): object.reduce(0) { $0 + ($1.key == key ? 1 : 0) + $1.value.count(of: key) }
+        case .array(let elements): elements.reduce(0) { $0 + $1.count(of: key) }
         default: 0
         }
     }

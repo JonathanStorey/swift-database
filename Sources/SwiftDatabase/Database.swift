@@ -37,8 +37,8 @@ public final class Database<Server: SyncableServer>: Sendable {
 
     /// Opens the database in `file`, or in memory when `file` is `nil`, registers `types`, and syncs with `server`.
     ///
-    /// Asset files live in `<file>.assets` beside it. A type with an `@Asset` below its top level throws, since no
-    /// server can send it as a file.
+    /// Asset files live in `<file>.assets` beside it. A type with an `@Asset` or a `@Reference` below its top level
+    /// throws, since no server can send it as a file or a reference.
     ///
     /// Schemas live only in memory. A stored value the current type cannot decode is fetched as missing.
     public init(for types: [any Codable.Type], server: Server, file: URL?) throws(Error) {
@@ -46,6 +46,7 @@ public final class Database<Server: SyncableServer>: Sendable {
         schemas = try types.schemas()
         merges = types.merges()
         assetKeys = try schemas.assetKeys()
+        _ = try schemas.keys(marked: "reference", by: "@Reference")
         assets = file.map { $0.deletingLastPathComponent().appending(path: $0.lastPathComponent + ".assets", directoryHint: .isDirectory) }
             ?? URL.temporaryDirectory.appending(path: UUID().uuidString + ".assets", directoryHint: .isDirectory)
         removesAssets = file == nil
