@@ -156,7 +156,7 @@ private extension CKRecordEncoder {
     }
 }
 
-private extension JSONSchema {
+extension JSONSchema {
     /// Whether CloudKit has a field type for values of this schema: a scalar, or a list of scalars.
     var hasFieldType: Bool {
         switch self {
@@ -203,6 +203,15 @@ extension Database.Row.ID {
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let json = (try? encoder.encode(id)).map { String(decoding: $0, as: UTF8.self) } ?? "null"
         return "\(type):\(json)"
+    }
+
+    /// The identifier `recordName` names for a record of `type` in `zone`, or `nil` when it is not
+    /// `<type>:<id as JSON>`, such as a zone's share.
+    init?(recordName: String, type: String, zone: Server.Zone) {
+        guard recordName.hasPrefix(type + ":"),
+              let id = try? JSONDecoder().decode(JSONRepresentation.self, from: Data(recordName.dropFirst(type.count + 1).utf8))
+        else { return nil }
+        self.init(type: type, id: id, zone: zone)
     }
 }
 #endif

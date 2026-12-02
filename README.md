@@ -187,7 +187,14 @@ goes in one `json` field. A row with a tag sets only the keys its `revert` names
 ```swift
 let encoder = CKRecordEncoder(schemas: database.schemas)
 let record = encoder.encode(row: row)        // row.revert names what changed since the last sync
+
+let decoder = CKRecordDecoder(schemas: database.schemas)
+batch.merge(row: decoder.decode(record, in: zone)!)   // or decode(record) for a server without zones
 ```
+
+`CKRecordDecoder` reads each field back in its natural form, a Date/Time as seconds since 2001, and adds the `json`
+field's entries for keys without a field. The schema turns an `Int64` `0` or `1` back into a `Bool` and a `String`
+back into a `Decimal`'s exact number. Nothing is checked, so another version's fields are read as they are.
 
 ### iCloud with CKSyncEngine
 

@@ -97,11 +97,9 @@ extension PublicCKServer {
     /// The row `record` brings: a removal when it is marked deleted, otherwise its `json` with its system fields as
     /// the tag. A record not named `<type>:<id as JSON>` is not one of ours, so it brings nothing.
     static func row(from record: CKRecord) -> Database<Self>.Row? {
-        let type = record.recordType, name = record.recordID.recordName
-        guard name.hasPrefix(type + ":"),
-              let id = try? JSONDecoder().decode(JSONRepresentation.self, from: Data(name.dropFirst(type.count + 1).utf8))
-        else { return nil }
-        let identifier = Database<Self>.Row.ID(type: type, id: id, zone: .default)
+        guard let identifier = Database<Self>.Row.ID(recordName: record.recordID.recordName, type: record.recordType, zone: .default) else {
+            return nil
+        }
         if (record["isDeleted"] as? NSNumber)?.boolValue == true {
             return Database<Self>.Row(id: identifier, json: nil, tag: nil)
         }
