@@ -68,8 +68,8 @@ private struct Gallery: Codable, Identifiable {
         try database.save(Photo(id: "1", image: bytes))
         let photo = try #require(try database.fetch(Photo.self, id: "1"))
         #expect(photo.$image?.lastPathComponent == bytes.assetName)
-        #expect(photo.$image?.deletingLastPathComponent().resolvingSymlinksInPath().path(percentEncoded: false)
-            == folder.resolvingSymlinksInPath().path(percentEncoded: false))
+        #expect(photo.$image?.resolvingSymlinksInPath().path(percentEncoded: false)
+            == folder.appending(path: bytes.assetName).resolvingSymlinksInPath().path(percentEncoded: false))
         #expect(photo.image == bytes)
         #expect(photo.thumbnail == nil)
     }

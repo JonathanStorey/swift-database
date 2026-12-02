@@ -59,7 +59,8 @@ extension Database {
         }
         // A value read from this database, saved again.
         if url.lastPathComponent.isAssetName,
-           url.deletingLastPathComponent().resolvingSymlinksInPath().path(percentEncoded: false) == assets.resolvingSymlinksInPath().path(percentEncoded: false) {
+           url.resolvingSymlinksInPath().path(percentEncoded: false)
+            == assets.appending(path: url.lastPathComponent).resolvingSymlinksInPath().path(percentEncoded: false) {
             return url.lastPathComponent
         }
         guard let data = try? Data(contentsOf: url, options: .alwaysMapped) else {
