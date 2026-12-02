@@ -19,6 +19,8 @@ final class RecordCloud: SyncableServer {
 
     /// Every record the cloud holds, by name.
     let records = Mutex<[String: CKRecord]>([:])
+    /// The keys each record last sent, by name.
+    let sentKeys = Mutex<[String: Set<String>]>([:])
 
     func fetchChanges(into session: Database<RecordCloud>.Session) async throws {
         let decoder = CKRecordDecoder(schemas: session.schemas)
@@ -33,6 +35,7 @@ final class RecordCloud: SyncableServer {
         var accepted: [Database<RecordCloud>.Row] = []
         for row in try session.pending() where row.json != nil {
             let sent = encoder.encode(row: row)
+            sentKeys.withLock { $0[sent.recordID.recordName] = Set(sent.changedKeys()) }
             let tag = records.withLock { records in
                 guard let saved = records[sent.recordID.recordName] else {
                     records[sent.recordID.recordName] = sent
@@ -104,8 +107,7 @@ struct CKRecordRoundTripTests {
         edited.title = "B"
         try database.save(edited)
         try await database.sync()
-        let record = try #require(cloud.records.withLock { $0[#"Item:"42""#] })
-        #expect(Set(record.changedKeys()) == ["title"], "Only the edited key is sent.")
+        #expect(cloud.sentKeys.withLock { $0[#"Item:"42""#] } == ["title"], "Only the edited key is sent.")
         #expect(try stored(database).revert == nil)
         #expect(try database.fetch(CKRecordEncoderTests.Item.self, id: "42") == edited)
 
