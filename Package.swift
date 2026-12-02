@@ -32,8 +32,8 @@ let package = Package(
         .library(name: "SwiftDatabaseCouchDB", targets: ["SwiftDatabaseCouchDB"]),
     ],
     dependencies: [
-        // Until swift-versioning #81 (number formats) is tagged, then back to `from:` that tag.
-        .package(url: "https://github.com/JonathanStorey/swift-versioning", branch: "claude/schema-number-formats"),
+        // Until swift-versioning tags its number formats and exact decimals, then back to `from:` that tag.
+        .package(url: "https://github.com/JonathanStorey/swift-versioning", branch: "main"),
     ],
     targets: [
         .systemLibrary(
