@@ -82,7 +82,7 @@ extension Database {
         let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
         let text = try execute(#"SELECT value FROM "values" WHERE id = ?"#, [identifier.text]).first?.first ?? nil
         guard let text else { return nil }
-        do { return try JSONDecoder().decode(type, from: Data(text.utf8)) } catch {
+        do { return try JSONDecoder().decode(type, from: resolvingAssets(in: Data(text.utf8), type: identifier.type)) } catch {
             log("unreadable, fetched as missing", for: identifier)
             return nil
         }
@@ -105,6 +105,7 @@ extension Database {
                 try delete(where: "1", [], in: connection, changing: &ids)
             }
         }
+        try removeUnusedAssets()
     }
 
     /// Moves the base of each row matching `condition` to nothing: its tag is dropped and its value is pending as
@@ -238,6 +239,7 @@ extension Database {
     /// Stores an app value, pending against the last synced value, and keeps the tag.
     private func store(_ row: Row, json: Data, in connection: borrowing Connection) throws(Error) {
         guard var value = JSONRepresentation(object: json) else { return log("not a JSON object, ignored", for: row.id) }
+        value = adoptingAssets(in: value, type: row.id.type)
         let key = row.id.text
         var synced = JSONRepresentation.null
         if let stored = try connection.stored(key) {
@@ -291,7 +293,7 @@ extension Database {
     /// over it. Keys the type does not declare never make a value unreadable, so they still merge.
     private func merge(_ row: Row, json: Data, favoring: KeepMerge<JSONRepresentation>, in connection: borrowing Connection) throws(Error) {
         let key = row.id.text
-        guard let theirs = JSONRepresentation(object: json) else {
+        guard let theirs = JSONRepresentation(object: json).map({ adoptingAssets(in: $0, type: row.id.type) }) else {
             // The tag still matters: without the server's latest one, our next upload of this value would conflict
             // forever. A row with only a tag reads as missing.
             log("not a JSON object, kept only its tag", for: row.id)
@@ -321,9 +323,13 @@ extension Database {
                 strategy.favoring = favoring
                 // A value created locally and never synced has no common ancestor.
                 // With a side, the strategy settles every conflict, so keeping ours is only a guard.
+                // Assets merge by their files, so each side names its file by URL, and a merged file is adopted.
+                let type = row.id.type
+                let resolved = (ours: resolvingAssets(in: ours, type: type), theirs: resolvingAssets(in: theirs, type: type))
                 let merged = (try? base == .null
-                    ? strategy.merge(ours: ours, theirs: theirs)
-                    : strategy.merge(base: base, ours: ours, theirs: theirs)) ?? ours
+                    ? strategy.merge(ours: resolved.ours, theirs: resolved.theirs)
+                    : strategy.merge(base: resolvingAssets(in: base, type: type), ours: resolved.ours, theirs: resolved.theirs))
+                    .map { adoptingAssets(in: $0, type: type) } ?? ours
                 value = merged
                 revert = theirs.difference(from: merged)
             } else {
@@ -363,7 +369,7 @@ extension Database {
                 log("\(key) unreadable identifier, left out")
                 return nil
             }
-            var row = Row(id: id, json: columns[2].map { Data($0.utf8) }, tag: columns[1].flatMap(Data.init(hex:)), error: columns[3].flatMap(Data.init(hex:)))
+            var row = Row(id: id, json: columns[2].map { resolvingAssets(in: Data($0.utf8), type: id.type) }, tag: columns[1].flatMap(Data.init(hex:)), error: columns[3].flatMap(Data.init(hex:)))
             row.revert = columns[4].flatMap(JSONDifference.init(text:))
             return row
         }
@@ -384,7 +390,7 @@ extension Database {
                 log("JSON is not an object, not rebased", for: row.id)
                 return false
             }
-            base = value
+            base = adoptingAssets(in: value, type: row.id.type)
         } else {
             base = .null
         }

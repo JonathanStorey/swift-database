@@ -21,8 +21,8 @@ public import Versioning
 ///
 /// The file's URL is the stored value and the projected value. Reading the wrapped value maps the file into memory,
 /// so the bytes are paged in only as they are used, and a missing or unreadable file reads as `nil`. Setting the
-/// wrapped value writes the bytes to a new file in the temporary directory and points at it, and a failed write leaves
-/// the asset `nil`.
+/// wrapped value writes the bytes to a file in the temporary directory named for them, `<checksum>.asset`, and points
+/// at it, and a failed write leaves the asset `nil`. Saving copies the file into the database's own folder.
 ///
 /// It encodes the URL, not the bytes, so encoding and decoding never touch the disk, and its schema carries
 /// `"x-asset": true` so a server can send the file itself. Equality compares URLs, so the same bytes in two files are
@@ -158,9 +158,13 @@ extension KeyedEncodingContainer {
 }
 
 private extension Data {
+    /// A file in the temporary directory holding these bytes, named for them as the database names its own, so the
+    /// same bytes set twice share one file.
     func writtenToTemporaryFile() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try write(to: url, options: .atomic)
+        let url = URL.temporaryDirectory.appending(path: assetName)
+        if !FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
+            try write(to: url, options: .atomic)
+        }
         return url
     }
 }
