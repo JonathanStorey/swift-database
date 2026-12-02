@@ -52,16 +52,16 @@ public struct CKRecordDecoder: Sendable {
 
 private extension CKRecordDecoder {
     /// The JSON for `field` under `schema`, or `nil` when it has none, such as an asset.
-    func json(_ field: CKRecordValue, as schema: JSONSchema?) -> JSONRepresentation? {
+    func json(_ field: any CKRecordValue, as schema: JSONSchema?) -> JSONRepresentation? {
         let schema = schema?.unwrapped
         guard let list = field as? NSArray else { return scalar(field, as: schema) }
         let items = schema?.items
-        let elements = list.compactMap { ($0 as? CKRecordValue).flatMap { scalar($0, as: items) } }
+        let elements = list.compactMap { ($0 as? any CKRecordValue).flatMap { scalar($0, as: items) } }
         return elements.count == list.count ? .array(elements) : nil
     }
 
     /// The JSON for a single `field` under `schema`, or `nil` when it has none.
-    func scalar(_ field: CKRecordValue, as schema: JSONSchema?) -> JSONRepresentation? {
+    func scalar(_ field: any CKRecordValue, as schema: JSONSchema?) -> JSONRepresentation? {
         switch field {
         case let date as Date:
             return try? JSONRepresentation(date.timeIntervalSinceReferenceDate)

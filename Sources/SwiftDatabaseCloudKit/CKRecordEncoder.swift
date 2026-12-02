@@ -66,7 +66,7 @@ public struct CKRecordEncoder: Sendable {
         }
 
         let properties = schemas[row.id.type]?.properties ?? [:]
-        var fields: [String: CKRecordValue] = [:], others: JSONRepresentation.Object = []
+        var fields: [String: any CKRecordValue] = [:], others: JSONRepresentation.Object = []
         for (key, value) in pairs {
             if Self.isFieldName(key), let schema = properties[key], let field = field(value, as: schema) {
                 fields[key] = field
@@ -121,7 +121,7 @@ private extension CKRecordEncoder {
     }
 
     /// The field for `value` under `schema`, or `nil` when CloudKit has no field type for it.
-    func field(_ value: JSONRepresentation, as schema: JSONSchema) -> CKRecordValue? {
+    func field(_ value: JSONRepresentation, as schema: JSONSchema) -> (any CKRecordValue)? {
         switch (schema, value) {
         case (.optional(let wrapped), _):
             return field(value, as: wrapped)
@@ -134,7 +134,7 @@ private extension CKRecordEncoder {
     }
 
     /// The field for a single `value` under `schema`, or `nil` when CloudKit has no field type for it.
-    func scalar(_ value: JSONRepresentation, as schema: JSONSchema) -> CKRecordValue? {
+    func scalar(_ value: JSONRepresentation, as schema: JSONSchema) -> (any CKRecordValue)? {
         switch (schema, value) {
         case (.boolean, .bool(let flag)):
             NSNumber(value: Int64(flag ? 1 : 0))
