@@ -146,7 +146,7 @@ private extension CKRecordEncoder {
             text as NSString
         case (.number, .number(let text)):
             Double(text).map { NSNumber(value: $0) }
-        case (.string(_, .some(.base64)), .string(let text)):
+        case (.string(_, .some(.base64), _), .string(let text)):
             Data(base64Encoded: text).map { $0 as NSData }
         case (.string, .string(let text)):
             text as NSString
@@ -175,7 +175,7 @@ extension JSONSchema {
 
     /// An object's schema for each property, by name, or `nil` when it is not an object.
     var properties: [String: JSONSchema]? {
-        guard case .object(let properties) = self else { return nil }
+        guard case .object(let properties, _) = self else { return nil }
         return Dictionary(properties.map { ($0.key, $0.value) }, uniquingKeysWith: { first, _ in first })
     }
 }
