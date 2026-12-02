@@ -68,7 +68,7 @@ struct ReferencesTests {
     @Test func aFetchedListKnowsEachAddress() throws {
         let database = try LocalDatabase(for: [Card.self], file: nil)
         let card = try card()
-        try database.save(card, in: "Work")
+        try database.receive(card, type: "Card", id: "1", in: "Work")
         let fetched = try #require(try database.fetch(Card.self, id: "1", in: "Work"))
         #expect(fetched == card, "Equality compares the ids alone.")
         #expect(fetched.hashValue == card.hashValue)

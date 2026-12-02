@@ -19,6 +19,10 @@ public final class Database<Server: SyncableServer>: Sendable {
     let merges: [String: DefaultMerge<JSONRepresentation>]
     /// The properties that hold an `@Asset` of each type that has any, keyed by type name.
     let assetKeys: [String: Set<String>]
+    /// The properties that hold a `@Reference` or `@References` of each type that has any, keyed by type name.
+    let referenceKeys: [String: Set<String>]
+    /// Every property that references each type, keyed by the target's type name.
+    let referrers: [String: [Referrer]]
     /// The folder of asset files: `<file>.assets` beside the database file, or a temporary folder in memory.
     let assets: URL
     /// Whether the asset folder goes away with the database, as an in-memory database's does.
@@ -46,7 +50,8 @@ public final class Database<Server: SyncableServer>: Sendable {
         schemas = try types.schemas()
         merges = types.merges()
         assetKeys = try schemas.assetKeys()
-        _ = try schemas.keys(marked: "reference", by: "@Reference")
+        referenceKeys = try schemas.keys(marked: "reference", by: "@Reference")
+        referrers = schemas.referrers()
         assets = file.map { $0.deletingLastPathComponent().appending(path: $0.lastPathComponent + ".assets", directoryHint: .isDirectory) }
             ?? URL.temporaryDirectory.appending(path: UUID().uuidString + ".assets", directoryHint: .isDirectory)
         removesAssets = file == nil

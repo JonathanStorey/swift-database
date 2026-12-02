@@ -76,7 +76,7 @@ struct ReferenceTests {
     @Test func equalityComparesTheIDAlone() throws {
         let database = try LocalDatabase(for: [Page.self], file: nil)
         let page = try page()
-        try database.save(page, in: "Work")
+        try database.receive(page, type: "Page", id: "1", in: "Work")
         let fetched = try #require(try database.fetch(Page.self, id: "1", in: "Work"))
         #expect(fetched.$folderID != nil)
         #expect(page.$folderID == nil)
@@ -86,8 +86,8 @@ struct ReferenceTests {
 
     @Test func aFetchedReferenceKnowsItsAddress() throws {
         let database = try LocalDatabase(for: [Page.self], file: nil)
-        try database.save(page(), in: "Work")
-        try database.save(page())
+        try database.receive(page(), type: "Page", id: "1", in: "Work")
+        try database.receive(page(), type: "Page", id: "1")
         let work = try #require(try database.fetch(Page.self, id: "1", in: "Work"))
         #expect(work.$folderID?.id == "F1")
         #expect(work.$folderID?.zone == "Work", "A reference points into the zone of the value holding it.")

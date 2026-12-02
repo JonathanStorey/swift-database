@@ -176,9 +176,10 @@ extension Database {
                     try store(row, json: json, in: connection)
                 } else {
                     try remove(row, in: connection)
+                    try removeReferences(to: row.id, in: connection, changing: &ids)
                 }
             }
-            ids = Set(rows.map(\.id))
+            ids.formUnion(rows.map(\.id))
         }
     }
 
@@ -193,8 +194,8 @@ extension Database {
                 case .merge(let row):
                     if let json = row.json {
                         try merge(row, json: json, favoring: favoring, in: connection)
-                    } else {
-                        try removeFromServer(row.id, in: connection)
+                    } else if try removeFromServer(row.id, in: connection) {
+                        try removeReferences(to: row.id, in: connection, changing: &ids)
                     }
                     ids.insert(row.id)
                 case .rebase(let row):
@@ -202,7 +203,9 @@ extension Database {
                 case .revert(let id):
                     if try revert(id, in: connection) { ids.insert(id) }
                 case .delete(let id):
-                    try removeFromServer(id, in: connection)
+                    if try removeFromServer(id, in: connection) {
+                        try removeReferences(to: id, in: connection, changing: &ids)
+                    }
                     ids.insert(id)
                 case .rebaseZone(let zone):
                     let (condition, arguments) = Self.condition(for: zone)
@@ -244,7 +247,12 @@ extension Database {
         value = adoptingAssets(in: value, type: row.id.type)
         let key = row.id.text
         var synced = JSONRepresentation.null
-        if let stored = try connection.stored(key) {
+        let stored = try connection.stored(key)
+        if let keys = referenceKeys[row.id.type] {
+            // Only the database sets references, so the app's value keeps the stored ones.
+            value = value.replacing(keys, from: stored?.current)
+        }
+        if let stored {
             if let base = stored.synced, base != .null, let schema = schemas[row.id.type], !schema.contains(base) {
                 return log("not saved, since the server's value is another version's that this app cannot read", for: row.id)
             }
@@ -279,13 +287,59 @@ extension Database {
     }
 
     /// Removes a value the server removed, even one with unsynced changes, unless the server never had it: a value
-    /// created locally since, such as after our own removal came back, has nothing on the server to remove.
-    private func removeFromServer(_ id: Row.ID, in connection: borrowing Connection) throws(Error) {
+    /// created locally since, such as after our own removal came back, has nothing on the server to remove. Returns
+    /// whether it removed the value.
+    private func removeFromServer(_ id: Row.ID, in connection: borrowing Connection) throws(Error) -> Bool {
         let key = id.text
         if let stored = try connection.stored(key), stored.value != nil, stored.revert != nil, stored.synced == .null {
-            return
+            return false
         }
         try connection.delete(key)
+        return true
+    }
+
+    /// Applies each reference's action now that `target` is removed, adding every value it changes to `ids`.
+    ///
+    /// Only values in the target's own zone can reference it. With `.nullify`, a reference is cleared, or the target
+    /// leaves a list, as a local change to send. With `.deleteSelf`, the value holding the reference is removed as
+    /// the app removes a value, and the values referencing it in turn, as far as the chain goes.
+    private func removeReferences(to target: Row.ID, in connection: borrowing Connection, changing ids: inout Set<Row.ID>) throws(Error) {
+        var removed = [target]
+        var seen: Set<Row.ID> = [target]
+        while let target = removed.popLast() {
+            let (zone, zoneArguments) = Self.condition(for: target.zone)
+            for referrer in referrers[target.type] ?? [] {
+                let arguments: [(any Sendable)?] = [referrer.type, "$.\"\(referrer.key)\""] + zoneArguments
+                let candidates = try connection.execute(
+                    #"SELECT id FROM "values" WHERE id ->> '$.type' = ? AND value -> ? IS NOT NULL AND "# + zone, arguments
+                )
+                for columns in candidates {
+                    guard let key = columns[0], let holder = Row.ID(text: key), let stored = try connection.stored(key),
+                          let current = stored.current, case .object(var object) = current, let field = current[referrer.key]
+                    else { continue }
+                    let remaining: JSONRepresentation?
+                    switch field {
+                    case target.id:
+                        remaining = nil
+                    case .array(let elements) where elements.contains(target.id):
+                        let kept = elements.filter { $0 != target.id }
+                        remaining = kept.isEmpty ? nil : .array(kept)
+                    default:
+                        continue
+                    }
+                    if referrer.deletesSelf {
+                        try remove(Row(id: holder, json: nil, tag: nil), in: connection)
+                        if seen.insert(holder).inserted { removed.append(holder) }
+                    } else {
+                        object.removeAll { $0.key == referrer.key }
+                        if let remaining { object.append((key: referrer.key, value: remaining)) }
+                        let value = JSONRepresentation.object(object)
+                        try connection.update(key, value: value.storedText, revert: (stored.synced ?? current).difference(from: value).text)
+                    }
+                    ids.insert(holder)
+                }
+            }
+        }
     }
 
     /// Merges a server value with any unsynced local changes and stores the server's tag.
@@ -686,5 +740,38 @@ private extension Data {
             bytes.append(byte)
         }
         self.init(bytes)
+    }
+}
+
+extension Database {
+    /// A property that references another type: the type holding it, its key, and whether the holder is removed with
+    /// its target.
+    typealias Referrer = (type: String, key: String, deletesSelf: Bool)
+}
+
+extension [String: JSONSchema] {
+    /// Every property that references each type, keyed by the target's type name.
+    func referrers() -> [String: [(type: String, key: String, deletesSelf: Bool)]] {
+        var referrers: [String: [(type: String, key: String, deletesSelf: Bool)]] = [:]
+        for (type, schema) in self {
+            guard case .object(let properties, _) = schema else { continue }
+            for (key, property) in properties {
+                let deletesSelf = property.annotations.contains(.keyword("delete-self"))
+                for case .keyword(let name, let targets) in property.annotations where name == "reference" {
+                    for target in targets { referrers[target, default: []].append((type: type, key: key, deletesSelf: deletesSelf)) }
+                }
+            }
+        }
+        return referrers
+    }
+}
+
+private extension JSONRepresentation {
+    /// This object with each of `keys` taken from `other` instead, and left out where `other` has none.
+    func replacing(_ keys: Set<String>, from other: JSONRepresentation?) -> JSONRepresentation {
+        guard case .object(var object) = self else { return self }
+        object.removeAll { keys.contains($0.key) }
+        if case .object(let old)? = other { object += old.filter { keys.contains($0.key) } }
+        return .object(object)
     }
 }
