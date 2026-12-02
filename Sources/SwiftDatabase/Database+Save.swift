@@ -640,7 +640,7 @@ private extension JSONRepresentation {
     ///
     /// With no object schema, every key is declared, so nothing is kept.
     func keeping(_ stored: JSONRepresentation, outside schema: JSONSchema?) -> JSONRepresentation {
-        guard case .object(var object) = self, case .object(let old) = stored, case .object(let properties)? = schema
+        guard case .object(var object) = self, case .object(let old) = stored, case .object(let properties, _)? = schema
         else { return self }
         for (key, value) in old where !properties.contains(where: { $0.key == key }) && !object.contains(where: { $0.key == key }) {
             object.append((key: key, value: value))
