@@ -12,7 +12,7 @@ private struct Drawing: RawRepresentable, Equatable, Mergeable {
     }
 }
 
-private struct Note: Codable, Hashable {
+private struct AttachedNote: Codable, Hashable {
     @Asset var attachment: Data? = nil
     @Asset var drawing: Drawing? = nil
 }
@@ -29,7 +29,7 @@ private func file(containing text: String) throws -> URL {
     // MARK: Reading and writing
 
     @Test func settingDataWritesAFile() throws {
-        var note = Note()
+        var note = AttachedNote()
         note.attachment = bytes
         let url = try #require(note.$attachment)
         #expect(url.isFileURL)
@@ -38,14 +38,14 @@ private func file(containing text: String) throws -> URL {
     }
 
     @Test func memberwiseInitWritesAFile() {
-        let note = Note(attachment: bytes)
+        let note = AttachedNote(attachment: bytes)
         #expect(note.$attachment != nil)
         #expect(note.attachment == bytes)
     }
 
     @Test func settingTheURLReadsThatFile() throws {
         let url = try file(containing: "hello")
-        var note = Note()
+        var note = AttachedNote()
         note.$attachment = url
         #expect(note.$attachment == url)
         #expect(note.attachment == bytes)
@@ -53,26 +53,26 @@ private func file(containing text: String) throws -> URL {
 
     @Test func readsTheFileWhenAccessed() throws {
         let url = try file(containing: "hello")
-        var note = Note()
+        var note = AttachedNote()
         note.$attachment = url
         try Data("changed".utf8).write(to: url)
         #expect(note.attachment == Data("changed".utf8))
     }
 
     @Test func aMissingFileReadsAsNil() {
-        var note = Note()
+        var note = AttachedNote()
         note.$attachment = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         #expect(note.attachment == nil)
     }
 
     @Test func settingNilClearsTheURL() {
-        var note = Note(attachment: bytes)
+        var note = AttachedNote(attachment: bytes)
         note.attachment = nil
         #expect(note.$attachment == nil)
     }
 
     @Test func aValueReadsAndWritesThroughItsBytes() {
-        var note = Note()
+        var note = AttachedNote()
         note.drawing = Drawing(rawValue: Data([4]))
         #expect(note.drawing == Drawing(rawValue: Data([4])))
         #expect(note.$drawing.map { try? Data(contentsOf: $0) } == Data([4]))
@@ -82,23 +82,23 @@ private func file(containing text: String) throws -> URL {
 
     @Test func encodesTheURL() throws {
         let url = try file(containing: "hello")
-        var note = Note()
+        var note = AttachedNote()
         note.$attachment = url
         #expect(try JSONRepresentation(note) == ["attachment": .string(url.absoluteString)])
-        let decoded = try JSONDecoder().decode(Note.self, from: JSONEncoder().encode(note))
+        let decoded = try JSONDecoder().decode(AttachedNote.self, from: JSONEncoder().encode(note))
         #expect(decoded == note)
         #expect(decoded.attachment == bytes)
     }
 
     @Test func leavesOutNil() throws {
-        #expect(try JSONRepresentation(Note()) == [:])
+        #expect(try JSONRepresentation(AttachedNote()) == [:])
         for text in ["{}", #"{"attachment":null}"#] {
-            #expect(try JSONDecoder().decode(Note.self, from: Data(text.utf8)).$attachment == nil)
+            #expect(try JSONDecoder().decode(AttachedNote.self, from: Data(text.utf8)).$attachment == nil)
         }
     }
 
     @Test func theSchemaMarksAnOptionalAsset() throws {
-        let text = try JSONSchema(for: Note.self).description
+        let text = try JSONSchema(for: AttachedNote.self).description
         #expect(text.contains(#""attachment":{"type":"string","format":"uri-reference","x-asset":true}"#), "\(text)")
         #expect(!text.contains(#""required""#), "An asset is optional.")
     }
