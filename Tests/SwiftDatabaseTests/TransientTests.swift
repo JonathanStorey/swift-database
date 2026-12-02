@@ -16,7 +16,7 @@ private struct Sketch: Codable, Hashable, Identifiable {
 }
 
 struct TransientTests {
-    var sketch: Sketch {
+    fileprivate var sketch: Sketch {
         Sketch(id: "1", title: "T", cache: Cache(), isSelected: true)
     }
 
