@@ -8,18 +8,18 @@ struct LocalDatabaseTests {
 
     @Test func savesFetchesAndRemovesByID() throws {
         let database = try LocalDatabase(for: [Note.self], file: nil)
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         #expect(try database.fetch(Note.self, id: "1") == Note(id: "1", title: "A"))
-        try database.remove(Note.self, id: "1")
+        try database.transaction { $0.delete(Note.self, id: "1") }
         #expect(try database.fetch(Note.self, id: "1") == nil)
         #expect(try database.ids().isEmpty)
     }
 
     @Test func storesTheIdentifierAsSortedJSONWithoutNulls() throws {
         let database = try LocalDatabase(for: [Note.self], file: nil)
-        try database.save(Note(id: "1", title: "A"))
-        try database.save(Note(id: "2", title: "B"), in: "work")
-        try database.save(Note(id: "3", title: "C"), in: nil)
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
+        try database.transaction { $0.insert(Note(id: "2", title: "B"), in: "work") }
+        try database.transaction { $0.insert(Note(id: "3", title: "C"), in: nil) }
         #expect(try database.ids() == [
             #"{"id":"1","type":"Note"}"#,
             #"{"id":"2","type":"Note","zone":"work"}"#,
@@ -29,11 +29,11 @@ struct LocalDatabaseTests {
 
     @Test func theSameIDLivesSeparatelyInEachZone() throws {
         let database = try LocalDatabase(for: [Note.self], file: nil)
-        try database.save(Note(id: "1", title: "Home"))
-        try database.save(Note(id: "1", title: "Work"), in: "work")
+        try database.transaction { $0.insert(Note(id: "1", title: "Home")) }
+        try database.transaction { $0.insert(Note(id: "1", title: "Work"), in: "work") }
         #expect(try database.fetch(Note.self, id: "1")?.title == "Home")
         #expect(try database.fetch(Note.self, id: "1", in: "work")?.title == "Work")
-        try database.remove(Note.self, id: "1", in: "work")
+        try database.transaction { $0.delete(Note.self, id: "1", in: "work") }
         #expect(try database.fetch(Note.self, id: "1", in: "work") == nil)
         #expect(try database.fetch(Note.self, id: "1")?.title == "Home")
     }
@@ -41,16 +41,16 @@ struct LocalDatabaseTests {
     @Test func aTransactionSavesEverythingOrNothing() throws {
         struct Failure: Error {}
         let database = try LocalDatabase(for: [Note.self], file: nil)
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         try database.transaction { database in
-            database.save(Note(id: "2", title: "B"))
-            database.remove(Note.self, id: "1")
+            database.transaction { $0.insert(Note(id: "2", title: "B")) }
+            database.transaction { $0.delete(Note.self, id: "1") }
         }
         #expect(try database.fetch(Note.self, id: "1") == nil)
         #expect(try database.fetch(Note.self, id: "2") == Note(id: "2", title: "B"))
         #expect(throws: Failure.self) {
             try database.transaction { database in
-                database.save(Note(id: "3", title: "C"))
+                database.transaction { $0.insert(Note(id: "3", title: "C")) }
                 throw Failure()
             }
         }
@@ -59,9 +59,9 @@ struct LocalDatabaseTests {
 
     @Test func removesOneZoneOnly() throws {
         let database = try LocalDatabase(for: [Note.self], file: nil)
-        try database.save(Note(id: "1", title: "A"), in: "work")
-        try database.save(Note(id: "1", title: "A"), in: "home")
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A"), in: "work") }
+        try database.transaction { $0.insert(Note(id: "1", title: "A"), in: "home") }
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         try database.remove(zone: "work")
         #expect(try database.fetch(Note.self, id: "1", in: "work") == nil)
         #expect(try database.fetch(Note.self, id: "1", in: "home") != nil)
@@ -75,8 +75,8 @@ struct LocalDatabaseTests {
         /// The same server before it had zones.
         struct Unzoned: SyncableServer {}
         let before = try Database(for: [Note.self], server: Unzoned(), file: file)
-        try before.save(Note(id: "1", title: "A"))
-        try before.save(Note(id: "2", title: "B"), in: .default)
+        try before.transaction { $0.insert(Note(id: "1", title: "A")) }
+        try before.transaction { $0.insert(Note(id: "2", title: "B"), in: .default) }
         #expect(try before.fetch(Note.self, id: "2") == Note(id: "2", title: "B"))
         #expect(try before.ids() == [#"{"id":"1","type":"Note"}"#, #"{"id":"2","type":"Note"}"#])
 
@@ -93,7 +93,7 @@ struct LocalDatabaseTests {
         }
         struct Unzoned: SyncableServer {}
         let database = try Database(for: [Note.self], server: Named(), file: nil)
-        try database.save(Note(id: "1", title: "A"), in: "work")
+        try database.transaction { $0.insert(Note(id: "1", title: "A"), in: "work") }
         #expect(try database.fetch(Note.self, id: "1", in: "work") == Note(id: "1", title: "A"))
         // A stored identifier without its zone cannot be read as this type.
         #expect(Database<Named>.Row.ID(text: #"{"id":"1","type":"Note"}"#) == nil)
@@ -115,7 +115,7 @@ struct LocalDatabaseTests {
     }
 
     @Test func keepsValuesAcrossRelaunch() throws {
-        try LocalDatabase(for: [Note.self], file: file).save(Note(id: "1", title: "A"))
+        try LocalDatabase(for: [Note.self], file: file).transaction { $0.insert(Note(id: "1", title: "A")) }
         #expect(try LocalDatabase(for: [Note.self], file: file).fetch(Note.self, id: "1") == Note(id: "1", title: "A"))
     }
 }

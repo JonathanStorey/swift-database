@@ -15,16 +15,15 @@ private struct Memo: Codable, Equatable, Identifiable {
     @Reference(to: Folder.self, .deleteSelf) var archiveID: Folder.ID?
 }
 
-/// `save(_:to:at:)` and `remove(_:from:at:)`, on the database and on a transaction's batch, the only ways the app
-/// sets or clears a reference.
+/// A transaction's `insert(_:into:at:)` and `remove(_:from:at:)`, the only ways the app sets or clears a reference.
 struct ReferenceOperationTests {
     fileprivate let work = Folder(id: "F1")
     fileprivate let home = Folder(id: "F2")
 
     func open() throws -> LocalDatabase {
         let database = try LocalDatabase(for: [Folder.self, Memo.self], file: nil)
-        try database.save(work)
-        try database.save(home)
+        try database.transaction { $0.insert(work) }
+        try database.transaction { $0.insert(home) }
         return database
     }
 
@@ -34,7 +33,7 @@ struct ReferenceOperationTests {
 
     @Test func savingToATargetSetsTheReference() throws {
         let database = try open()
-        try database.save(Memo(id: "m1", title: "T"), to: work, at: \.folderID)
+        try database.transaction { try $0.insert(Memo(id: "m1", title: "T"), into: work, at: \.folderID) }
         let memo = try stored(in: database)
         #expect(memo.folderID == "F1")
         #expect(memo.archiveID == nil, "Only the key path's reference is set.")
@@ -43,7 +42,7 @@ struct ReferenceOperationTests {
 
     @Test func twoReferencesToOneTypeAreToldApart() throws {
         let database = try open()
-        try database.save(Memo(id: "m1", title: "T"), to: home, at: \.archiveID)
+        try database.transaction { try $0.insert(Memo(id: "m1", title: "T"), into: home, at: \.archiveID) }
         let memo = try stored(in: database)
         #expect(memo.archiveID == "F2")
         #expect(memo.folderID == nil)
@@ -51,8 +50,8 @@ struct ReferenceOperationTests {
 
     @Test func aPlainSaveKeepsTheReference() throws {
         let database = try open()
-        try database.save(Memo(id: "m1", title: "T"), to: work, at: \.folderID)
-        try database.save(Memo(id: "m1", title: "Edited"))
+        try database.transaction { try $0.insert(Memo(id: "m1", title: "T"), into: work, at: \.folderID) }
+        try database.transaction { $0.insert(Memo(id: "m1", title: "Edited")) }
         let memo = try stored(in: database)
         #expect(memo.folderID == "F1")
         #expect(memo.title == "Edited")
@@ -60,15 +59,15 @@ struct ReferenceOperationTests {
 
     @Test func savingToAnotherTargetReplacesTheReference() throws {
         let database = try open()
-        try database.save(Memo(id: "m1", title: "T"), to: work, at: \.folderID)
-        try database.save(stored(in: database), to: home, at: \.folderID)
+        try database.transaction { try $0.insert(Memo(id: "m1", title: "T"), into: work, at: \.folderID) }
+        try database.transaction { try $0.insert(stored(in: database), into: home, at: \.folderID) }
         #expect(try stored(in: database).folderID == "F2")
     }
 
     @Test func aTargetNotStoredThrowsAndSavesNothing() throws {
         let database = try open()
         #expect(throws: DatabaseError.self) {
-            try database.save(Memo(id: "m1", title: "T"), to: Folder(id: "missing"), at: \.folderID)
+            try database.transaction { try $0.insert(Memo(id: "m1", title: "T"), into: Folder(id: "missing"), at: \.folderID) }
         }
         #expect(try database.fetch(Memo.self, id: "m1") == nil)
     }
@@ -76,21 +75,21 @@ struct ReferenceOperationTests {
     @Test func aTargetInAnotherZoneThrows() throws {
         let database = try open()
         #expect(throws: DatabaseError.self) {
-            try database.save(Memo(id: "m1", title: "T"), to: work, at: \.folderID, in: "Work")
+            try database.transaction { try $0.insert(Memo(id: "m1", title: "T"), into: work, at: \.folderID, in: "Work") }
         }
     }
 
     @Test func aKeyPathThatIsNotAReferenceThrows() throws {
         let database = try open()
         #expect(throws: DatabaseError.self) {
-            try database.save(Memo(id: "m1", title: "T"), to: work, at: \.subtitle)
+            try database.transaction { try $0.insert(Memo(id: "m1", title: "T"), into: work, at: \.subtitle) }
         }
     }
 
     @Test func removingFromTheTargetClearsTheReference() throws {
         let database = try open()
-        try database.save(Memo(id: "m1", title: "T"), to: work, at: \.folderID)
-        try database.remove(Memo(id: "m1", title: "Ignored"), from: work, at: \.folderID)
+        try database.transaction { try $0.insert(Memo(id: "m1", title: "T"), into: work, at: \.folderID) }
+        try database.transaction { try $0.remove(Memo(id: "m1", title: "Ignored"), from: work, at: \.folderID) }
         let memo = try stored(in: database)
         #expect(memo.folderID == nil)
         #expect(memo.title == "T", "Only the reference changes.")
@@ -98,15 +97,15 @@ struct ReferenceOperationTests {
 
     @Test func removingFromAnotherTargetDoesNothing() throws {
         let database = try open()
-        try database.save(Memo(id: "m1", title: "T"), to: work, at: \.folderID)
-        try database.remove(stored(in: database), from: home, at: \.folderID)
+        try database.transaction { try $0.insert(Memo(id: "m1", title: "T"), into: work, at: \.folderID) }
+        try database.transaction { try $0.remove(stored(in: database), from: home, at: \.folderID) }
         #expect(try stored(in: database).folderID == "F1")
     }
 
     @Test func aReferenceTheAppSetKeepsItsAction() throws {
         let database = try open()
-        try database.save(Memo(id: "m1", title: "T"), to: home, at: \.archiveID)
-        try database.remove(home)
+        try database.transaction { try $0.insert(Memo(id: "m1", title: "T"), into: home, at: \.archiveID) }
+        try database.transaction { $0.delete(home) }
         #expect(try database.fetch(Memo.self, id: "m1") == nil, "Removing the target removes a .deleteSelf holder.")
     }
 
@@ -114,8 +113,8 @@ struct ReferenceOperationTests {
         let database = try open()
         let travel = Folder(id: "F3")
         try database.transaction { batch in
-            batch.save(travel)
-            try batch.save(Memo(id: "m1", title: "T"), to: travel, at: \.folderID)
+            batch.insert(travel)
+            try batch.insert(Memo(id: "m1", title: "T"), into: travel, at: \.folderID)
         }
         #expect(try stored(in: database).folderID == "F3")
     }
@@ -124,8 +123,8 @@ struct ReferenceOperationTests {
         let database = try open()
         #expect(throws: DatabaseError.self) {
             try database.transaction { batch in
-                batch.save(Memo(id: "m2", title: "Other"))
-                try batch.save(Memo(id: "m1", title: "T"), to: Folder(id: "missing"), at: \.folderID)
+                batch.insert(Memo(id: "m2", title: "Other"))
+                try batch.insert(Memo(id: "m1", title: "T"), into: Folder(id: "missing"), at: \.folderID)
             }
         }
         #expect(try database.fetch(Memo.self, id: "m2") == nil)
@@ -133,7 +132,7 @@ struct ReferenceOperationTests {
 
     @Test func aTransactionCanRemoveAReference() throws {
         let database = try open()
-        try database.save(Memo(id: "m1", title: "T"), to: work, at: \.folderID)
+        try database.transaction { try $0.insert(Memo(id: "m1", title: "T"), into: work, at: \.folderID) }
         try database.transaction { batch in
             try batch.remove(Memo(id: "m1", title: "T"), from: work, at: \.folderID)
         }

@@ -54,7 +54,7 @@ private struct Gallery: Codable, Identifiable {
 
     @Test func aSaveStoresTheFileNameAndCopiesTheFileIn() throws {
         let database = try open()
-        try database.save(Photo(id: "1", image: bytes))
+        try database.transaction { $0.insert(Photo(id: "1", image: bytes)) }
         let name = bytes.assetName
         #expect(name.isAssetName)
         #expect(try database.row("1").value?["image"] == .string(name), "The value holds only the file's name.")
@@ -65,7 +65,7 @@ private struct Gallery: Codable, Identifiable {
 
     @Test func aFetchResolvesTheNameToTheFile() throws {
         let database = try open()
-        try database.save(Photo(id: "1", image: bytes))
+        try database.transaction { $0.insert(Photo(id: "1", image: bytes)) }
         let photo = try #require(try database.fetch(Photo.self, id: "1"))
         #expect(photo.$image?.lastPathComponent == bytes.assetName)
         #expect(photo.$image?.resolvingSymlinksInPath().path(percentEncoded: false)
@@ -88,18 +88,18 @@ private struct Gallery: Codable, Identifiable {
 
     @Test func theSameBytesShareOneFile() throws {
         let database = try open()
-        try database.save([Photo(id: "1", image: bytes, thumbnail: bytes), Photo(id: "2", image: bytes)])
+        try database.transaction { $0.insert([Photo(id: "1", image: bytes, thumbnail: bytes), Photo(id: "2", image: bytes)]) }
         var third = Photo(id: "3")
         third.$image = try outside(bytes)
-        try database.save(third)
+        try database.transaction { $0.insert(third) }
         #expect(files() == [bytes.assetName])
     }
 
     @Test func savingAFetchedValueAgainKeepsItsFile() throws {
         let database = try open()
-        try database.save(Photo(id: "1", image: bytes))
+        try database.transaction { $0.insert(Photo(id: "1", image: bytes)) }
         let photo = try #require(try database.fetch(Photo.self, id: "1"))
-        try database.save(photo)
+        try database.transaction { $0.insert(photo) }
         #expect(try database.row("1").value?["image"] == .string(bytes.assetName))
         #expect(files() == [bytes.assetName])
     }
@@ -109,7 +109,7 @@ private struct Gallery: Codable, Identifiable {
         let mine = try outside(bytes)
         var photo = Photo(id: "1")
         photo.$image = mine
-        try database.save(photo)
+        try database.transaction { $0.insert(photo) }
         #expect(FileManager.default.fileExists(atPath: mine.path(percentEncoded: false)))
         #expect(try database.row("1").value?["image"] == .string(bytes.assetName))
     }
@@ -119,7 +119,7 @@ private struct Gallery: Codable, Identifiable {
         let missing = URL.temporaryDirectory.appending(path: UUID().uuidString)
         var photo = Photo(id: "1")
         photo.$image = missing
-        try database.save(photo)
+        try database.transaction { $0.insert(photo) }
         #expect(try database.row("1").value?["image"] == .string(missing.absoluteString))
         #expect(files().isEmpty)
     }
@@ -134,7 +134,7 @@ private struct Gallery: Codable, Identifiable {
 
     @Test func rowsForTheServerCarryFileURLs() throws {
         let database = try open()
-        try database.save(Photo(id: "1", image: bytes))
+        try database.transaction { $0.insert(Photo(id: "1", image: bytes)) }
         let row = try #require(try database.pending().first)
         let json = try #require(row.json.flatMap(JSONRepresentation.init(data:)))
         guard case .string(let text)? = json["image"], let url = URL(string: text) else {
@@ -156,7 +156,7 @@ private struct Gallery: Codable, Identifiable {
 
     @Test func theSameBytesComingBackFromTheServerAreAnEcho() throws {
         let database = try open()
-        try database.save(Photo(id: "1", image: bytes))
+        try database.transaction { $0.insert(Photo(id: "1", image: bytes)) }
         #expect(try database.row("1").revert != nil)
         // The server hands back its own copy of the file, at another path.
         let copy = try outside(bytes)
@@ -171,8 +171,8 @@ private struct Gallery: Codable, Identifiable {
     @Test func reopeningRemovesFilesNothingNames() throws {
         do {
             let database = try open()
-            try database.save(Photo(id: "1", image: bytes))
-            try database.save(Photo(id: "1", image: other))
+            try database.transaction { $0.insert(Photo(id: "1", image: bytes)) }
+            try database.transaction { $0.insert(Photo(id: "1", image: other)) }
             #expect(files() == [bytes.assetName, other.assetName])
         }
         _ = try open()
@@ -182,10 +182,10 @@ private struct Gallery: Codable, Identifiable {
     @Test func aSyncedFileStaysWhileARevertNamesIt() throws {
         do {
             let database = try open()
-            try database.save(Photo(id: "1", image: bytes))
+            try database.transaction { $0.insert(Photo(id: "1", image: bytes)) }
             let sent = try #require(try database.pending().first)
             _ = try database.apply([.rebase(sent)])
-            try database.save(Photo(id: "1", image: other))
+            try database.transaction { $0.insert(Photo(id: "1", image: other)) }
             #expect(try database.row("1").revert?.contains(bytes.assetName) == true)
         }
         _ = try open()
@@ -194,7 +194,7 @@ private struct Gallery: Codable, Identifiable {
 
     @Test func removingEverythingRemovesTheFiles() throws {
         let database = try open()
-        try database.save(Photo(id: "1", image: bytes))
+        try database.transaction { $0.insert(Photo(id: "1", image: bytes)) }
         try database.removeAll(keepingValues: true)
         #expect(files() == [bytes.assetName], "Values kept still name their files.")
         try database.removeAll(keepingValues: false)
@@ -203,7 +203,7 @@ private struct Gallery: Codable, Identifiable {
 
     @Test func anInMemoryDatabaseRemovesItsFolder() throws {
         var database: LocalDatabase? = try LocalDatabase(for: [Photo.self], file: nil)
-        try database?.save(Photo(id: "1", image: bytes))
+        try database?.transaction { $0.insert(Photo(id: "1", image: bytes)) }
         let folder = try #require(database?.assets)
         #expect(FileManager.default.fileExists(atPath: folder.appending(path: bytes.assetName).path(percentEncoded: false)))
         database = nil

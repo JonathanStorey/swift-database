@@ -10,9 +10,18 @@ private let logger = Logger(subsystem: "SwiftDatabase", category: "Database")
 #endif
 
 extension Database {
-    /// Saves and removals the app makes together, applied by `transaction(_:)` in one SQLite transaction.
+    /// The inserts and deletions the app makes together, which `transaction(_:)` saves in one SQLite transaction.
     ///
-    /// Nothing is written until the closure returns, so a closure that throws leaves the database unchanged.
+    /// Nothing is written until the closure returns, so a closure that throws leaves the database unchanged. Each
+    /// change is kept pending until the server confirms it.
+    ///
+    /// ```swift
+    /// try database.transaction { batch in
+    ///     batch.insert(folder)
+    ///     try batch.insert(note, into: folder, at: \.folderID)
+    ///     batch.delete(old)
+    /// }
+    /// ```
     public struct Batch: Sendable {
         /// The registered schemas, to find the key a reference's key path reads.
         let schemas: [String: JSONSchema]
@@ -20,48 +29,56 @@ extension Database {
 
         /// One change the app makes, applied in order.
         enum Change: Sendable {
-            /// Saves a row with JSON, or removes one without.
+            /// Inserts a row with JSON, or deletes one without.
             case row(Row)
-            /// Saves a row with its reference at `key` set to `target`, which must be stored.
+            /// Inserts a row with its reference at `key` set to `target`, which must be stored.
             case setting(Row, key: String, target: Row.ID)
             /// Clears the stored `holder`'s reference at `key` when it points at `target`.
             case clearing(Row.ID, key: String, target: Row.ID)
         }
 
-        /// Saves `value` in `zone`, kept pending until the server confirms it.
+        /// Inserts `value` in `zone`, or replaces the stored value with the same id, as an upsert.
+        ///
+        /// Top-level keys the registered type does not declare, such as a newer version's, are kept from the stored
+        /// value, so an older app never removes them, and so are its references, which only `insert(_:into:at:)` and
+        /// `remove(_:from:at:)` change. An insert over a synced value the registered type cannot read, usually
+        /// another version's, is ignored and logged, so this app never uploads its own shape over it.
         ///
         /// - Precondition: `value` encodes as a JSON object.
-        public mutating func save<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) where T.ID: Codable & Sendable {
+        public mutating func insert<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) where T.ID: Codable & Sendable {
             changes.append(.row(Row(value, zone: zone)))
         }
 
-        /// Saves each of `values` in `zone`.
-        public mutating func save<T: Codable & Identifiable>(_ values: [T], in zone: Server.Zone) where T.ID: Codable & Sendable {
+        /// Inserts each of `values` in `zone`.
+        public mutating func insert<T: Codable & Identifiable>(_ values: [T], in zone: Server.Zone) where T.ID: Codable & Sendable {
             changes += values.map { .row(Row($0, zone: zone)) }
         }
 
-        /// Removes `value` from `zone`: outright when it never synced, otherwise as a removal to send.
-        public mutating func remove<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) where T.ID: Codable & Sendable {
+        /// Deletes `value` from `zone`: outright when it never synced, otherwise as a deletion to send. Each value
+        /// referencing it takes its reference's action.
+        public mutating func delete<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) where T.ID: Codable & Sendable {
             changes.append(.row(Row(removing: T.self, id: value.id, zone: zone)))
         }
 
-        /// Removes the value of `type` with `id` from `zone`.
-        public mutating func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) where T.ID: Codable & Sendable {
+        /// Deletes the value of `type` with `id` from `zone`.
+        public mutating func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) where T.ID: Codable & Sendable {
             changes.append(.row(Row(removing: type, id: id, zone: zone)))
         }
 
-        /// Saves `value` in `zone` with its `@Reference` at `keyPath` pointing at `reference`, which must be stored
-        /// in the same zone by the time this change applies, such as by an earlier save in this batch.
+        /// Inserts `value` in `zone` with its `@Reference` at `keyPath` pointing at `reference`, which must be stored
+        /// in the same zone by the time this change applies, such as by an earlier insert in this batch. Only
+        /// `reference.id` is read, and `reference` itself is never saved.
         ///
         /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `keyPath` is not a `@Reference` to `Target`. A target
         ///   missing when the batch applies throws `SQLITE_CONSTRAINT` from `transaction(_:)`, which saves nothing.
-        public mutating func save<T: Codable & Identifiable, Target: Identifiable>(_ value: T, to reference: Target, at keyPath: KeyPath<T, Target.ID?>, in zone: Server.Zone) throws(Error)
+        public mutating func insert<T: Codable & Identifiable, Target: Identifiable>(_ value: T, into reference: Target, at keyPath: KeyPath<T, Target.ID?>, in zone: Server.Zone) throws(Error)
         where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             let key = try schemas.referenceKey(keyPath, to: Target.self)
             changes.append(.setting(Row(value, zone: zone), key: key, target: Row.ID(type: String(describing: Target.self), id: reference.id, zone: zone)))
         }
 
-        /// Removes the `@Reference` at `keyPath` from the stored `value` in `zone` when it points at `reference`.
+        /// Removes the `@Reference` at `keyPath` from the stored `value` in `zone` when it points at `reference`, as a
+        /// change to send, and does nothing otherwise. Only the reference changes, not the rest of the stored value.
         ///
         /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `keyPath` is not a `@Reference` to `Target`.
         public mutating func remove<T: Codable & Identifiable, Target: Identifiable>(_ value: T, from reference: Target, at keyPath: KeyPath<T, Target.ID?>, in zone: Server.Zone) throws(Error)
@@ -72,8 +89,8 @@ extension Database {
         }
     }
 
-    /// Runs `body`, then applies every save and removal it made in one transaction, and returns what `body`
-    /// returns.
+    /// Runs `body`, then saves every insert and deletion it made in one transaction, and returns what `body`
+    /// returns. The only way the app writes.
     ///
     /// When `body` throws, nothing is saved.
     public func transaction<Result>(_ body: (inout Batch) throws -> Result) throws -> Result {
@@ -81,33 +98,6 @@ extension Database {
         let result = try body(&batch)
         try apply(batch.changes)
         return result
-    }
-
-    /// Saves `value` in `zone`, kept pending until the server confirms it.
-    ///
-    /// Top-level keys the registered type does not declare, such as a newer version's, are kept from the stored
-    /// value, so an older app never removes them. A save over a synced value the registered type cannot read,
-    /// usually another version's, is ignored and logged, so this app never uploads its own shape over it.
-    ///
-    /// - Precondition: `value` encodes as a JSON object.
-    public func save<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) throws(Error) where T.ID: Codable & Sendable {
-        try apply([Row(value, zone: zone)])
-    }
-
-    /// Saves each of `values` in `zone`, in one transaction.
-    public func save<T: Codable & Identifiable>(_ values: [T], in zone: Server.Zone) throws(Error) where T.ID: Codable & Sendable {
-        try apply(values.map { Row($0, zone: zone) })
-    }
-
-    /// Removes `value` from `zone`: outright when it never synced, otherwise as a removal to send.
-    public func remove<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) throws(Error) where T.ID: Codable & Sendable {
-        try apply([Row(removing: T.self, id: value.id, zone: zone)])
-    }
-
-    /// Removes the value of `type` with `id` from `zone`: outright when it never synced, otherwise as a removal to
-    /// send.
-    public func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) throws(Error) where T.ID: Codable & Sendable {
-        try apply([Row(removing: type, id: id, zone: zone)])
     }
 
     /// The value of `type` with `id` in `zone`, or `nil` when there is none, it was removed, or `type` cannot read
@@ -122,37 +112,6 @@ extension Database {
             log("unreadable, fetched as missing", for: identifier)
             return nil
         }
-    }
-
-    /// Saves `value` in `zone` with its `@Reference` at `keyPath` pointing at `reference`, which must already be
-    /// stored in the same zone. The only way the app sets a reference.
-    ///
-    /// ```swift
-    /// try database.save(note, to: folder, at: \.folderID)
-    /// ```
-    ///
-    /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `keyPath` is not a `@Reference` to `Target`, and with
-    ///   `SQLITE_CONSTRAINT` when `reference` is not stored in `zone`.
-    public func save<T: Codable & Identifiable, Target: Identifiable>(_ value: T, to reference: Target, at keyPath: KeyPath<T, Target.ID?>, in zone: Server.Zone) throws(Error)
-    where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-        var batch = Batch(schemas: schemas)
-        try batch.save(value, to: reference, at: keyPath, in: zone)
-        try apply(batch.changes)
-    }
-
-    /// Removes the `@Reference` at `keyPath` from the stored `value` in `zone` when it points at `reference`, as a
-    /// change to send, and does nothing otherwise. Only the reference changes, not the rest of the stored value.
-    ///
-    /// ```swift
-    /// try database.remove(note, from: folder, at: \.folderID)
-    /// ```
-    ///
-    /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `keyPath` is not a `@Reference` to `Target`.
-    public func remove<T: Codable & Identifiable, Target: Identifiable>(_ value: T, from reference: Target, at keyPath: KeyPath<T, Target.ID?>, in zone: Server.Zone) throws(Error)
-    where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-        var batch = Batch(schemas: schemas)
-        try batch.remove(value, from: reference, at: keyPath, in: zone)
-        try apply(batch.changes)
     }
 
     /// Removes everything, or only what it knows of the server when `keepingValues` is `true`.
@@ -230,11 +189,6 @@ extension Database {
         try write(by: author) { (connection, ids) throws(Error) in
             try delete(where: condition, arguments, in: connection, changing: &ids)
         }
-    }
-
-    /// Saves rows from the app in one transaction: a row with JSON saves its value, and one without removes it.
-    func apply(_ rows: [Row]) throws(Error) {
-        try apply(rows.map(Batch.Change.row))
     }
 
     /// Applies the app's changes, in order, in one transaction.
@@ -597,69 +551,37 @@ extension Database.Row {
 }
 
 extension Database where Server.Zone: ExpressibleByNilLiteral {
-    /// Saves `value` in the default zone.
-    public func save<T: Codable & Identifiable>(_ value: T) throws(Error) where T.ID: Codable & Sendable {
-        try save(value, in: nil)
-    }
-
-    /// Saves each of `values` in the default zone, in one transaction.
-    public func save<T: Codable & Identifiable>(_ values: [T]) throws(Error) where T.ID: Codable & Sendable {
-        try save(values, in: nil)
-    }
-
-    /// Removes `value` from the default zone.
-    public func remove<T: Codable & Identifiable>(_ value: T) throws(Error) where T.ID: Codable & Sendable {
-        try remove(value, in: nil)
-    }
-
-    /// Removes the value of `type` with `id` from the default zone.
-    public func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) where T.ID: Codable & Sendable {
-        try remove(type, id: id, in: nil)
-    }
-
     /// The value of `type` with `id` in the default zone.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
         try fetch(type, id: id, in: nil)
     }
-
-    /// Saves `value` in the default zone with its `@Reference` at `keyPath` pointing at `reference`.
-    public func save<T: Codable & Identifiable, Target: Identifiable>(_ value: T, to reference: Target, at keyPath: KeyPath<T, Target.ID?>) throws(Error)
-    where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-        try save(value, to: reference, at: keyPath, in: nil)
-    }
-
-    /// Removes the `@Reference` at `keyPath` from the stored `value` in the default zone when it points at `reference`.
-    public func remove<T: Codable & Identifiable, Target: Identifiable>(_ value: T, from reference: Target, at keyPath: KeyPath<T, Target.ID?>) throws(Error)
-    where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-        try remove(value, from: reference, at: keyPath, in: nil)
-    }
 }
 
 extension Database.Batch where Server.Zone: ExpressibleByNilLiteral {
-    /// Saves `value` in the default zone.
-    public mutating func save<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
-        save(value, in: nil)
+    /// Inserts `value` in the default zone.
+    public mutating func insert<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
+        insert(value, in: nil)
     }
 
-    /// Saves each of `values` in the default zone.
-    public mutating func save<T: Codable & Identifiable>(_ values: [T]) where T.ID: Codable & Sendable {
-        save(values, in: nil)
+    /// Inserts each of `values` in the default zone.
+    public mutating func insert<T: Codable & Identifiable>(_ values: [T]) where T.ID: Codable & Sendable {
+        insert(values, in: nil)
     }
 
-    /// Removes `value` from the default zone.
-    public mutating func remove<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
-        remove(value, in: nil)
+    /// Deletes `value` from the default zone.
+    public mutating func delete<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
+        delete(value, in: nil)
     }
 
-    /// Removes the value of `type` with `id` from the default zone.
-    public mutating func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Codable & Sendable {
-        remove(type, id: id, in: nil)
+    /// Deletes the value of `type` with `id` from the default zone.
+    public mutating func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Codable & Sendable {
+        delete(type, id: id, in: nil)
     }
 
-    /// Saves `value` in the default zone with its `@Reference` at `keyPath` pointing at `reference`.
-    public mutating func save<T: Codable & Identifiable, Target: Identifiable>(_ value: T, to reference: Target, at keyPath: KeyPath<T, Target.ID?>) throws(DatabaseError)
+    /// Inserts `value` in the default zone with its `@Reference` at `keyPath` pointing at `reference`.
+    public mutating func insert<T: Codable & Identifiable, Target: Identifiable>(_ value: T, into reference: Target, at keyPath: KeyPath<T, Target.ID?>) throws(DatabaseError)
     where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-        try save(value, to: reference, at: keyPath, in: nil)
+        try insert(value, into: reference, at: keyPath, in: nil)
     }
 
     /// Removes the `@Reference` at `keyPath` from the stored `value` in the default zone when it points at `reference`.
@@ -670,69 +592,37 @@ extension Database.Batch where Server.Zone: ExpressibleByNilLiteral {
 }
 
 extension Database where Server.Zone == DefaultZone {
-    /// Saves `value` in the default zone.
-    public func save<T: Codable & Identifiable>(_ value: T) throws(Error) where T.ID: Codable & Sendable {
-        try save(value, in: .default)
-    }
-
-    /// Saves each of `values` in the default zone, in one transaction.
-    public func save<T: Codable & Identifiable>(_ values: [T]) throws(Error) where T.ID: Codable & Sendable {
-        try save(values, in: .default)
-    }
-
-    /// Removes `value` from the default zone.
-    public func remove<T: Codable & Identifiable>(_ value: T) throws(Error) where T.ID: Codable & Sendable {
-        try remove(value, in: .default)
-    }
-
-    /// Removes the value of `type` with `id` from the default zone.
-    public func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) where T.ID: Codable & Sendable {
-        try remove(type, id: id, in: .default)
-    }
-
     /// The value of `type` with `id` in the default zone.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
         try fetch(type, id: id, in: .default)
     }
-
-    /// Saves `value` in the default zone with its `@Reference` at `keyPath` pointing at `reference`.
-    public func save<T: Codable & Identifiable, Target: Identifiable>(_ value: T, to reference: Target, at keyPath: KeyPath<T, Target.ID?>) throws(Error)
-    where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-        try save(value, to: reference, at: keyPath, in: .default)
-    }
-
-    /// Removes the `@Reference` at `keyPath` from the stored `value` in the default zone when it points at `reference`.
-    public func remove<T: Codable & Identifiable, Target: Identifiable>(_ value: T, from reference: Target, at keyPath: KeyPath<T, Target.ID?>) throws(Error)
-    where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-        try remove(value, from: reference, at: keyPath, in: .default)
-    }
 }
 
 extension Database.Batch where Server.Zone == DefaultZone {
-    /// Saves `value` in the default zone.
-    public mutating func save<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
-        save(value, in: .default)
+    /// Inserts `value` in the default zone.
+    public mutating func insert<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
+        insert(value, in: .default)
     }
 
-    /// Saves each of `values` in the default zone.
-    public mutating func save<T: Codable & Identifiable>(_ values: [T]) where T.ID: Codable & Sendable {
-        save(values, in: .default)
+    /// Inserts each of `values` in the default zone.
+    public mutating func insert<T: Codable & Identifiable>(_ values: [T]) where T.ID: Codable & Sendable {
+        insert(values, in: .default)
     }
 
-    /// Removes `value` from the default zone.
-    public mutating func remove<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
-        remove(value, in: .default)
+    /// Deletes `value` from the default zone.
+    public mutating func delete<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
+        delete(value, in: .default)
     }
 
-    /// Removes the value of `type` with `id` from the default zone.
-    public mutating func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Codable & Sendable {
-        remove(type, id: id, in: .default)
+    /// Deletes the value of `type` with `id` from the default zone.
+    public mutating func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Codable & Sendable {
+        delete(type, id: id, in: .default)
     }
 
-    /// Saves `value` in the default zone with its `@Reference` at `keyPath` pointing at `reference`.
-    public mutating func save<T: Codable & Identifiable, Target: Identifiable>(_ value: T, to reference: Target, at keyPath: KeyPath<T, Target.ID?>) throws(DatabaseError)
+    /// Inserts `value` in the default zone with its `@Reference` at `keyPath` pointing at `reference`.
+    public mutating func insert<T: Codable & Identifiable, Target: Identifiable>(_ value: T, into reference: Target, at keyPath: KeyPath<T, Target.ID?>) throws(DatabaseError)
     where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-        try save(value, to: reference, at: keyPath, in: .default)
+        try insert(value, into: reference, at: keyPath, in: .default)
     }
 
     /// Removes the `@Reference` at `keyPath` from the stored `value` in the default zone when it points at `reference`.

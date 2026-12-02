@@ -59,7 +59,7 @@ struct TransientTests {
 
     @Test func theDatabaseNeitherStoresNorReturnsIt() throws {
         let database = try LocalDatabase(for: [Sketch.self], file: nil)
-        try database.save(sketch)
+        try database.transaction { $0.insert(sketch) }
         #expect(try database.row("1").value == ["id": "1", "title": "T"])
         let fetched = try #require(try database.fetch(Sketch.self, id: "1"))
         #expect(fetched == sketch)

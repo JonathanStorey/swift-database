@@ -12,8 +12,8 @@ public import Versioning
 /// ```
 ///
 /// The reference lives on the child and points at its parent, so a parent never lists its children. It is read-only
-/// in Swift: a value built in code holds no reference, and only the database sets one. Fetching a value reads the
-/// reference back.
+/// in Swift: a value built in code holds no reference, and only the database sets one, through a transaction's
+/// `insert(_:into:at:)` and `remove(_:from:at:)`. Fetching a value reads the reference back.
 ///
 /// It encodes the target's id alone, so the JSON holds `"folderID": "F1"`. Its schema names the target's type, as
 /// `"x-reference": "Folder"`, and its action, so the database can keep every reference whole. A `nil` reference is

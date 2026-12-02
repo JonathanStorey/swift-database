@@ -59,7 +59,7 @@ struct StartTests {
         let server = StartingServer()
         let database = try Database(for: [Note.self], server: server, file: nil)
         try await database.start()
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         let session = try #require(server.kept.withLock { $0 })
         try session.transaction { batch in
             batch.merge(row: serverRow("2", json: Data(#"{"id":"2","title":"B"}"#.utf8), tag: Data([1])))

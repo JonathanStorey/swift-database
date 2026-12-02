@@ -79,7 +79,7 @@ struct SendTests {
     @Test func fetchesBeforeSending() async throws {
         let server = Uploader()
         let database = try Database(for: [], server: server, file: nil)
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         try await database.sync()
         #expect(server.calls.withLock { $0 } == ["fetch", "send"])
     }
@@ -95,7 +95,7 @@ struct SendTests {
         let server = Uploader()
         let database = try Database(for: [], server: server, file: nil)
         try database.save(server: [serverRow("1", type: "Note", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: Data([1]))])
-        try database.save([Note(id: "1", title: "B"), Note(id: "2", title: "C")])
+        try database.transaction { $0.insert([Note(id: "1", title: "B"), Note(id: "2", title: "C")]) }
         try await database.sync()
         let sent = server.sent.withLock { $0 }
         #expect(sent.map(\.id.id) == ["1", "2"])
@@ -105,7 +105,7 @@ struct SendTests {
 
     @Test func aConfirmedValueIsInSyncWithItsNewTag() async throws {
         let database = try Database(for: [], server: Uploader(), file: nil)
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         try await database.sync()
         let row = try #require(try database.stored("1"))
         #expect(row.revert == nil)
@@ -115,7 +115,7 @@ struct SendTests {
 
     @Test func aServerWithoutTagsStillConfirms() async throws {
         let database = try Database(for: [], server: Uploader(tag: nil), file: nil)
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         try await database.sync()
         let row = try #require(try database.stored("1"))
         #expect(row.revert == nil)
@@ -126,7 +126,7 @@ struct SendTests {
         let server = Uploader()
         let database = try Database(for: [], server: server, file: nil)
         try database.save(server: [serverRow("1", type: "Note", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: Data([1]))])
-        try database.remove(Note(id: "1", title: "A"))
+        try database.transaction { $0.delete(Note(id: "1", title: "A")) }
         try await database.sync()
         let sent = try #require(server.sent.withLock { $0 }.first)
         #expect(sent.id == Uploader.Row.ID(type: "Note", id: "1", zone: nil) && sent.json == nil && sent.tag == Data([1]))
@@ -136,7 +136,7 @@ struct SendTests {
 
     @Test func rejectedChangesStayPending() async throws {
         let database = try Database(for: [], server: Uploader(accepts: false), file: nil)
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         try await database.sync()
         #expect(try database.pending().count == 1)
         #expect(try database.stored("1")?.tag == nil)
@@ -145,8 +145,8 @@ struct SendTests {
     @Test func anEditDuringTheUploadStaysPendingAgainstWhatWasSent() async throws {
         let server = Uploader()
         let database = try Database(for: [], server: server, file: nil)
-        try database.save(Note(id: "1", title: "A"))
-        server.inFlight.withLock { $0 = { try database.save(Note(id: "1", title: "B")) } }
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
+        server.inFlight.withLock { $0 = { try database.transaction { $0.insert(Note(id: "1", title: "B")) } } }
         try await database.sync()
         let row = try #require(try database.stored("1"))
         #expect(row.value == json(#"{"id":"1","title":"B"}"#))
@@ -158,9 +158,9 @@ struct SendTests {
     @Test func aRemovalDuringTheUploadIsSentNext() async throws {
         let server = Uploader()
         let database = try Database(for: [], server: server, file: nil)
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         // Never synced, so the app's removal deletes the row outright, but the server is about to have it.
-        server.inFlight.withLock { $0 = { try database.remove(Note(id: "1", title: "A")) } }
+        server.inFlight.withLock { $0 = { try database.transaction { $0.delete(Note(id: "1", title: "A")) } } }
         try await database.sync()
         let row = try #require(try database.stored("1"))
         #expect(row.value == nil)
@@ -174,8 +174,8 @@ struct SendTests {
         let server = Uploader()
         let database = try Database(for: [], server: server, file: nil)
         try database.save(server: [serverRow("1", type: "Note", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: Data([1]))])
-        try database.remove(Note(id: "1", title: "A"))
-        server.inFlight.withLock { $0 = { try database.save(Note(id: "1", title: "B")) } }
+        try database.transaction { $0.delete(Note(id: "1", title: "A")) }
+        server.inFlight.withLock { $0 = { try database.transaction { $0.insert(Note(id: "1", title: "B")) } } }
         try await database.sync()
         let row = try #require(try database.stored("1"))
         #expect(row.value == json(#"{"id":"1","title":"B"}"#))
@@ -187,8 +187,8 @@ struct SendTests {
         let server = Uploader()
         let database = try Database(for: [Post.self], server: server, file: nil)
         try database.save(server: [serverRow("1", type: "Post", json: Data(#"{"id":"1","views":10}"#.utf8), tag: Data([1]))])
-        try database.save(Post(id: "1", views: Count(rawValue: 11)))
-        server.inFlight.withLock { $0 = { try database.save(Post(id: "1", views: Count(rawValue: 12))) } }
+        try database.transaction { $0.insert(Post(id: "1", views: Count(rawValue: 11))) }
+        server.inFlight.withLock { $0 = { try database.transaction { $0.insert(Post(id: "1", views: Count(rawValue: 12))) } } }
         try await database.sync()
         // Our own upload comes back from the server on the next fetch.
         try database.save(server: [serverRow("1", type: "Post", json: Data(#"{"id":"1","views":11}"#.utf8), tag: Data([7]))])

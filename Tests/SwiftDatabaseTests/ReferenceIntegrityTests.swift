@@ -67,14 +67,14 @@ struct ReferenceIntegrityTests {
     @Test func anAppSaveKeepsTheStoredReference() throws {
         let database = try open()
         try database.receive(json(#"{"binID":"b1","id":"w1","name":"Old"}"#), type: "Widget", id: "w1")
-        try database.save(Widget(id: "w1", name: "New"))
+        try database.transaction { $0.insert(Widget(id: "w1", name: "New")) }
         #expect(try database.row("w1").value == json(#"{"binID":"b1","id":"w1","name":"New"}"#))
     }
 
     @Test func aNewValueSavedByTheAppHoldsNoReference() throws {
         let database = try open()
         let widget = try JSONDecoder().decode(Widget.self, from: Data(#"{"binID":"b1","id":"w1","name":"N"}"#.utf8))
-        try database.save(widget)
+        try database.transaction { $0.insert(widget) }
         #expect(try database.row("w1").value == json(#"{"id":"w1","name":"N"}"#), "Only the database sets references.")
     }
 
@@ -88,7 +88,7 @@ struct ReferenceIntegrityTests {
         let database = try open()
         try database.receive(json(#"{"id":"b1"}"#), type: "Bin", id: "b1")
         try database.receive(json(#"{"binID":"b1","id":"w1","name":"N"}"#), type: "Widget", id: "w1")
-        try database.remove(Bin.self, id: "b1")
+        try database.transaction { $0.delete(Bin.self, id: "b1") }
         let widget = try database.row("w1")
         #expect(widget.value == json(#"{"id":"w1","name":"N"}"#))
         #expect(widget.revert != nil, "The cleared reference is a change to send.")
@@ -98,7 +98,7 @@ struct ReferenceIntegrityTests {
         let database = try open()
         try database.receive(json(#"{"id":"b1"}"#), type: "Bin", id: "b1")
         try database.receive(json(#"{"binID":"b1","id":"t1"}"#), type: "Tray", id: "t1")
-        try database.remove(Bin.self, id: "b1")
+        try database.transaction { $0.delete(Bin.self, id: "b1") }
         #expect(try database.row("t1").value == json(#"{"id":"t1"}"#), "The child stays.")
     }
 
@@ -107,7 +107,7 @@ struct ReferenceIntegrityTests {
         try database.receive(json(#"{"id":"p1"}"#), type: "Pallet", id: "p1")
         try database.receive(json(#"{"id":"g1","palletID":"p1"}"#), type: "Gadget", id: "g1")
         try database.receive(json(#"{"gadgetID":"g1","id":"c1"}"#), type: "Cog", id: "c1")
-        try database.remove(Pallet.self, id: "p1")
+        try database.transaction { $0.delete(Pallet.self, id: "p1") }
         #expect(try database.fetch(Gadget.self, id: "g1") == nil)
         #expect(try database.fetch(Cog.self, id: "c1") == nil)
         #expect(try database.row("c1").revert != nil, "Each removal is a change to send.")
@@ -116,23 +116,23 @@ struct ReferenceIntegrityTests {
     @Test func aRemovedTargetLeavesANullifyList() throws {
         let database = try open()
         try database.receive(json(#"{"id":"j1","stickerIDs":["s1","s2"]}"#), type: "Jar", id: "j1")
-        try database.remove(Sticker.self, id: "s1")
+        try database.transaction { $0.delete(Sticker.self, id: "s1") }
         #expect(try database.fetch(Jar.self, id: "j1")?.stickerIDs == ["s2"])
-        try database.remove(Sticker.self, id: "s2")
+        try database.transaction { $0.delete(Sticker.self, id: "s2") }
         #expect(try database.row("j1").value == json(#"{"id":"j1"}"#), "An empty list is left out.")
     }
 
     @Test func anyRemovedTargetRemovesADeleteSelfList() throws {
         let database = try open()
         try database.receive(json(#"{"id":"k1","stickerIDs":["s1","s2"]}"#), type: "Kit", id: "k1")
-        try database.remove(Sticker.self, id: "s2")
+        try database.transaction { $0.delete(Sticker.self, id: "s2") }
         #expect(try database.fetch(Kit.self, id: "k1") == nil)
     }
 
     @Test func onlyTheTargetsZoneIsAffected() throws {
         let database = try open()
         try database.receive(json(#"{"binID":"b1","id":"w1","name":"N"}"#), type: "Widget", id: "w1", in: "Work")
-        try database.remove(Bin.self, id: "b1")
+        try database.transaction { $0.delete(Bin.self, id: "b1") }
         #expect(try database.fetch(Widget.self, id: "w1", in: "Work")?.binID == "b1")
     }
 
