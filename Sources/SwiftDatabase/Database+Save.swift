@@ -1,3 +1,4 @@
+import CSQLite
 import Foundation
 import Synchronization
 import Versioning
@@ -87,6 +88,50 @@ extension Database {
         do { return try decoder.decode(type, from: resolvingAssets(in: Data(text.utf8), type: identifier.type)) } catch {
             log("unreadable, fetched as missing", for: identifier)
             return nil
+        }
+    }
+
+    /// Saves `value` in `zone` with its `@Reference` at `keyPath` pointing at `reference`, which must already be
+    /// stored in the same zone. The only way the app sets a reference.
+    ///
+    /// ```swift
+    /// try database.save(note, to: folder, at: \.folderID)
+    /// ```
+    ///
+    /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `keyPath` is not a `@Reference` to `Target`, and with
+    ///   `SQLITE_CONSTRAINT` when `reference` is not stored in `zone`.
+    public func save<T: Codable & Identifiable, Target: Identifiable>(_ value: T, to reference: Target, at keyPath: KeyPath<T, Target.ID?>, in zone: Server.Zone) throws(Error)
+    where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+        let key = try referenceKey(keyPath)
+        let row = Row(value, zone: zone)
+        let target = Row.ID(type: String(describing: Target.self), id: reference.id, zone: zone)
+        try write(by: nil) { (connection, ids) throws(Error) in
+            guard try connection.stored(target.text)?.value != nil else {
+                throw DatabaseError(code: SQLITE_CONSTRAINT, message: "\(target.text) is not stored, so nothing can reference it.")
+            }
+            guard let json = row.json else { return }
+            try store(row, json: json, in: connection, setting: (key: key, id: target.id))
+            ids.insert(row.id)
+        }
+    }
+
+    /// Removes the `@Reference` at `keyPath` from the stored `value` in `zone` when it points at `reference`, as a
+    /// change to send, and does nothing otherwise. Only the reference changes, not the rest of the stored value.
+    ///
+    /// ```swift
+    /// try database.remove(note, from: folder, at: \.folderID)
+    /// ```
+    ///
+    /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `keyPath` is not a `@Reference` to `Target`.
+    public func remove<T: Codable & Identifiable, Target: Identifiable>(_ value: T, from reference: Target, at keyPath: KeyPath<T, Target.ID?>, in zone: Server.Zone) throws(Error)
+    where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+        let key = try referenceKey(keyPath)
+        let holder = Row.ID(type: String(describing: T.self), id: value.id, zone: zone)
+        let target = Row.ID(type: String(describing: Target.self), id: reference.id, zone: zone)
+        try write(by: nil) { (connection, ids) throws(Error) in
+            guard let stored = try connection.stored(holder.text), let current = stored.current, current[key] == target.id else { return }
+            try connection.update(holder.text, setting: key, to: nil, from: stored, current: current)
+            ids.insert(holder)
         }
     }
 
@@ -242,7 +287,9 @@ extension Database {
     }
 
     /// Stores an app value, pending against the last synced value, and keeps the tag.
-    private func store(_ row: Row, json: Data, in connection: borrowing Connection) throws(Error) {
+    ///
+    /// The stored references stay, except the one `setting` names, which takes the given id.
+    private func store(_ row: Row, json: Data, in connection: borrowing Connection, setting reference: (key: String, id: JSONRepresentation)? = nil) throws(Error) {
         guard var value = JSONRepresentation(object: json) else { return log("not a JSON object, ignored", for: row.id) }
         value = adoptingAssets(in: value, type: row.id.type)
         let key = row.id.text
@@ -251,6 +298,9 @@ extension Database {
         if let keys = referenceKeys[row.id.type] {
             // Only the database sets references, so the app's value keeps the stored ones.
             value = value.replacing(keys, from: stored?.current)
+        }
+        if let reference {
+            value = value.replacing([reference.key], from: .object([(key: reference.key, value: reference.id)]))
         }
         if let stored {
             if let base = stored.synced, base != .null, let schema = schemas[row.id.type], !schema.contains(base) {
@@ -315,7 +365,7 @@ extension Database {
                 )
                 for columns in candidates {
                     guard let key = columns[0], let holder = Row.ID(text: key), let stored = try connection.stored(key),
-                          let current = stored.current, case .object(var object) = current, let field = current[referrer.key]
+                          let current = stored.current, let field = current[referrer.key]
                     else { continue }
                     let remaining: JSONRepresentation?
                     switch field {
@@ -331,10 +381,7 @@ extension Database {
                         try remove(Row(id: holder, json: nil, tag: nil), in: connection)
                         if seen.insert(holder).inserted { removed.append(holder) }
                     } else {
-                        object.removeAll { $0.key == referrer.key }
-                        if let remaining { object.append((key: referrer.key, value: remaining)) }
-                        let value = JSONRepresentation.object(object)
-                        try connection.update(key, value: value.storedText, revert: (stored.synced ?? current).difference(from: value).text)
+                        try connection.update(key, setting: referrer.key, to: remaining, from: stored, current: current)
                     }
                     ids.insert(holder)
                 }
@@ -535,6 +582,18 @@ extension Database where Server.Zone: ExpressibleByNilLiteral {
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
         try fetch(type, id: id, in: nil)
     }
+
+    /// Saves `value` in the default zone with its `@Reference` at `keyPath` pointing at `reference`.
+    public func save<T: Codable & Identifiable, Target: Identifiable>(_ value: T, to reference: Target, at keyPath: KeyPath<T, Target.ID?>) throws(Error)
+    where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+        try save(value, to: reference, at: keyPath, in: nil)
+    }
+
+    /// Removes the `@Reference` at `keyPath` from the stored `value` in the default zone when it points at `reference`.
+    public func remove<T: Codable & Identifiable, Target: Identifiable>(_ value: T, from reference: Target, at keyPath: KeyPath<T, Target.ID?>) throws(Error)
+    where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+        try remove(value, from: reference, at: keyPath, in: nil)
+    }
 }
 
 extension Database.Batch where Server.Zone: ExpressibleByNilLiteral {
@@ -583,6 +642,18 @@ extension Database where Server.Zone == DefaultZone {
     /// The value of `type` with `id` in the default zone.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
         try fetch(type, id: id, in: .default)
+    }
+
+    /// Saves `value` in the default zone with its `@Reference` at `keyPath` pointing at `reference`.
+    public func save<T: Codable & Identifiable, Target: Identifiable>(_ value: T, to reference: Target, at keyPath: KeyPath<T, Target.ID?>) throws(Error)
+    where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+        try save(value, to: reference, at: keyPath, in: .default)
+    }
+
+    /// Removes the `@Reference` at `keyPath` from the stored `value` in the default zone when it points at `reference`.
+    public func remove<T: Codable & Identifiable, Target: Identifiable>(_ value: T, from reference: Target, at keyPath: KeyPath<T, Target.ID?>) throws(Error)
+    where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+        try remove(value, from: reference, at: keyPath, in: .default)
     }
 }
 
@@ -643,6 +714,16 @@ private extension Connection {
     }
 
     /// Stores `tag`, keeping any stored value and revert and clearing any error.
+    /// Stores the value whose id is `key` with its `property` set to `field`, or left out when `nil`, as a local
+    /// change measured from its last synced value.
+    func update(_ key: String, setting property: String, to field: JSONRepresentation?, from stored: Stored, current: JSONRepresentation) throws(DatabaseError) {
+        guard case .object(var object) = current else { return }
+        object.removeAll { $0.key == property }
+        if let field { object.append((key: property, value: field)) }
+        let value = JSONRepresentation.object(object)
+        try update(key, value: value.storedText, revert: (stored.synced ?? current).difference(from: value).text)
+    }
+
     func update(_ key: String, tag: Data?) throws(DatabaseError) {
         try execute(#"""
             INSERT INTO "values" (id, tag) VALUES (?, ?)
@@ -747,6 +828,24 @@ extension Database {
     /// A property that references another type: the type holding it, its key, and whether the holder is removed with
     /// its target.
     typealias Referrer = (type: String, key: String, deletesSelf: Bool)
+}
+
+private extension Database {
+    /// The JSON key of the top-level `@Reference` to `Target` that `keyPath` reads, found by reading it on a
+    /// placeholder whose every id is unique.
+    ///
+    /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `T` is not registered or `keyPath` is not such a reference.
+    func referenceKey<T: Decodable, Target: Identifiable>(_ keyPath: KeyPath<T, Target.ID?>) throws(Error) -> String where Target.ID: Codable {
+        let marker = JSONAnnotation.keyword("reference", values: [String(describing: Target.self)])
+        guard let recorded = try? JSONSchema.placeholder(for: T.self), let id = recorded.value[keyPath: keyPath],
+              let json = try? JSONRepresentation(id), let path = recorded.scalars[json], path.count == 1,
+              case .key(let key) = path[0], case .object(let properties, _)? = schemas[String(describing: T.self)],
+              properties.contains(where: { $0.key == key && $0.value.annotations.contains(marker) })
+        else {
+            throw DatabaseError(code: SQLITE_MISUSE, message: "The key path is not a registered \(T.self)'s @Reference to \(Target.self).")
+        }
+        return key
+    }
 }
 
 extension [String: JSONSchema] {
