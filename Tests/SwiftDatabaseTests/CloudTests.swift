@@ -28,7 +28,8 @@ private struct Memo: Codable, Identifiable, Equatable {
 /// only when it carries the record's current version, and a fetch reports every insertion and deletion since a
 /// sequence number.
 private final class FakeCloud: SyncableServer {
-    typealias Identifier = RecordID<String?>
+    typealias Zone = String?
+    typealias Identifier = Database<FakeCloud>.Row.ID
     typealias Token = Int
     typealias Row = Database<FakeCloud>.Row
 
@@ -69,7 +70,11 @@ private final class FakeCloud: SyncableServer {
             let records = state.records.values.filter { $0.sequence > (token ?? 0) }.sorted { $0.sequence < $1.sequence }
             return (records, state.sequence)
         }
-        try session.save(records.map(row(from:)), through: latest)
+        let rows = records.map(row(from:))
+        try session.transaction { batch in
+            for row in rows { batch.merge(row: row) }
+            batch.save(token: latest)
+        }
     }
 
     func sendChanges(from session: Database<FakeCloud>.Session) async throws {
@@ -90,12 +95,15 @@ private final class FakeCloud: SyncableServer {
             }
             return saved
         }
-        try session.confirm(saved.map(row(from:)))
+        let accepted = saved.map(row(from:))
+        try session.transaction { batch in
+            for row in accepted { batch.rebase(row: row) }
+        }
     }
 
     /// The server's live value for `key` of `type` in `zone`, or `nil` when missing or deleted.
     func value(_ key: String, type: String = "Memo", in zone: String? = nil) -> JSONRepresentation? {
-        state.withLock { $0.records[RecordID(type: type, id: key, zone: zone)]?.json }.flatMap(JSONRepresentation.init(data:))
+        state.withLock { $0.records[Identifier(type: type, id: key, zone: zone)]?.json }.flatMap(JSONRepresentation.init(data:))
     }
 }
 

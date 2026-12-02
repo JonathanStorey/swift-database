@@ -5,12 +5,18 @@
 /// server needs. Anything else a server offers, such
 /// as deleting a zone or sharing one, is a method on the server's own type.
 public protocol SyncableServer: Sendable {
-    /// What the server calls one value, including its zone.
-    associatedtype Identifier: DatabaseIdentifier
-    /// The server's bookmark for what it has already fetched, such as a `Date` or a cursor per zone.
+    /// What names a zone, a group of values the server keeps, shares and removes together, such as a CloudKit zone
+    /// with its owner.
     ///
-    /// Only the server knows what it means. The database stores it encoded, so it survives relaunch, and forgets it
-    /// when everything is removed. `Never`, the default, means a server that never syncs, such as `Local`.
+    /// `DefaultZone`, the default, means a server without zones. An optional zone, such as `String?`, has a default
+    /// zone, `nil`, and any other zone, such as `String`, must always be named. Each value's address is a `Row.ID`:
+    /// its type's name, its `Identifiable.id` and its zone.
+    associatedtype Zone: Hashable & Codable & Sendable = DefaultZone
+    /// The server's bookmark for what it has already fetched, such as a `Date` or a cursor.
+    ///
+    /// Only the server knows what it means. The database stores each one encoded under a key the server picks, such
+    /// as one per zone or per database, so it survives relaunch, and deletes them all with `deleteAll()`. `Never`,
+    /// the default, means a server that never syncs, such as `Local`.
     associatedtype Token: Codable & Sendable = Never
 
     /// Starts the server, such as a sync engine that syncs on its own schedule, before anything else.
@@ -21,12 +27,14 @@ public protocol SyncableServer: Sendable {
 
     /// Brings the server's changes here, such as its account, its zones and pages of rows.
     ///
-    /// Save each page with `session.save(_:through:)`, in order, with the token that covers everything up to and
-    /// including it, so a fetch that stops partway resumes after the last page saved. Throw when the server fails,
-    /// and rethrow an error from `session`, which means nothing was saved.
+    /// Save each page in one `session.transaction(_:)`, in order: `merge(row:)` for each row, then `save(token:for:)`
+    /// with the token that covers everything up to and including it, so a fetch that stops partway resumes after the
+    /// last page saved. Throw when the server fails, and rethrow an error from `session`, which means nothing was
+    /// saved.
     func fetchChanges(into session: Database<Self>.Session) async throws
 
-    /// Uploads `session.pending()` and confirms each row the server accepted with `session.confirm(_:)`.
+    /// Uploads `session.pending()` and, in a `session.transaction(_:)`, calls `rebase(row:)` with each row the server
+    /// accepted, as it was sent, with the server's new tag.
     ///
     /// The database calls it after `fetchChanges(into:)`, so each pending row carries the server's latest tag.
     /// Batch, order and retry however the server needs. Leave out a row the server rejected, such as one that
@@ -35,9 +43,6 @@ public protocol SyncableServer: Sendable {
 }
 
 extension SyncableServer {
-    /// The server's zone, the zone of its identifier.
-    public typealias Zone = Identifier.Zone
-
     /// Nothing to start: the server works only when the database syncs.
     public func start(session: Database<Self>.Session) async throws {}
 }
@@ -52,7 +57,7 @@ extension SyncableServer where Token == Never {
 
 /// The server of a database that never syncs, with values grouped by optional zone names.
 public struct Local: SyncableServer {
-    public typealias Identifier = RecordID<String?>
+    public typealias Zone = String?
 
     public init() {}
 }

@@ -14,7 +14,6 @@ import Versioning
 ///
 /// In the CloudKit Dashboard, mark `modificationDate` queryable and sortable for every record type, or fetching fails.
 public struct PublicCKServer: SyncableServer {
-    public typealias Identifier = RecordID<DefaultZone>
     /// The server's latest `modificationDate` the database has seen.
     public typealias Token = Date
 
@@ -27,7 +26,7 @@ public struct PublicCKServer: SyncableServer {
 
     /// Fetches every record modified at or after `token`, one registered type after another, a page at a time.
     ///
-    /// Pages keep the starting token, so a fetch that stops partway starts over from it, and only the last save
+    /// Pages leave the token as it is, so a fetch that stops partway starts over from it, and only the last save
     /// moves the token to the newest `modificationDate` seen. Querying at or after it, rather than after it, never
     /// skips two records saved in the same instant. The overlap comes back as values already saved.
     public func fetchChanges(into session: Database<Self>.Session) async throws {
@@ -40,12 +39,15 @@ public struct PublicCKServer: SyncableServer {
             while true {
                 let records = results.matchResults.compactMap { try? $0.1.get() }
                 latest = records.compactMap(\.modificationDate).reduce(latest) { Swift.max($0, $1) }
-                try session.save(records.compactMap(Self.row(from:)), through: start)
+                let rows = records.compactMap(Self.row(from:))
+                try session.transaction { batch in
+                    for row in rows { batch.merge(row: row) }
+                }
                 guard let cursor = results.queryCursor else { break }
                 results = try await database.records(continuingMatchFrom: cursor, desiredKeys: Self.fields)
             }
         }
-        try session.save([], through: latest)
+        try session.transaction { $0.save(token: latest) }
     }
 
     /// Saves each pending row as a record, in batches of at most 400, each only if the server's record is unchanged
@@ -74,7 +76,10 @@ public struct PublicCKServer: SyncableServer {
             try await upload(Array(records[half...]), to: session)
             return
         }
-        try session.confirm(results.values.compactMap { try? $0.get() }.compactMap(Self.row(from:)))
+        let accepted = results.values.compactMap { try? $0.get() }.compactMap(Self.row(from:))
+        try session.transaction { batch in
+            for row in accepted { batch.rebase(row: row) }
+        }
     }
 }
 
@@ -85,21 +90,16 @@ extension PublicCKServer {
     static let fields: [CKRecord.FieldKey] = ["json", "isDeleted"]
 
     /// The record ID for `id`: `<type>:<id as JSON>`, since record names are unique across every record type.
-    static func recordID(for id: Identifier) -> CKRecord.ID {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let json = (try? encoder.encode(id.id)).map { String(decoding: $0, as: UTF8.self) } ?? "null"
-        return CKRecord.ID(recordName: "\(id.type):\(json)")
+    static func recordID(for id: Database<Self>.Row.ID) -> CKRecord.ID {
+        CKRecord.ID(recordName: id.recordName)
     }
 
     /// The row `record` brings: a removal when it is marked deleted, otherwise its `json` with its system fields as
     /// the tag. A record not named `<type>:<id as JSON>` is not one of ours, so it brings nothing.
     static func row(from record: CKRecord) -> Database<Self>.Row? {
-        let type = record.recordType, name = record.recordID.recordName
-        guard name.hasPrefix(type + ":"),
-              let id = try? JSONDecoder().decode(JSONRepresentation.self, from: Data(name.dropFirst(type.count + 1).utf8))
-        else { return nil }
-        let identifier = Identifier(type: type, id: id, zone: .default)
+        guard let identifier = Database<Self>.Row.ID(recordName: record.recordID.recordName, type: record.recordType, zone: .default) else {
+            return nil
+        }
         if (record["isDeleted"] as? NSNumber)?.boolValue == true {
             return Database<Self>.Row(id: identifier, json: nil, tag: nil)
         }
@@ -120,18 +120,12 @@ extension PublicCKServer {
 
     /// `record`'s system fields, such as its change tag, archived as the tag.
     static func tag(of record: CKRecord) -> Data {
-        let coder = NSKeyedArchiver(requiringSecureCoding: true)
-        record.encodeSystemFields(with: coder)
-        coder.finishEncoding()
-        return coder.encodedData
+        record.systemFields
     }
 
     /// The record whose system fields `tag` archives, with no fields of its own, or `nil` when it is not one.
     static func record(fromTag tag: Data) -> CKRecord? {
-        guard let coder = try? NSKeyedUnarchiver(forReadingFrom: tag) else { return nil }
-        coder.requiresSecureCoding = true
-        defer { coder.finishDecoding() }
-        return CKRecord(coder: coder)
+        CKRecord(systemFields: tag)
     }
 }
 #endif

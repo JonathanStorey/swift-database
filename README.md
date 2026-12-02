@@ -40,27 +40,30 @@ let observer = database.observe { transaction in   // until `observer` is releas
 ```
 
 `observe` hands every observer each committed transaction, in commit order: the identifiers it saved or removed, and
-its `author`, `nil` for the app or the server's type name. A handler runs once the database is free, so it may read
-it, and hops to the main actor itself to update the UI.
+its `author`, `nil` for the app or the server's type name. A handler runs after the write returns, on the database's
+own serial queue, so it may read and write the database, a writer never waits for it, and it hops to the main actor
+itself to update the UI.
 
 `Database<Server>` is generic over the server it syncs with, and `LocalDatabase` is `Database<Local>`, which never
 syncs. Every value lives in one SQLite file, `file: nil` keeps it in memory, and `Database.defaultFile` is
 `<Server>.sqlite` in a `Database` folder in Application Support.
 
-Each value is stored under its server's `Identifier`, written as JSON with sorted keys and no `null` fields, such as
-`{"id":"42","type":"Note"}`. The identifier's `type` and `zone` are indexed. Because a `nil` field reads the same as a
-missing one, an identifier type may gain optional fields without losing what is stored.
+Each value is stored under its `Row.ID`, its type's name, its `Identifiable.id` and its zone, written as JSON with sorted
+keys and no `null` fields, such as `{"id":"42","type":"Note"}`. Its `type` and `zone` are indexed. Because a `nil` zone
+reads the same as a missing one, a server may move from `DefaultZone` to an optional zone without losing what is
+stored.
 
 Each registered type's `JSONSchema` is kept in memory. A stored value the current type cannot decode is fetched as
 missing.
 
 ### Zones
 
-Every identifier has a `zone`, a group of values a server keeps, shares and removes together. Its type, `Zone`, decides
-how an app names one:
+Every value has a `zone`, a group of values a server keeps, shares and removes together. The server's `Zone` type
+decides how an app names one, and anything else the server needs in an address, such as a CloudKit zone's owner, goes
+inside it:
 
 - `DefaultZone`, an enum whose only case is `.default`, means a server without zones. It is stored as absent.
-- An optional zone, such as `String?`, has a default zone, `nil`. `Local` and `CouchSyncServer` use `RecordID<String?>`.
+- An optional zone, such as `String?`, has a default zone, `nil`. `Local` and `CouchSyncServer` use `String?`.
 - Any other zone, such as `String`, must always be named.
 
 Every call takes `in zone:`, and a database whose zone is `DefaultZone` or optional also has each call without it, for
@@ -101,7 +104,7 @@ A server conforms to `SyncableServer` and owns how it syncs. `sync()` calls `fet
 
 ```swift
 public protocol SyncableServer: Sendable {
-    associatedtype Identifier: DatabaseIdentifier
+    associatedtype Zone: Hashable & Codable & Sendable = DefaultZone
     associatedtype Token: Codable & Sendable = Never
 
     func start(session: Database<Self>.Session) async throws          // default: does nothing
@@ -113,17 +116,38 @@ let database = try Database(for: Note.self, server: NotesServer())
 try await database.sync()
 ```
 
-A `Session` is what a server sees of the database. The app never gets one. Each method is the database's own:
+A `Session` is what a server sees of the database. The app never gets one. It reads with `token(for:)`, `tokens()`,
+`pending()`, `fetch(pending:)` and `fetch(id:)`, and writes only through `transaction { batch in }`, which applies
+every operation in one SQLite transaction. Each operation is named for the columns of a stored row: `value` (the
+current JSON), `revert` (the difference back to the base, the last synced JSON) and `tag` (the server's version of
+that base).
 
-- `token()` is the token last saved, and `save(_ rows:through:)` saves a page of rows with the token that covers it,
-  together, so a sync that stops partway resumes where it left off. A row whose `json` is `nil` is a removal.
-- `pending()` is every change not yet confirmed, and `confirm(_ rows:)` confirms each row as it was sent, with the
-  server's new tag. A row the server leaves out stays pending and is sent again next sync.
-- `json(for:)` reads another stored value, such as to follow a relationship while sending.
-- `follow(account:)` removes everything when the signed-in account differs from the last one.
-- `follow(zones:)` removes each zone the last list had but the new one lacks. A zone never listed is never removed.
-- `remove(zone:)` removes a zone the server reports deleted, and `removeAll(keepingValues:)` handles a server whose
-  copy was wiped.
+| Operation | `value` | `revert` | `tag` | Used for |
+|---|---|---|---|---|
+| `merge(row:)` | merged | recomputed | row's | A row the server sent. Local edits merge on top. |
+| `rebase(row:)` | kept | recomputed | row's | A row the server accepted, as it was sent. |
+| `revert(id:)` | the base | `NULL` | kept | A change the server refused for good. |
+| `delete(id:)` | deleted | | | A row the server removed. |
+| `rebase(zone:)` | kept | from nothing | `NULL` | A zone the server lost, sent again as new. |
+| `delete(zone:)` | deleted | | | A zone the server removed. |
+| `rebaseAll()` | kept | from nothing | `NULL` | Everything the server lost, sent again as new. |
+| `deleteAll()` | deleted | | | Every row and token, such as after signing out. |
+| `save(error:for:)` | | | | The server's own bytes about a refusal, in the row's `error` column. |
+| `save(token:for:)` | | | | A token under a key, or none with `nil`. |
+
+A page and its token go in one transaction, so a sync that stops partway resumes where it left off. A row whose
+`json` is `nil` is a removal. A row the database hands a server carries its `revert`, read-only, whose paths name
+what changed since the last sync. `rebase(row:)` onto a row with neither JSON nor tag sends the value again as new. A
+transaction returns the rows it could not rebase, which stay pending. A server with one token leaves out the key.
+Any write but `save(error:for:)` clears a row's `error`, so a server can skip a refused row, which it reads in
+`Row.error`, until the app saves it again.
+
+```swift
+try session.transaction { batch in
+    for row in page { batch.merge(row: row) }
+    batch.save(token: cursor)
+}
+```
 
 A server converts between rows and its own format, such as `CKRecord`, itself.
 
@@ -134,12 +158,12 @@ its session to save what arrives between syncs, and call `session.observe` to he
 `DatabaseError.closed`.
 
 A server whose `Token` is `Never`, the default, has nothing to fetch or send, so `sync()` on its database does nothing.
-`Server.Zone` is shorthand for `Server.Identifier.Zone`, except in a `where` clause, which needs the full name.
 Overlapping calls to `sync()` share work: while one runs, every new call waits for the one run queued after it.
 
 ### CloudKit's public database
 
-`SwiftDatabaseCloudKit` includes `PublicCKServer`, whose `Entity` is `CKRecord`:
+`SwiftDatabaseCloudKit` includes `PublicCKServer`, which syncs a container's public database by querying each record
+type:
 
 ```swift
 import SwiftDatabaseCloudKit
@@ -151,6 +175,52 @@ try await database.sync()
 Each value is a record of its type's name, named `<type>:<id as JSON>`, with the value's JSON in a `json` field.
 Removals are kept as records with `isDeleted` set to `1`, since the public database never reports deletions. In the
 CloudKit Dashboard, mark `modificationDate` queryable and sortable for each record type.
+
+### Records with real fields
+
+`CKRecordEncoder` encodes a row as a record whose fields are the value's own top-level keys, typed from its schema:
+`Int64`, `Double`, `String`, `Bytes` and lists of them. A `Date` is a `Double` with `.deferredToDate`, the default,
+or a Date/Time field with `.timestamp`. A `Decimal` is a `String` of its exact text with `.string`, the default, or a
+`Double` with `.double`. Anything else, such as a nested object,
+goes in one `json` field. A row with a tag sets only the keys its `revert` names, so only what changed is sent:
+
+```swift
+let encoder = CKRecordEncoder(schemas: database.schemas)
+let record = encoder.encode(row: row)        // row.revert names what changed since the last sync
+
+let decoder = CKRecordDecoder(schemas: database.schemas)
+batch.merge(row: decoder.decode(record, in: zone)!)   // or decode(record) for a server without zones
+```
+
+`CKRecordDecoder` reads each field back in its natural form, a Date/Time as seconds since 2001, and adds the `json`
+field's entries for keys without a field. The schema turns an `Int64` `0` or `1` back into a `Bool` and a `String`
+back into a `Decimal`'s exact number. Nothing is checked, so another version's fields are read as they are.
+
+### iCloud with CKSyncEngine
+
+`SwiftDatabaseCloudKit` also includes `CKRecordServer`, which syncs the signed-in user's private and shared databases
+through two `CKSyncEngine`s, with zones, pushes and sharing:
+
+```swift
+import SwiftDatabaseCloudKit
+
+let server = CKRecordServer()
+let database = try Database(for: Note.self, server: server)
+try await database.start()                 // the engines sync on their own from here
+try database.save(note)                    // the user's own default zone, `SwiftDatabase`
+try database.save(note, in: CKRecordServer.ZoneID(name: "Work"))
+let share = try await server.share(zone: CKRecordServer.ZoneID(name: "Work"))   // for UICloudSharingController
+try await server.accept(metadata)          // a share another user sent: its zone arrives with them as `owner`
+server.status.isSending                    // observable progress, pending count, errors and refusals
+```
+
+Each value is a record named `<type>:<id as JSON>` in its zone, whose fields `CKRecordEncoder` writes, so a change
+sends only the keys that changed. Fields are not end-to-end encrypted, and a record over 1 MB is refused. The database's pending values are the list of what to send, so the engines are handed
+them again at each start, and at most a thousand at a time. A conflict merges with the server's record and sends
+again. Signing out or switching accounts removes everything, a zone removed on the server is removed here, and after
+an encrypted-data reset every value is sent again. The app needs the iCloud capability with CloudKit, the Remote
+notifications background mode, and `CKSharingSupported` in its Info.plist. CI only compiles it and tests its record
+mapping, since it needs a signed-in device.
 
 ### CouchDB
 
@@ -169,8 +239,8 @@ try await server.remove(zone: "work")   // on the server, and on every device at
 Each zone is its own CouchDB database: `swiftdb_default` for the default zone, and `swiftdb-` followed by the name in
 lowercase base32 for each named one. Each value is a document named `<type>:<id as JSON>`, with the value's JSON in a
 `json` field and its `_rev` as the tag, so an upload made against an older revision is refused and merged on the next
-sync. Each sync lists its databases with `follow(zones:)`, so one that disappears from the server is removed on every
-device, and the token holds each database's `last_seq`. CI runs two devices against a real CouchDB server on Linux.
+sync. Each database's `last_seq` is a token saved under its name, so a token whose database is no longer listed is a
+zone removed on the server, and it is removed on every device. CI runs two devices against a real CouchDB server on Linux.
 
 `Database` is a `Sendable` class whose calls are synchronous except `sync()`. A `Mutex` gives one caller at a time
 exclusive use of the connection, so it can be shared across threads and tasks.

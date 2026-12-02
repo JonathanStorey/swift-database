@@ -33,12 +33,17 @@ extension Connection {
     /// - `value`: the value encoded as JSON, or `NULL` for a deleted value whose deletion has not synced yet.
     /// - `revert`: the `JSONDifference` that takes `value` back to the last synced value, or `NULL` when in sync.
     /// - `tag`: optional opaque bytes, such as an eTag or sync metadata.
+    /// - `error`: optional opaque bytes the server saved about its last refusal, cleared by any other write.
     ///
     /// The identifier's `type` and `zone` are indexed, so a query on either reads only what it needs.
     func configure() throws(DatabaseError) {
         try execute("PRAGMA journal_mode = WAL")
         try execute("PRAGMA synchronous = NORMAL")
-        try execute(#"CREATE TABLE IF NOT EXISTS "values" (id TEXT PRIMARY KEY, value TEXT, revert TEXT, tag BLOB) STRICT, WITHOUT ROWID"#)
+        try execute(#"CREATE TABLE IF NOT EXISTS "values" (id TEXT PRIMARY KEY, value TEXT, revert TEXT, tag BLOB, error BLOB) STRICT, WITHOUT ROWID"#)
+        // A file made before the `error` column gains it.
+        if try execute(#"SELECT 1 FROM pragma_table_info('values') WHERE name = 'error'"#).isEmpty {
+            try execute(#"ALTER TABLE "values" ADD COLUMN error BLOB"#)
+        }
         try execute(#"CREATE INDEX IF NOT EXISTS values_type ON "values" (id ->> '$.type')"#)
         try execute(#"CREATE INDEX IF NOT EXISTS values_zone ON "values" (id -> '$.zone')"#)
         try execute(#"CREATE INDEX IF NOT EXISTS values_pending ON "values" (id) WHERE revert IS NOT NULL"#)

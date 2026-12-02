@@ -20,7 +20,7 @@ private struct Post: Codable, Identifiable {
 
 /// A server that records what it is sent and accepts all of it with `tag`, or none of it.
 private final class Uploader: SyncableServer {
-    typealias Identifier = RecordID<String?>
+    typealias Zone = String?
     typealias Token = Int
     typealias Row = Database<Uploader>.Row
 
@@ -49,7 +49,9 @@ private final class Uploader: SyncableServer {
         sent.withLock { $0 += rows }
         try inFlight.withLock { $0 }?()
         guard accepts else { return }
-        try session.confirm(rows.map { Row(id: $0.id, json: $0.json, tag: tag) })
+        try session.transaction { batch in
+            for row in rows { batch.rebase(row: Row(id: row.id, json: row.json, tag: tag)) }
+        }
     }
 }
 private extension Database {
@@ -127,7 +129,8 @@ struct SendTests {
         try database.remove(Note(id: "1", title: "A"))
         try await database.sync()
         let sent = try #require(server.sent.withLock { $0 }.first)
-        #expect(sent == Uploader.Row(id: RecordID<String?>(type: "Note", id: "1", zone: nil), json: nil, tag: Data([1])))
+        #expect(sent.id == Uploader.Row.ID(type: "Note", id: "1", zone: nil) && sent.json == nil && sent.tag == Data([1]))
+        #expect(sent.revert != nil, "A removal reverts to the synced value.")
         #expect(try database.stored("1") == nil)
     }
 
@@ -162,7 +165,9 @@ struct SendTests {
         let row = try #require(try database.stored("1"))
         #expect(row.value == nil)
         #expect(row.tag == "07")
-        #expect(try database.pending() == [Uploader.Row(id: RecordID<String?>(type: "Note", id: "1", zone: nil), json: nil, tag: Data([7]))])
+        let pending = try database.pending()
+        #expect(pending.map(\.id) == [Uploader.Row.ID(type: "Note", id: "1", zone: nil)])
+        #expect(pending.first?.json == nil && pending.first?.tag == Data([7]) && pending.first?.revert != nil)
     }
 
     @Test func aRecreationDuringARemovalsUploadIsSentAsNew() async throws {

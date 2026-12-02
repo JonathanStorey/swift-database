@@ -1,11 +1,12 @@
 import CSQLite
+import Dispatch
 public import Foundation
 import Synchronization
 public import Versioning
 
 /// A SQLite database that stores Swift values and syncs them with `Server`.
 ///
-/// Every value is kept in one file, under the JSON text of its server's `Identifier`. `LocalDatabase` never syncs.
+/// Every value is kept in one file, under the JSON text of its `Row.ID`. `LocalDatabase` never syncs.
 ///
 /// Every call is synchronous except `sync()`. A `Mutex` gives one caller at a time exclusive use of the connection,
 /// so a `Database` can be shared freely across threads and tasks.
@@ -21,8 +22,10 @@ public final class Database<Server: SyncableServer>: Sendable {
     public let server: Server
     /// The sync running, with the one queued after it.
     let runs = Mutex(Runs())
-    /// Each observer's handler, with the committed transactions waiting for them.
+    /// Each observer's handler, with how many committed transactions wait for them.
     let observers = Mutex(Observers())
+    /// The serial queue that hands committed transactions to observers, in order.
+    let delivery = DispatchQueue(label: "SwiftDatabase.observers")
     /// The server's start, once it has begun, until it fails.
     let started = Mutex<Task<Void, any Swift.Error>?>(nil)
 
@@ -99,16 +102,24 @@ extension Database {
 
     /// One stored value, as the database hands it to a server and a server hands it back.
     public struct Row: Identifiable, Sendable, Hashable {
-        public let id: Server.Identifier
+        public let id: ID
         /// The value encoded as JSON, or `nil` for a removal.
         public let json: Data?
         /// Opaque bytes from the server, such as an eTag or sync metadata, or `nil` when there are none.
         public let tag: Data?
+        /// Opaque bytes the server saved about its last refusal of this row, or `nil` when there is none. Any write
+        /// but the server's next `save(error:for:)` clears it.
+        public let error: Data?
+        /// The difference that takes `json` back to the last synced value, or `nil` when there is nothing to send,
+        /// or the row was built by a server. Its paths name what changed: a value never synced reverts to nothing, so
+        /// a difference at the root names every key.
+        public internal(set) var revert: JSONDifference?
 
-        public init(id: Server.Identifier, json: Data?, tag: Data?) {
+        public init(id: ID, json: Data?, tag: Data?, error: Data? = nil) {
             self.id = id
             self.json = json
             self.tag = tag
+            self.error = error
         }
     }
 

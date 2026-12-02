@@ -73,9 +73,7 @@ struct LocalDatabaseTests {
 
     @Test func aServerThatGainsZonesKeepsWhatWasStored() throws {
         /// The same server before it had zones.
-        struct Unzoned: SyncableServer {
-            typealias Identifier = RecordID<DefaultZone>
-        }
+        struct Unzoned: SyncableServer {}
         let before = try Database(for: [Note.self], server: Unzoned(), file: file)
         try before.save(Note(id: "1", title: "A"))
         try before.save(Note(id: "2", title: "B"), in: .default)
@@ -91,39 +89,23 @@ struct LocalDatabaseTests {
 
     @Test func anIdentifierWithAZoneThatMustBeNamedRequiresIt() throws {
         struct Named: SyncableServer {
-            typealias Identifier = RecordID<String>
+            typealias Zone = String
         }
+        struct Unzoned: SyncableServer {}
         let database = try Database(for: [Note.self], server: Named(), file: nil)
         try database.save(Note(id: "1", title: "A"), in: "work")
         #expect(try database.fetch(Note.self, id: "1", in: "work") == Note(id: "1", title: "A"))
         // A stored identifier without its zone cannot be read as this type.
-        #expect(RecordID<String>(text: #"{"id":"1","type":"Note"}"#) == nil)
-        #expect(RecordID<String?>(text: #"{"id":"1","type":"Note"}"#)?.zone == .some(nil))
-        #expect(RecordID<DefaultZone>(text: #"{"id":"1","type":"Note"}"#)?.zone == .default)
-        #expect(RecordID<DefaultZone>(text: #"{"id":"1","type":"Note","zone":"work"}"#) == nil)
+        #expect(Database<Named>.Row.ID(text: #"{"id":"1","type":"Note"}"#) == nil)
+        #expect(LocalDatabase.Row.ID(text: #"{"id":"1","type":"Note"}"#)?.zone == .some(nil))
+        #expect(Database<Unzoned>.Row.ID(text: #"{"id":"1","type":"Note"}"#)?.zone == .default)
+        #expect(Database<Unzoned>.Row.ID(text: #"{"id":"1","type":"Note","zone":"work"}"#) == nil)
     }
 
     @Test func aNullZoneWrittenByHandIsTheSameAsNone() throws {
-        /// An identifier that writes `"zone": null` instead of leaving it out.
-        struct Explicit: DatabaseIdentifier {
-            let type: String
-            let id: JSONRepresentation
-            let zone: String?
-
-            init(type: String, id: some Hashable & Codable & Sendable, zone: String?) {
-                self.type = type
-                self.id = try! JSONRepresentation(id)
-                self.zone = zone
-            }
-
-            func encode(to encoder: any Encoder) throws {
-                var container = encoder.container(keyedBy: CodingKeys.self)
-                try container.encode(type, forKey: .type)
-                try container.encode(id, forKey: .id)
-                try container.encode(zone, forKey: .zone)
-            }
-        }
-        #expect(Explicit(type: "Note", id: "1", zone: nil).text == RecordID<String?>(type: "Note", id: "1", zone: nil).text)
+        let id = try #require(LocalDatabase.Row.ID(text: #"{"id":"1","type":"Note","zone":null}"#))
+        #expect(id.text == LocalDatabase.Row.ID(type: "Note", id: "1", zone: nil).text)
+        #expect(id.text == #"{"id":"1","type":"Note"}"#)
     }
 
     @Test func aValueTheTypeCannotReadIsFetchedAsMissing() throws {
