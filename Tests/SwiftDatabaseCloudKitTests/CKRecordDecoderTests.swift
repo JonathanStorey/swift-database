@@ -35,7 +35,7 @@ struct CKRecordDecoderTests {
         #expect(row?.id == id)
         let decoded = try value(row)
         #expect(decoded.difference(from: try JSONRepresentation(item)).isEmpty, "\(decoded)")
-        #expect(try JSONDecoder().decode(Item.self, from: try #require(row?.json)).isOn == true)
+        #expect(try JSONDecoder().decode(Item.self, from: try #require(row?.json)) == item, "The value comes back equal to the one encoded.")
     }
 
     @Test func theTagRestoresTheRecord() throws {
