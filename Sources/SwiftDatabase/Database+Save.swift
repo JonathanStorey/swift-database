@@ -623,8 +623,18 @@ private extension JSONRepresentation {
         self = value
     }
 
-    /// The text stored for this value: `NULL` for a deletion.
-    var storedText: String? { self == .null ? nil : description }
+    /// The text stored for this value, with every object's keys sorted so equal values store the same text on every
+    /// device: `NULL` for a deletion.
+    var storedText: String? { self == .null ? nil : sortingKeys.description }
+
+    /// This value with every object's keys sorted, at every depth.
+    var sortingKeys: JSONRepresentation {
+        switch self {
+        case .array(let elements): .array(elements.map(\.sortingKeys))
+        case .object(let object): .object(object.map { (key: $0.key, value: $0.value.sortingKeys) }.sorted { $0.key < $1.key })
+        default: self
+        }
+    }
 
     /// This object with each top-level key of `stored` that `schema` does not declare and this object lacks.
     ///

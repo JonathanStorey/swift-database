@@ -8,8 +8,11 @@ import Testing
 
 extension CKRecordEncoderTests.Item: Identifiable {}
 
-/// A server that keeps records in memory, sent and fetched through `CKRecordEncoder` and `CKRecordDecoder`, so a
+/// A server that keeps records in memory, sent through `CKRecordEncoder` and fetched through `CKRecordDecoder`, so a
 /// value travels through a `CKRecord` on its way between databases.
+///
+/// Like CloudKit, it saves only the fields a record changed onto the record it holds, and a value is confirmed as it
+/// was sent, as `CKRecordServer` confirms it.
 final class RecordCloud: SyncableServer {
     typealias Zone = String?
     typealias Token = Int
@@ -19,19 +22,26 @@ final class RecordCloud: SyncableServer {
 
     func fetchChanges(into session: Database<RecordCloud>.Session) async throws {
         let decoder = CKRecordDecoder(schemas: session.schemas)
-        let rows: [Database<RecordCloud>.Row] = records.withLock { Array($0.values) }.compactMap { decoder.decode($0, in: nil) }
+        let rows: [Database<RecordCloud>.Row] = records.withLock { $0.values.compactMap { decoder.decode($0, in: nil) } }
         try session.transaction { batch in
             for row in rows { batch.merge(row: row) }
         }
     }
 
     func sendChanges(from session: Database<RecordCloud>.Session) async throws {
-        let encoder = CKRecordEncoder(schemas: session.schemas), decoder = CKRecordDecoder(schemas: session.schemas)
+        let encoder = CKRecordEncoder(schemas: session.schemas)
         var accepted: [Database<RecordCloud>.Row] = []
         for row in try session.pending() where row.json != nil {
-            let record = encoder.encode(row: row)
-            records.withLock { $0[record.recordID.recordName] = record }
-            if let sent: Database<RecordCloud>.Row = decoder.decode(record, in: nil) { accepted.append(sent) }
+            let sent = encoder.encode(row: row)
+            let tag = records.withLock { records in
+                guard let saved = records[sent.recordID.recordName] else {
+                    records[sent.recordID.recordName] = sent
+                    return sent.systemFields
+                }
+                for key in sent.changedKeys() { saved[key] = sent[key] }
+                return saved.systemFields
+            }
+            accepted.append(Database<RecordCloud>.Row(id: row.id, json: row.json, tag: tag))
         }
         try session.transaction { batch in
             for row in accepted { batch.rebase(row: row) }
@@ -66,6 +76,9 @@ struct CKRecordRoundTripTests {
         #expect(after.revert == nil, "Nothing is left to send.")
         #expect(changes.withLock { $0 } == 0, "Confirming the value as sent changes nothing the app can see.")
         #expect(try database.fetch(CKRecordEncoderTests.Item.self, id: "42") == item)
+
+        try await database.sync()
+        #expect(try stored(database) == after, "Fetching its own record back, read by the decoder, changes nothing.")
     }
 
     @Test func anotherDeviceStoresTheSameText() async throws {
@@ -95,6 +108,10 @@ struct CKRecordRoundTripTests {
         #expect(Set(record.changedKeys()) == ["title"], "Only the edited key is sent.")
         #expect(try stored(database).revert == nil)
         #expect(try database.fetch(CKRecordEncoderTests.Item.self, id: "42") == edited)
+
+        let receiver = try Database(for: [CKRecordEncoderTests.Item.self], server: cloud, file: nil)
+        try await receiver.sync()
+        #expect(try stored(receiver).value == stored(database).value, "The edited record reads back whole on another device.")
     }
 }
 #endif
