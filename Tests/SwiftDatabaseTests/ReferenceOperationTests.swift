@@ -15,7 +15,8 @@ private struct Memo: Codable, Equatable, Identifiable {
     @Reference(to: Folder.self, .deleteSelf) var archiveID: Folder.ID?
 }
 
-/// `save(_:to:at:)` and `remove(_:from:at:)`, the only ways the app sets or clears a reference.
+/// `save(_:to:at:)` and `remove(_:from:at:)`, on the database and on a transaction's batch, the only ways the app
+/// sets or clears a reference.
 struct ReferenceOperationTests {
     fileprivate let work = Folder(id: "F1")
     fileprivate let home = Folder(id: "F2")
@@ -107,5 +108,35 @@ struct ReferenceOperationTests {
         try database.save(Memo(id: "m1", title: "T"), to: home, at: \.archiveID)
         try database.remove(home)
         #expect(try database.fetch(Memo.self, id: "m1") == nil, "Removing the target removes a .deleteSelf holder.")
+    }
+
+    @Test func aNewTargetAndItsReferenceSaveTogetherInATransaction() throws {
+        let database = try open()
+        let travel = Folder(id: "F3")
+        try database.transaction { batch in
+            batch.save(travel)
+            try batch.save(Memo(id: "m1", title: "T"), to: travel, at: \.folderID)
+        }
+        #expect(try stored(in: database).folderID == "F3")
+    }
+
+    @Test func aMissingTargetSavesNothingInTheTransaction() throws {
+        let database = try open()
+        #expect(throws: DatabaseError.self) {
+            try database.transaction { batch in
+                batch.save(Memo(id: "m2", title: "Other"))
+                try batch.save(Memo(id: "m1", title: "T"), to: Folder(id: "missing"), at: \.folderID)
+            }
+        }
+        #expect(try database.fetch(Memo.self, id: "m2") == nil)
+    }
+
+    @Test func aTransactionCanRemoveAReference() throws {
+        let database = try open()
+        try database.save(Memo(id: "m1", title: "T"), to: work, at: \.folderID)
+        try database.transaction { batch in
+            try batch.remove(Memo(id: "m1", title: "T"), from: work, at: \.folderID)
+        }
+        #expect(try stored(in: database).folderID == nil)
     }
 }
