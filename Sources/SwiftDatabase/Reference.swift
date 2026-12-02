@@ -7,6 +7,7 @@ public import Versioning
 ///     var id: UUID
 ///     @Reference(to: Folder.self) var folderID: Folder.ID?                 // cleared when the folder is removed
 ///     @Reference(to: Project.self, .deleteSelf) var projectID: Project.ID?  // removed with its project
+///     @Reference(to: Album.self, .parent) var albumID: Album.ID?           // shared with its album in CloudKit
 /// }
 /// ```
 ///
@@ -81,6 +82,20 @@ public struct Nullify: ReferenceAction, Hashable {
 public struct DeleteSelf: ReferenceAction, Hashable {
     public init() {}
     public static var annotations: Set<JSONAnnotation> { [.keyword("delete-self")] }
+}
+
+/// The target is the record's parent in CloudKit, which shares a record together with every record whose parent
+/// points at it. Otherwise it acts as `.nullify`, as CloudKit's parent does: removing the target clears the reference.
+///
+/// A value has at most one parent, and a list cannot hold one, which the CloudKit encoder checks.
+public struct Parent: ReferenceAction, Hashable {
+    public init() {}
+    public static var annotations: Set<JSONAnnotation> { [.keyword("parent")] }
+}
+
+extension ReferenceAction where Self == Parent {
+    /// Makes the target the record's parent in CloudKit, and clears the reference when the target is removed.
+    public static var parent: Parent { Parent() }
 }
 
 extension ReferenceAction where Self == Nullify {

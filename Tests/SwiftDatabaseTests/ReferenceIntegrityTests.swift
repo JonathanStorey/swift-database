@@ -14,6 +14,12 @@ private struct Widget: Codable, Identifiable {
     @Reference(to: Bin.self) var binID: Bin.ID?
 }
 
+/// Shared with its bin in CloudKit, and otherwise cleared like nullify.
+private struct Tray: Codable, Identifiable {
+    var id: String
+    @Reference(to: Bin.self, .parent) var binID: Bin.ID?
+}
+
 private struct Pallet: Codable, Identifiable {
     var id: String
 }
@@ -50,7 +56,7 @@ private struct Kit: Codable, Identifiable {
 /// reference's action.
 struct ReferenceIntegrityTests {
     func open() throws -> LocalDatabase {
-        try LocalDatabase(for: [Bin.self, Widget.self, Pallet.self, Gadget.self, Cog.self, Sticker.self, Jar.self, Kit.self], file: nil)
+        try LocalDatabase(for: [Bin.self, Widget.self, Tray.self, Pallet.self, Gadget.self, Cog.self, Sticker.self, Jar.self, Kit.self], file: nil)
     }
 
     /// `text` as a JSON object, as the server sends it.
@@ -86,6 +92,14 @@ struct ReferenceIntegrityTests {
         let widget = try database.row("w1")
         #expect(widget.value == json(#"{"id":"w1","name":"N"}"#))
         #expect(widget.revert != nil, "The cleared reference is a change to send.")
+    }
+
+    @Test func removingAParentClearsTheReferenceAsCloudKitDoes() throws {
+        let database = try open()
+        try database.receive(json(#"{"id":"b1"}"#), type: "Bin", id: "b1")
+        try database.receive(json(#"{"binID":"b1","id":"t1"}"#), type: "Tray", id: "t1")
+        try database.remove(Bin.self, id: "b1")
+        #expect(try database.row("t1").value == json(#"{"id":"t1"}"#), "The child stays.")
     }
 
     @Test func removingATargetRemovesDeleteSelfHoldersDownTheChain() throws {
