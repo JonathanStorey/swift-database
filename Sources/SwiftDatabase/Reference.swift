@@ -53,16 +53,16 @@ public struct Reference<Target: Identifiable, Action: ReferenceAction>: Sendable
         Action.annotations.union([.keyword("reference", values: [String(describing: Target.self)])])
     }
 
-    /// The type, id and zone of a referenced value.
-    public struct Address: Hashable, Sendable {
-        /// The target's id.
-        public let id: Target.ID
-        /// The target's zone, as `Row.ID` stores it.
-        let zone: JSONRepresentation
-    }
+    /// The address of the target.
+    public typealias ID = ReferenceID<Target>
+}
 
-    /// The address of a `Target`, the same type whatever a reference's action.
-    public typealias ID = Reference<Target, Nullify>.Address
+/// The type, id and zone of a value of `Target`, such as one a `Reference` points at, to hand to a view.
+public struct ReferenceID<Target: Identifiable>: Hashable, Sendable where Target.ID: Codable & Sendable {
+    /// The target's id.
+    public let id: Target.ID
+    /// The target's zone, as `Row.ID` stores it.
+    let zone: JSONRepresentation
 }
 
 /// What happens to a value holding a `Reference` when the app removes its target.

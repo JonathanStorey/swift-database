@@ -96,11 +96,12 @@ struct ReferenceTests {
         let home = try #require(try database.fetch(Page.self, id: "1"))
         #expect(home.$folderID?.zone == .null, "The default zone is stored as null.")
         #expect(home.$folderID != work.$folderID, "Two zones, two addresses.")
-        #expect(home.$folderID == Reference<Folder, Nullify>.ID(id: "F1", zone: .null))
+        #expect(home.$folderID == ReferenceID<Folder>(id: "F1", zone: .null))
     }
 
     @Test func everyActionSharesOneAddressType() {
-        #expect(Reference<Project, DeleteSelf>.ID.self == Reference<Project, Nullify>.ID.self)
+        #expect(Reference<Project, DeleteSelf>.ID.self == ReferenceID<Project>.self)
+        #expect(Reference<Project, Nullify>.ID.self == ReferenceID<Project>.self)
     }
 
     @Test func aNestedReferenceThrows() {
