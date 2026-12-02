@@ -80,6 +80,13 @@ struct CKRecordEncoderTests {
         #expect(record["created"] as? Date == Date(timeIntervalSinceReferenceDate: 812_345_678.25))
     }
 
+    @Test func doubleWritesADecimalAsADouble() throws {
+        var encoder = try encoder()
+        encoder.decimalEncodingStrategy = .double
+        let record = encoder.encode(row: Row(id: id, json: try JSONEncoder().encode(item), tag: nil))
+        #expect(record["price"] as? Double == 0.1)
+    }
+
     @Test func keysWithoutAFieldGoInJSON() throws {
         let json = Data(#"{"id":"42","title":"A","extra":true,"_hidden":1,"recordName":"x","json":"y"}"#.utf8)
         let record = try encoder().encode(row: Row(id: id, json: json, tag: nil))

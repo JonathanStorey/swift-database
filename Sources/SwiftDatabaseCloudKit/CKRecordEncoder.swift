@@ -15,7 +15,7 @@ public import Versioning
 /// | `integer`, including `Int` raw-value enums | `Int64` |
 /// | `number` | `Double` |
 /// | `number(format: .date)`, a `Date` | `Double`, or Date/Time with `.timestamp` |
-/// | `number(format: .decimal)`, a `Decimal` | `String`, its exact text |
+/// | `number(format: .decimal)`, a `Decimal` | `String` of its exact text, or `Double` with `.double` |
 /// | `string`, including `UUID`, `URL` and `String` raw-value enums | `String` |
 /// | `string(format: .base64)`, `Data` | `Bytes` |
 /// | `array` or `set` of any of the above | a list of that type |
@@ -36,8 +36,18 @@ public struct CKRecordEncoder: Sendable {
         case timestamp
     }
 
+    /// How a `Decimal`, a number whose schema format is `.decimal`, is written. CloudKit has no decimal type.
+    public enum DecimalEncodingStrategy: Sendable {
+        /// As a `String` of its exact text, such as `0.1`, so it round-trips exactly. CloudKit compares it as text.
+        case string
+        /// As a `Double`, which CloudKit can sort and query, rounded to about 15 significant digits.
+        case double
+    }
+
     /// How a `Date` is written. The default, `.deferredToDate`, round-trips exactly.
     public var dateEncodingStrategy: DateEncodingStrategy = .deferredToDate
+    /// How a `Decimal` is written. The default, `.string`, round-trips exactly.
+    public var decimalEncodingStrategy: DecimalEncodingStrategy = .string
     /// Each registered type's schema, by type name, such as a database's `schemas`.
     public let schemas: [String: JSONSchema]
 
@@ -132,7 +142,7 @@ private extension CKRecordEncoder {
             (Int64(text) ?? Double(text).flatMap { Int64(exactly: $0) }).map { NSNumber(value: $0) }
         case (.number(.some(.date)), .number(let text)) where dateEncodingStrategy == .timestamp:
             Double(text).map { NSDate(timeIntervalSinceReferenceDate: $0) }
-        case (.number(.some(.decimal)), .number(let text)):
+        case (.number(.some(.decimal)), .number(let text)) where decimalEncodingStrategy == .string:
             text as NSString
         case (.number, .number(let text)):
             Double(text).map { NSNumber(value: $0) }

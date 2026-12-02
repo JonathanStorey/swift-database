@@ -179,8 +179,9 @@ CloudKit Dashboard, mark `modificationDate` queryable and sortable for each reco
 ### Records with real fields
 
 `CKRecordEncoder` encodes a row as a record whose fields are the value's own top-level keys, typed from its schema:
-`Int64`, `Double`, `String`, `Bytes` and lists of them. A `Decimal` keeps its exact text, and a `Date` is a `Double`
-with `.deferredToDate`, the default, or a Date/Time field with `.timestamp`. Anything else, such as a nested object,
+`Int64`, `Double`, `String`, `Bytes` and lists of them. A `Date` is a `Double` with `.deferredToDate`, the default,
+or a Date/Time field with `.timestamp`. A `Decimal` is a `String` of its exact text with `.string`, the default, or a
+`Double` with `.double`. Anything else, such as a nested object,
 goes in one `json` field. A row with a tag sets only the keys its `revert` names, so only what changed is sent:
 
 ```swift
