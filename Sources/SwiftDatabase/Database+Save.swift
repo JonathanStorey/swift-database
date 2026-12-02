@@ -102,7 +102,7 @@ extension Database {
     ///   `SQLITE_CONSTRAINT` when `reference` is not stored in `zone`.
     public func save<T: Codable & Identifiable, Target: Identifiable>(_ value: T, to reference: Target, at keyPath: KeyPath<T, Target.ID?>, in zone: Server.Zone) throws(Error)
     where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-        let key = try referenceKey(keyPath)
+        let key = try referenceKey(keyPath, to: Target.self)
         let row = Row(value, zone: zone)
         let target = Row.ID(type: String(describing: Target.self), id: reference.id, zone: zone)
         try write(by: nil) { (connection, ids) throws(Error) in
@@ -125,7 +125,7 @@ extension Database {
     /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `keyPath` is not a `@Reference` to `Target`.
     public func remove<T: Codable & Identifiable, Target: Identifiable>(_ value: T, from reference: Target, at keyPath: KeyPath<T, Target.ID?>, in zone: Server.Zone) throws(Error)
     where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-        let key = try referenceKey(keyPath)
+        let key = try referenceKey(keyPath, to: Target.self)
         let holder = Row.ID(type: String(describing: T.self), id: value.id, zone: zone)
         let target = Row.ID(type: String(describing: Target.self), id: reference.id, zone: zone)
         try write(by: nil) { (connection, ids) throws(Error) in
@@ -831,11 +831,11 @@ extension Database {
 }
 
 private extension Database {
-    /// The JSON key of the top-level `@Reference` to `Target` that `keyPath` reads, found by reading it on a
+    /// The JSON key of the top-level `@Reference` to `target` that `keyPath` reads, found by reading it on a
     /// placeholder whose every id is unique.
     ///
     /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `T` is not registered or `keyPath` is not such a reference.
-    func referenceKey<T: Decodable, Target: Identifiable>(_ keyPath: KeyPath<T, Target.ID?>) throws(Error) -> String where Target.ID: Codable {
+    func referenceKey<T: Decodable, Target: Identifiable>(_ keyPath: KeyPath<T, Target.ID?>, to target: Target.Type) throws(Error) -> String where Target.ID: Codable {
         let marker = JSONAnnotation.keyword("reference", values: [String(describing: Target.self)])
         guard let recorded = try? JSONSchema.placeholder(for: T.self), let id = recorded.value[keyPath: keyPath],
               let json = try? JSONRepresentation(id), let path = recorded.scalars[json], path.count == 1,
