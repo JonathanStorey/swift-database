@@ -60,7 +60,7 @@ struct ReferenceOperationTests {
     @Test func savingToAnotherTargetReplacesTheReference() throws {
         let database = try open()
         try database.save(Memo(id: "m1", title: "T"), to: work, at: \.folderID)
-        try database.save(memo(in: database), to: home, at: \.folderID)
+        try database.save(stored(in: database), to: home, at: \.folderID)
         #expect(try stored(in: database).folderID == "F2")
     }
 
@@ -98,7 +98,7 @@ struct ReferenceOperationTests {
     @Test func removingFromAnotherTargetDoesNothing() throws {
         let database = try open()
         try database.save(Memo(id: "m1", title: "T"), to: work, at: \.folderID)
-        try database.remove(memo(in: database), from: home, at: \.folderID)
+        try database.remove(stored(in: database), from: home, at: \.folderID)
         #expect(try stored(in: database).folderID == "F1")
     }
 
