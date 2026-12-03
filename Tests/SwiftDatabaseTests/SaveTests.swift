@@ -309,15 +309,6 @@ struct SaveTests {
         #expect(try database.pending().isEmpty)
     }
 
-    @Test func aServerValueMissingADeclaredKeyReplacesLocalChanges() throws {
-        let database = try LocalDatabase(for: [Post.self], file: nil)
-        try database.seed(synced: #"{"id":"1","title":"A","views":10}"#, local: #"{"id":"1","title":"B","views":10}"#, type: "Post")
-        try database.save(server: [server(#"{"id":"1","title":"A"}"#, type: "Post", tag: tag)])
-        let row = try database.row("1")
-        #expect(row.value == json(#"{"id":"1","title":"A"}"#))
-        #expect(row.revert == nil)
-    }
-
     @Test func aServerValueOfAnotherShapeReplacesALocalDeletion() throws {
         let database = try LocalDatabase(for: [Post.self], file: nil)
         try database.seed(synced: #"{"id":"1","title":"A","views":10}"#, local: nil, type: "Post")

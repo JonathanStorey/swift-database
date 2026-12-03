@@ -14,6 +14,9 @@ public final class Database<Server: SyncableServer>: Sendable {
     let connection: Mutex<Connection>
     /// The schema of each registered type, keyed by type name, such as `"Note"`.
     public let schemas: [String: JSONSchema]
+    /// The schema of each registered type with every property allowed to be missing, keyed by type name. An older
+    /// version may never have written a property, so a value outside it is a newer version's.
+    let olderSchemas: [String: JSONSchema]
     /// The schema of each registered type as the server describes it, keyed by type name.
     let serverSchemas: [String: Server.Schema]
     /// Each registered type's merge, keyed by type name. It knows the type's schema, its `Mergeable` values
@@ -30,6 +33,7 @@ public final class Database<Server: SyncableServer>: Sendable {
     /// Whether the asset folder goes away with the database, as an in-memory database's does.
     let removesAssets: Bool
     let strategy = Mutex(KeepMerge<JSONRepresentation>.ours)
+    let kinds = Mutex<JSONDefaults>([.booleans, .numbers, .strings, .collections])
     /// The server values sync with.
     public let server: Server
     /// The sync running, with the one queued after it.
@@ -46,11 +50,13 @@ public final class Database<Server: SyncableServer>: Sendable {
     /// Asset files live in `<file>.assets` beside it. A type with an `@Asset` or a `@Reference` below its top level
     /// throws, since no server can send it as a file or a reference.
     ///
-    /// Schemas live only in memory. A stored value the current type cannot decode is fetched as missing. A type the
-    /// server refuses in `schema(for:)` throws.
+    /// Schemas live only in memory. A key an older version never wrote is filled as `defaults` says, and a stored
+    /// value the current type still cannot decode is fetched as missing. A type the server refuses in `schema(for:)`
+    /// throws.
     public init(for types: [any Codable.Type], server: Server, file: URL?) throws(Error) {
         self.server = server
         schemas = try types.schemas { type in try JSONSchema(for: type) }
+        olderSchemas = schemas.mapValues(\.allowingMissingKeys)
         serverSchemas = try types.schemas(server.schema(for:))
         merges = types.merges()
         assetKeys = try schemas.assetKeys()
@@ -128,6 +134,17 @@ extension Database {
         set { strategy.withLock { $0 = newValue } }
     }
 
+    /// The kinds of property `fetch` fills when a stored value lacks its key, as a value saved by an older version
+    /// does.
+    ///
+    /// It starts as `[.booleans, .numbers, .strings, .collections]`. A type that conforms to `JSONDefaultable`
+    /// supplies its own default, even when this is empty. A value that lacks a key nothing fills is fetched as
+    /// missing.
+    public var defaults: JSONDefaults {
+        get { kinds.withLock { $0 } }
+        set { kinds.withLock { $0 = newValue } }
+    }
+
     /// One stored value, as the database hands it to a server and a server hands it back.
     public struct Row: Identifiable, Sendable, Hashable {
         public let id: ID
@@ -168,6 +185,22 @@ extension DatabaseError {
     init(code: Int32, handle: OpaquePointer?) {
         let text: UnsafePointer<CChar>? = if let handle { sqlite3_errmsg(handle) } else { sqlite3_errstr(code) }
         self.init(code: code, message: text.map { String(cString: $0) } ?? "")
+    }
+}
+
+private extension JSONSchema {
+    /// This schema with every object property allowed to be missing, at every level.
+    var allowingMissingKeys: JSONSchema {
+        switch self {
+        case .annotated(let schema, let annotations): .annotated(schema.allowingMissingKeys, annotations)
+        case .optional(let wrapped): .optional(wrapped.allowingMissingKeys)
+        case .array(let items): .array(items.allowingMissingKeys)
+        case .set(let items): .set(items.allowingMissingKeys)
+        case .dictionary(let values): .dictionary(values.allowingMissingKeys)
+        case .object(let properties, let title):
+            .object(properties.map { (key: $0.key, value: JSONSchema.optional($0.value.allowingMissingKeys)) }, title: title)
+        default: self
+        }
     }
 }
 

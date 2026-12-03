@@ -52,6 +52,25 @@ stored.
 Each registered type's `JSONSchema` is kept in memory. A stored value the current type cannot decode is fetched as
 missing.
 
+### Older values
+
+A value saved by an older version lacks the keys of properties added since. `fetch` fills each one with an empty
+value of the kinds `defaults` names, which starts as `[.booleans, .numbers, .strings, .collections]`: `false`, `0`,
+`""`, `[]` or `[:]`. A type that conforms to `JSONDefaultable` supplies its own default, even when `defaults` is empty,
+which suits an enum or a struct:
+
+```swift
+enum Priority: String, Codable, JSONDefaultable {
+    case low, high
+    static var defaultValue: Priority { .low }
+}
+
+database.defaults = [.booleans, .numbers, .strings, .collections, .dates]   // also Date.distantPast
+```
+
+A value with a missing key that nothing fills is fetched as missing. Only a missing key is filled: a key holding
+another type, a required `null` and an unknown enum case still fail, since a newer version wrote them.
+
 ### Zones
 
 Every value has a `zone`, a group of values a server keeps, shares and removes together. The server's `Zone` type
@@ -84,14 +103,14 @@ Only SQLite errors throw. Everything else is handled and logged:
 
 - A body that is not a JSON object is ignored. From a server, its tag is still kept, so the next upload does not
   conflict.
-- A server value the registered type cannot read, with a declared key of another type or missing, such as an older or
-  newer version's, is saved as sent and replaces unsynced local changes, so an app never uploads its own shape over
-  another version's. Keys the type does not declare never stop a merge.
+- A server value with a declared key of another type, such as a newer version's, is saved as sent and replaces
+  unsynced local changes, so an app never uploads its own shape over it. A value missing declared keys is an older
+  version's, and keys the type does not declare are a newer version's additions, so neither stops a merge.
 - Stored data that cannot be read gives way: the server's value wins, and an app edit is saved as new.
 - An app insert keeps top-level keys its registered type does not declare, so an older app never removes a newer
   version's data.
-- An app insert over a synced value its registered type cannot read is ignored, so an app never uploads its own shape
-  over another version's. A deletion still applies.
+- An app insert over a synced value with a declared key of another type is ignored, so an app never uploads its own
+  shape over a newer version's. An insert over an older version's value is saved, and a deletion always applies.
 
 ### Syncing
 
