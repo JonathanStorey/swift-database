@@ -10,7 +10,6 @@ An easy-to-use SQLite wrapper for storing Swift structs, built for Swift 6 stric
 
 ```swift
 .product(name: "SwiftDatabase", package: "swift-database"),
-.product(name: "SwiftDatabaseCloudKit", package: "swift-database"),   // optional, for CloudKit
 .product(name: "SwiftDatabaseCouchDB", package: "swift-database"),    // optional, for CouchDB
 ```
 
@@ -157,67 +156,11 @@ its session to save what arrives between syncs, and call `session.observe` to he
 A server whose `Token` is `Never`, the default, has nothing to fetch or send, so `sync()` on its database does nothing.
 Overlapping calls to `sync()` share work: while one runs, every new call waits for the one run queued after it.
 
-### CloudKit's public database
+### CloudKit
 
-`SwiftDatabaseCloudKit` includes `PublicCKServer`, which syncs a container's public database by querying each record
-type:
-
-```swift
-import SwiftDatabaseCloudKit
-
-let database = try Database(for: Note.self, server: PublicCKServer())
-try await database.sync()
-```
-
-Each value is a record of its type's name, named `<type>:<id as JSON>`, with the value's JSON in a `json` field.
-Removals are kept as records with `isDeleted` set to `1`, since the public database never reports deletions. In the
-CloudKit Dashboard, mark `modificationDate` queryable and sortable for each record type.
-
-### Records with real fields
-
-`CKRecordEncoder` encodes a row as a record whose fields are the value's own top-level keys, typed from its schema:
-`Int64`, `Double`, `String`, `Bytes` and lists of them. A `Date` is a `Double` with `.deferredToDate`, the default,
-or a Date/Time field with `.timestamp`. A `Decimal` is a `String` of its exact text with `.string`, the default, or a
-`Double` with `.double`. Anything else, such as a nested object,
-goes in one `json` field. A row with a tag sets only the keys its `revert` names, so only what changed is sent:
-
-```swift
-let encoder = CKRecordEncoder(schemas: database.schemas)
-let record = encoder.encode(row: row)        // row.revert names what changed since the last sync
-
-let decoder = CKRecordDecoder(schemas: database.schemas)
-batch.merge(row: decoder.decode(record, in: zone)!)   // or decode(record) for a server without zones
-```
-
-`CKRecordDecoder` reads each field back in its natural form, a Date/Time as seconds since 2001, and adds the `json`
-field's entries for keys without a field. The schema turns an `Int64` `0` or `1` back into a `Bool` and a `String`
-back into a `Decimal`'s exact number. Nothing is checked, so another version's fields are read as they are.
-
-### iCloud with CKSyncEngine
-
-`SwiftDatabaseCloudKit` also includes `CKRecordServer`, which syncs the signed-in user's private and shared databases
-through two `CKSyncEngine`s, with zones, pushes and sharing:
-
-```swift
-import SwiftDatabaseCloudKit
-
-let server = CKRecordServer()
-let database = try Database(for: Note.self, server: server)
-try await database.start()                 // the engines sync on their own from here
-try database.transaction { $0.insert(note) }   // the user's own default zone, `SwiftDatabase`
-try database.transaction { $0.insert(note, in: CKRecordServer.ZoneID(name: "Work")) }
-let share = try await server.share(zone: CKRecordServer.ZoneID(name: "Work"))   // for UICloudSharingController
-try await server.accept(metadata)          // a share another user sent: its zone arrives with them as `owner`
-server.status.isSending                    // observable progress, pending count, errors and refusals
-```
-
-Each value is a record named `<type>:<id as JSON>` in its zone, whose fields `CKRecordEncoder` writes, so a change
-sends only the keys that changed. Fields are not end-to-end encrypted, and a record over 1 MB is refused. The database's pending values are the list of what to send, so the engines are handed
-them again at each start, and at most a thousand at a time. A conflict merges with the server's record and sends
-again. Signing out or switching accounts removes everything, a zone removed on the server is removed here, and after
-an encrypted-data reset every value is sent again. The app needs the iCloud capability with CloudKit, the Remote
-notifications background mode, and `CKSharingSupported` in its Info.plist. CI only compiles it and tests its record
-mapping, since it needs a signed-in device.
+CloudKit lives in its own package, [swift-record](https://github.com/JonathanStorey/swift-record), whose
+`CKRecordServer` syncs the user's private and shared iCloud databases through `CKSyncEngine`, with zones and sharing,
+and whose `CKRecordEncoder` and `CKRecordDecoder` turn values into records with real fields.
 
 ### CouchDB
 
