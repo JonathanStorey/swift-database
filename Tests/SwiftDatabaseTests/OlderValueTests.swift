@@ -18,7 +18,7 @@ private struct Checklist: Codable, Identifiable {
     var chores: [Chore]
 }
 
-private enum Mood: String, Codable { case calm, busy }
+private enum Mood: String, Codable, CaseIterable { case calm, busy }
 
 /// A type that gained an enum no kind fills.
 private struct Entry: Codable, Identifiable {
@@ -26,7 +26,7 @@ private struct Entry: Codable, Identifiable {
     var mood: Mood
 }
 
-private enum Priority: String, Codable, JSONDefaultable {
+private enum Priority: String, Codable, CaseIterable, JSONDefaultable {
     case low, high
     static var defaultValue: Priority { .low }
 }
