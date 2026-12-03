@@ -49,6 +49,19 @@ struct DatabaseTests {
         #expect(database.schemas.keys.sorted() == ["Item"])
     }
 
+    @Test func twoTypesWithOneNameThrow() {
+        let error = #expect(throws: DatabaseError.self) {
+            try LocalDatabase(for: [V1.Item.self, V2.Item.self], file: nil)
+        }
+        #expect(error?.code == SQLITE_MISUSE)
+        #expect(error?.message.hasSuffix("V1.Item and SwiftDatabaseTests.V2.Item are both named Item.") == true, "\(String(describing: error))")
+    }
+
+    @Test func oneTypeRegisteredTwiceOpens() throws {
+        let database = try LocalDatabase(for: [V1.Item.self, V1.Item.self], file: nil)
+        #expect(database.schemas.keys.sorted() == ["Item"])
+    }
+
     @Test func createsTheValuesTableAndItsIndexes() throws {
         let database = try LocalDatabase(for: [], file: nil)
         #expect(try database.execute(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#) == [["id"], ["value"], ["revert"], ["tag"], ["error"]])

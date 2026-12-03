@@ -52,7 +52,7 @@ public final class Database<Server: SyncableServer>: Sendable {
     ///
     /// Schemas live only in memory. A key an older version never wrote is filled as `defaults` says, and a stored
     /// value the current type still cannot decode is fetched as missing. A type the server refuses in `schema(for:)`
-    /// throws.
+    /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`.
     public init(for types: [any Codable.Type], server: Server, file: URL?) throws(Error) {
         self.server = server
         schemas = try types.schemas { type in try JSONSchema(for: type) }
@@ -206,10 +206,17 @@ private extension JSONSchema {
 
 private extension [any Codable.Type] {
     /// Each type's schema as `describe` gives it, keyed by type name.
+    ///
+    /// Two types with one name, such as `Library.Item` and `Store.Item`, throw, since their values would share a
+    /// schema and a server's record type. One type registered twice is the same type, so it does not.
     func schemas<Schema>(_ describe: (any Codable.Type) throws -> Schema) throws(DatabaseError) -> [String: Schema] {
-        var schemas: [String: Schema] = [:]
+        var schemas: [String: Schema] = [:], fullNames: [String: String] = [:]
         for type in self {
-            do { schemas[String(describing: type)] = try describe(type) } catch {
+            let name = String(describing: type), fullName = String(reflecting: type)
+            if let other = fullNames.updateValue(fullName, forKey: name), other != fullName {
+                throw DatabaseError(code: SQLITE_MISUSE, message: "\(other) and \(fullName) are both named \(name).")
+            }
+            do { schemas[name] = try describe(type) } catch {
                 throw DatabaseError(code: SQLITE_MISUSE, message: "Cannot describe \(type): \(error)")
             }
         }

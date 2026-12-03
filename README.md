@@ -50,7 +50,8 @@ reads the same as a missing one, a server may move from `DefaultZone` to an opti
 stored.
 
 Each registered type's `JSONSchema` is kept in memory. A stored value the current type cannot decode is fetched as
-missing.
+missing. A type's name is its bare name, without its module or enclosing types, so two registered types with one name,
+such as `Library.Item` and `Store.Item`, throw as the database opens.
 
 ### Older values
 
