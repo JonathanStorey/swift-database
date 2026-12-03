@@ -102,7 +102,9 @@ A server conforms to `SyncableServer` and owns how it syncs. `sync()` calls `fet
 public protocol SyncableServer: Sendable {
     associatedtype Zone: Hashable & Codable & Sendable = DefaultZone
     associatedtype Token: Codable & Sendable = Never
+    associatedtype Schema: Sendable = JSONSchema
 
+    func schema(for type: any Codable.Type) throws -> Schema           // default: the type's JSONSchema
     func start(session: Database<Self>.Session) async throws          // default: does nothing
     func fetchChanges(into session: Database<Self>.Session) async throws
     func sendChanges(from session: Database<Self>.Session) async throws
@@ -145,7 +147,11 @@ try session.transaction { batch in
 }
 ```
 
-A server converts between rows and its own format, such as `CKRecord`, itself.
+A server converts between rows and its own format, such as `CKRecord`, itself. As the database opens, it asks the
+server's `schema(for:)` to describe each registered type, and hands what it returns to the server as
+`session.schemas`, keyed by type name. By default that is the type's `JSONSchema`. A server can return its own
+description instead, worked out once, such as which fields a record holds, and can throw to refuse a type it can never
+sync, which fails `Database.init` rather than the type's first send.
 
 A server that syncs on its own schedule, such as one built on `CKSyncEngine`, implements `start(session:)`. The
 database calls it once, from `database.start()` or the first `sync()`, and again after it throws. The server may keep

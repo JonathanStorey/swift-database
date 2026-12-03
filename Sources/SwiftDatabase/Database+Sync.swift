@@ -49,8 +49,9 @@ extension Database {
     public struct Session: Sendable {
         weak var database: Database?
 
-        /// The schema of each registered type, keyed by type name, such as `"Note"`, or none once closed.
-        public var schemas: [String: JSONSchema] { database?.schemas ?? [:] }
+        /// The schema of each registered type as `schema(for:)` described it, keyed by type name, such as `"Note"`, or
+        /// none once closed.
+        public var schemas: [String: Server.Schema] { database?.serverSchemas ?? [:] }
 
         /// The token saved under `key`, or `nil` to fetch everything. A server with one token leaves out `key`.
         public func token(for key: String = "") throws(Error) -> Server.Token? {

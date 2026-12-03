@@ -1,8 +1,10 @@
+public import Versioning
+
 /// A server a `Database` syncs with, such as CloudKit or a REST API.
 ///
-/// The server owns how it syncs. The database calls `start(session:)` once, then `fetchChanges(into:)` and
-/// `sendChanges(from:)` for each sync, and each works through the `Session` it is given, in whatever order the
-/// server needs. Anything else a server offers, such
+/// The server owns how it syncs. When the database opens, it asks `schema(for:)` to describe each registered type.
+/// It then calls `start(session:)` once, then `fetchChanges(into:)` and `sendChanges(from:)` for each sync, and each
+/// works through the `Session` it is given, in whatever order the server needs. Anything else a server offers, such
 /// as deleting a zone or sharing one, is a method on the server's own type.
 public protocol SyncableServer: Sendable {
     /// What names a zone, a group of values the server keeps, shares and removes together, such as a CloudKit zone
@@ -18,6 +20,17 @@ public protocol SyncableServer: Sendable {
     /// as one per zone or per database, so it survives relaunch, and deletes them all with `deleteAll()`. `Never`,
     /// the default, means a server that never syncs, such as `Local`.
     associatedtype Token: Codable & Sendable = Never
+    /// How the server describes a registered type, such as a record layout it works out once.
+    ///
+    /// `JSONSchema`, the default, is the type's schema as the database records it.
+    associatedtype Schema: Sendable = JSONSchema
+
+    /// Describes `type` in the server's own terms, once for each registered type, as the database opens.
+    ///
+    /// The database keeps each schema while it is open and hands them to the server as `session.schemas`, keyed by
+    /// type name. Throw to refuse a type the server can never sync, such as one whose name it cannot use, so the
+    /// mistake fails `Database.init` rather than the type's first send.
+    func schema(for type: any Codable.Type) throws -> Schema
 
     /// Starts the server, such as a sync engine that syncs on its own schedule, before anything else.
     ///
@@ -45,6 +58,13 @@ public protocol SyncableServer: Sendable {
 extension SyncableServer {
     /// Nothing to start: the server works only when the database syncs.
     public func start(session: Database<Self>.Session) async throws {}
+}
+
+extension SyncableServer where Schema == JSONSchema {
+    /// The type's schema as the database records it.
+    public func schema(for type: any Codable.Type) throws -> JSONSchema {
+        try JSONSchema(for: type)
+    }
 }
 
 extension SyncableServer where Token == Never {
