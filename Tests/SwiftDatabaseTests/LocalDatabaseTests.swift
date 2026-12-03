@@ -42,15 +42,15 @@ struct LocalDatabaseTests {
         struct Failure: Error {}
         let database = try LocalDatabase(for: [Note.self], file: nil)
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
-        try database.transaction { database in
-            database.transaction { $0.insert(Note(id: "2", title: "B")) }
-            database.transaction { $0.delete(Note.self, id: "1") }
+        try database.transaction { batch in
+            batch.insert(Note(id: "2", title: "B"))
+            batch.delete(Note.self, id: "1")
         }
         #expect(try database.fetch(Note.self, id: "1") == nil)
         #expect(try database.fetch(Note.self, id: "2") == Note(id: "2", title: "B"))
         #expect(throws: Failure.self) {
-            try database.transaction { database in
-                database.transaction { $0.insert(Note(id: "3", title: "C")) }
+            try database.transaction { batch in
+                batch.insert(Note(id: "3", title: "C"))
                 throw Failure()
             }
         }

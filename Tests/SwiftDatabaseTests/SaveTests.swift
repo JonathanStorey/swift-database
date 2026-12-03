@@ -192,9 +192,9 @@ struct SaveTests {
             server(#"{"id":"2","title":"A"}"#, tag: tag),
             serverRow("4", type: "Note", json: Data("oops".utf8), tag: tag),
         ])
-        try database.transaction { database in
-            database.transaction { $0.insert(Note(id: "1", title: "B")) }
-            database.transaction { $0.delete(Note(id: "2", title: "A")) }
+        try database.transaction { batch in
+            batch.insert(Note(id: "1", title: "B"))
+            batch.delete(Note(id: "2", title: "A"))
         }
         try database.execute(#"INSERT INTO "values" (id, tag, value) VALUES ('{"id":"3","type":"Note"}', X'01', 'oops')"#)
 
