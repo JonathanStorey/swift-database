@@ -171,14 +171,11 @@ struct SyncTests {
         #expect(server.tokens.withLock { $0 } == [nil])
     }
 
-    @Test func removingAllForgetsTheToken() async throws {
+    @Test func deletingAllForgetsTheToken() async throws {
         let server = PagedServer([[note("1")]])
         let database = try Database(for: [], server: server, file: nil)
         try await database.sync()
-        try database.removeAll(keepingValues: true)
-        #expect(try database.token() == nil)
-        try await database.sync()
-        try database.removeAll(keepingValues: false)
+        try Database<PagedServer>.Session(database: database).transaction { $0.deleteAll() }
         #expect(try database.token() == nil)
         #expect(try database.ids().isEmpty)
     }

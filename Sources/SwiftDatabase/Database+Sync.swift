@@ -88,7 +88,10 @@ extension Database {
         public func transaction(_ body: (inout Batch) throws(Error) -> Void) throws(Error) -> [Row] {
             var batch = Batch()
             try body(&batch)
-            return try open().apply(batch.operations)
+            let database = try open()
+            let unrebased = try database.apply(batch.operations)
+            if batch.operations.contains(where: \.deletesValues) { try database.removeUnusedAssets() }
+            return unrebased
         }
 
         /// Calls `handler` with each committed transaction, in the order they committed, until the returned observer
@@ -170,15 +173,6 @@ extension Database {
             tokens[key] = token
         }
         return tokens
-    }
-}
-
-extension Database {
-    /// Removes every value in `zone`, including changes not sent yet.
-    ///
-    /// It removes only what is stored here. To remove a zone on the server too, use the server's own method.
-    public func remove(zone: Server.Zone) throws(Error) {
-        try removeValues(in: zone, by: nil)
     }
 }
 
@@ -278,5 +272,15 @@ extension Database.Session {
         case deleteAll
         case error(Data?, id: Database.Row.ID)
         case token(Server.Token?, key: String)
+    }
+}
+
+private extension Database.Session.Operation {
+    /// Whether this deletes a zone or everything, after which asset files no value names are removed.
+    var deletesValues: Bool {
+        switch self {
+        case .deleteZone, .deleteAll: true
+        default: false
+        }
     }
 }

@@ -192,12 +192,13 @@ private struct Gallery: Codable, Identifiable {
         #expect(files() == [bytes.assetName, other.assetName], "The base keeps its file for a 3-way merge.")
     }
 
-    @Test func removingEverythingRemovesTheFiles() throws {
+    @Test func aServerDeletingEverythingRemovesTheFiles() throws {
         let database = try open()
+        let session = LocalDatabase.Session(database: database)
         try database.transaction { $0.insert(Photo(id: "1", image: bytes)) }
-        try database.removeAll(keepingValues: true)
+        try session.transaction { $0.rebaseAll() }
         #expect(files() == [bytes.assetName], "Values kept still name their files.")
-        try database.removeAll(keepingValues: false)
+        try session.transaction { $0.deleteAll() }
         #expect(files().isEmpty)
     }
 

@@ -62,11 +62,11 @@ struct LocalDatabaseTests {
         try database.transaction { $0.insert(Note(id: "1", title: "A"), in: "work") }
         try database.transaction { $0.insert(Note(id: "1", title: "A"), in: "home") }
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
-        try database.remove(zone: "work")
+        try database.transaction { $0.delete(zone: "work") }
         #expect(try database.fetch(Note.self, id: "1", in: "work") == nil)
         #expect(try database.fetch(Note.self, id: "1", in: "home") != nil)
         #expect(try database.fetch(Note.self, id: "1") != nil)
-        try database.remove(zone: nil)
+        try database.transaction { $0.delete(zone: nil) }
         #expect(try database.fetch(Note.self, id: "1") == nil)
         #expect(try database.fetch(Note.self, id: "1", in: "home") != nil)
     }
@@ -83,7 +83,7 @@ struct LocalDatabaseTests {
         let zoned = try LocalDatabase(for: [Note.self], file: file)
         #expect(try zoned.fetch(Note.self, id: "1") == Note(id: "1", title: "A"))
         #expect(try zoned.fetch(Note.self, id: "2") == Note(id: "2", title: "B"))
-        try zoned.remove(zone: nil)
+        try zoned.transaction { $0.delete(zone: nil) }
         #expect(try zoned.ids().isEmpty)
     }
 

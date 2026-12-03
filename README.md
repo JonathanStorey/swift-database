@@ -70,7 +70,7 @@ the default zone:
 try database.transaction { $0.insert(note, in: "work") }
 let work = try database.fetch(Note.self, id: "42", in: "work")
 try database.transaction { $0.insert(note) }   // the default zone
-try database.remove(zone: "work")      // here only. A server's own method removes a zone there.
+try database.transaction { $0.delete(zone: "work") }   // every value in it, as deletions that sync
 ```
 
 A default zone, `.default` or `nil`, is stored as absent, so a server that moves from `DefaultZone` to `String?` keeps

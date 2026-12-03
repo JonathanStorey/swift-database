@@ -35,6 +35,8 @@ extension Database {
             case setting(Row, key: String, target: Row.ID)
             /// Clears the stored `holder`'s reference at `key` when it points at `target`.
             case clearing(Row.ID, key: String, target: Row.ID)
+            /// Deletes every value in a zone, as `row` deletes one.
+            case zone(Server.Zone)
         }
 
         /// Inserts `value` in `zone`, or replaces the stored value with the same id, as an upsert.
@@ -63,6 +65,12 @@ extension Database {
         /// Deletes the value of `type` with `id` from `zone`.
         public mutating func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) where T.ID: Codable & Sendable {
             changes.append(.row(Row(removing: type, id: id, zone: zone)))
+        }
+
+        /// Deletes every value in `zone` as `delete(_:in:)` deletes one: outright when it never synced, otherwise as a
+        /// deletion to send, so the deletions sync. Only the server's own method removes the zone itself.
+        public mutating func delete(zone: Server.Zone) {
+            changes.append(.zone(zone))
         }
 
         /// Inserts `value` in `zone` with its `@Reference` at `keyPath` pointing at `reference`, which must be stored
@@ -114,26 +122,6 @@ extension Database {
         }
     }
 
-    /// Removes everything, or only what it knows of the server when `keepingValues` is `true`.
-    ///
-    /// Without values kept, every value and every server token are removed, as a sync engine needs
-    /// after an account change.
-    ///
-    /// Keeping values clears every tag and the server's token, makes every value pending as new, and drops local
-    /// removals, since the server has nothing left for them to remove, as a sync engine needs after CloudKit's
-    /// encrypted data reset.
-    public func removeAll(keepingValues: Bool) throws(Error) {
-        try write(by: nil) { (connection, ids) throws(Error) in
-            try connection.execute("DELETE FROM sync")
-            if keepingValues {
-                try rebase(where: "1", [], in: connection, changing: &ids)
-            } else {
-                try delete(where: "1", [], in: connection, changing: &ids)
-            }
-        }
-        try removeUnusedAssets()
-    }
-
     /// Moves the base of each row matching `condition` to nothing: its tag is dropped and its value is pending as
     /// new, and each local removal or unreadable value among them is deleted, since the server has nothing left for
     /// it, adding those to `ids`.
@@ -183,14 +171,6 @@ extension Database {
         JSONRepresentation(identifier: ids.map(\.text)).text
     }
 
-    /// Removes every value in `zone`, including changes not sent yet, for `author`.
-    func removeValues(in zone: Server.Zone, by author: String?) throws(Error) {
-        let (condition, arguments) = Self.condition(for: zone)
-        try write(by: author) { (connection, ids) throws(Error) in
-            try delete(where: condition, arguments, in: connection, changing: &ids)
-        }
-    }
-
     /// Applies the app's changes, in order, in one transaction.
     func apply(_ changes: [Batch.Change]) throws(Error) {
         guard !changes.isEmpty else { return }
@@ -216,6 +196,14 @@ extension Database {
                     guard let stored = try connection.stored(holder.text), let current = stored.current, current[key] == target.id else { continue }
                     try connection.update(holder.text, setting: key, to: nil, from: stored, current: current)
                     ids.insert(holder)
+                case .zone(let zone):
+                    let (condition, arguments) = Self.condition(for: zone)
+                    for columns in try connection.execute(#"SELECT id FROM "values" WHERE value IS NOT NULL AND "# + condition, arguments) {
+                        guard let text = columns[0], let id = Row.ID(text: text) else { continue }
+                        try remove(Row(id: id, json: nil, tag: nil), in: connection)
+                        try removeReferences(to: id, in: connection, changing: &ids)
+                        ids.insert(id)
+                    }
                 }
             }
         }

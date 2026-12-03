@@ -10,7 +10,7 @@ import Versioning
 /// Every value coming in, from the app or a server, has each asset file copied into the folder, unless the folder
 /// already holds the same bytes, and the name stored in its place. Every value going out, to the app or a server, has
 /// each name resolved to the file's URL. A file no value or revert names is deleted when the database opens and after
-/// `removeAll(keepingValues:)`.
+/// a server deletes a zone or everything.
 extension Database {
     /// `value`, a JSON object of `type`, with each asset file copied into the folder and named for its bytes.
     ///

@@ -198,7 +198,7 @@ struct SaveTests {
         }
         try database.execute(#"INSERT INTO "values" (id, tag, value) VALUES ('{"id":"3","type":"Note"}', X'01', 'oops')"#)
 
-        try database.removeAll(keepingValues: true)
+        try LocalDatabase.Session(database: database).transaction { $0.rebaseAll() }
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B"}"#))
         #expect(try synced(row) == .null)

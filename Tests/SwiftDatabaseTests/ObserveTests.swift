@@ -51,8 +51,8 @@ struct ObserveTests {
         try database.transaction { $0.insert(Note(id: "1", title: "C")) }
         let recorder = Recorder()
         let observer = recorder.observe(database)
-        try database.remove(zone: "work")
-        try database.removeAll(keepingValues: false)
+        try database.transaction { $0.delete(zone: "work") }
+        try LocalDatabase.Session(database: database).transaction { $0.deleteAll() }
         database.waitForObservers()
         #expect(recorder.all.map(\.ids) == [[id("1", in: "work"), id("2", in: "work")], [id("1")]])
         _ = observer
@@ -62,7 +62,7 @@ struct ObserveTests {
         let database = try LocalDatabase(for: [Note.self], file: nil)
         let recorder = Recorder()
         let observer = recorder.observe(database)
-        try database.remove(zone: "empty")
+        try database.transaction { $0.delete(zone: "empty") }
         try database.transaction { $0.insert([Note]()) }
         database.waitForObservers()
         #expect(recorder.all.isEmpty)

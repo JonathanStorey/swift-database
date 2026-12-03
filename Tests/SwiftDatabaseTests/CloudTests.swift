@@ -210,9 +210,10 @@ struct CloudTests {
         let other = try makeDevice(cloud)
         try await other.sync()
         #expect(try other.fetch(Memo.self, id: "1", in: "work") == note("Work"))
-        try other.remove(zone: "work")
+        try other.transaction { $0.delete(zone: "work") }
         #expect(try other.fetch(Memo.self, id: "1", in: "work") == nil)
         #expect(try other.fetch(Memo.self, id: "1") == note("Home"))
+        #expect(try other.pending().count == 1, "A synced value's deletion is sent.")
     }
 
     // MARK: Two devices
@@ -361,7 +362,10 @@ struct CloudTests {
         try await device.sync()
         // As after CloudKit's encrypted data reset: the server starts empty.
         cloud.state.withLock { $0 = FakeCloud.State() }
-        try device.removeAll(keepingValues: true)
+        try Database<FakeCloud>.Session(database: device).transaction { batch in
+            batch.rebaseAll()
+            batch.save(token: nil)
+        }
         try await device.sync()
         #expect(cloud.value("1") == json(#"{"id":"1","title":"A","body":""}"#))
         #expect(try device.pending().isEmpty)
