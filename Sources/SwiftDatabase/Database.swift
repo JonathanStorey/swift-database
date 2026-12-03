@@ -14,6 +14,8 @@ public final class Database<Server: SyncableServer>: Sendable {
     let connection: Mutex<Connection>
     /// The schema of each registered type, keyed by type name, such as `"Note"`.
     public let schemas: [String: JSONSchema]
+    /// The schema of each registered type as the server describes it, keyed by type name.
+    let serverSchemas: [String: Server.Schema]
     /// Each registered type's merge, keyed by type name. It knows the type's schema, its `Mergeable` values
     /// and its `Identifiable` elements, so their choices apply to server saves.
     let merges: [String: DefaultMerge<JSONRepresentation>]
@@ -44,10 +46,12 @@ public final class Database<Server: SyncableServer>: Sendable {
     /// Asset files live in `<file>.assets` beside it. A type with an `@Asset` or a `@Reference` below its top level
     /// throws, since no server can send it as a file or a reference.
     ///
-    /// Schemas live only in memory. A stored value the current type cannot decode is fetched as missing.
+    /// Schemas live only in memory. A stored value the current type cannot decode is fetched as missing. A type the
+    /// server refuses in `schema(for:)` throws.
     public init(for types: [any Codable.Type], server: Server, file: URL?) throws(Error) {
         self.server = server
-        schemas = try types.schemas()
+        schemas = try types.schemas { type in try JSONSchema(for: type) }
+        serverSchemas = try types.schemas(server.schema(for:))
         merges = types.merges()
         assetKeys = try schemas.assetKeys()
         referenceKeys = try schemas.keys(marked: "reference", by: "@Reference")
@@ -168,11 +172,11 @@ extension DatabaseError {
 }
 
 private extension [any Codable.Type] {
-    /// Each type's schema, keyed by type name.
-    func schemas() throws(DatabaseError) -> [String: JSONSchema] {
-        var schemas: [String: JSONSchema] = [:]
+    /// Each type's schema as `describe` gives it, keyed by type name.
+    func schemas<Schema>(_ describe: (any Codable.Type) throws -> Schema) throws(DatabaseError) -> [String: Schema] {
+        var schemas: [String: Schema] = [:]
         for type in self {
-            do { schemas[String(describing: type)] = try JSONSchema(for: type) } catch {
+            do { schemas[String(describing: type)] = try describe(type) } catch {
                 throw DatabaseError(code: SQLITE_MISUSE, message: "Cannot describe \(type): \(error)")
             }
         }
