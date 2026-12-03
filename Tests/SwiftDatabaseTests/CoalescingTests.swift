@@ -66,10 +66,10 @@ struct CoalescingTests {
     @Test func aChangeSavedDuringARunIsSentByTheRunQueuedAfterIt() async throws {
         let server = SlowServer()
         let database = try Database(for: [], server: server, file: nil)
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         let first = Task { try await database.sync() }
         try await server.waitUntilEntered()
-        try database.save(Note(id: "2", title: "B"))
+        try database.transaction { $0.insert(Note(id: "2", title: "B")) }
         let second = Task { try await database.sync() }
         try await Task.sleep(for: .milliseconds(200))
         server.open()

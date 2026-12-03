@@ -23,16 +23,13 @@ struct Note: Codable, Identifiable { var id: String; var title: String }
 
 let database = try LocalDatabase(for: Note.self)   // Application Support/<bundle id>/Database/Local.sqlite
 
-try database.save(note)
-try database.save([note, other])
-try database.remove(note)
-try database.remove(Note.self, id: "42")
-let note = try database.fetch(Note.self, id: "42")
-
-try database.transaction { batch in
-    batch.save(note)
-    batch.remove(old)
+try database.transaction { batch in   // the only way the app writes, saved as one SQLite transaction
+    batch.insert(note)                  // inserts, or replaces the stored value with the same id
+    batch.insert([note, other])
+    batch.delete(old)
+    batch.delete(Note.self, id: "42")
 }
+let note = try database.fetch(Note.self, id: "42")
 
 let observer = database.observe { transaction in   // until `observer` is released
     print(transaction.ids, transaction.author ?? "the app")
@@ -70,10 +67,10 @@ Every call takes `in zone:`, and a database whose zone is `DefaultZone` or optio
 the default zone:
 
 ```swift
-try database.save(note, in: "work")
+try database.transaction { $0.insert(note, in: "work") }
 let work = try database.fetch(Note.self, id: "42", in: "work")
-try database.save(note)                // the default zone
-try database.remove(zone: "work")      // here only. A server's own method removes a zone there.
+try database.transaction { $0.insert(note) }   // the default zone
+try database.transaction { $0.delete(zone: "work") }   // every value in it, as deletions that sync
 ```
 
 A default zone, `.default` or `nil`, is stored as absent, so a server that moves from `DefaultZone` to `String?` keeps
@@ -92,10 +89,10 @@ Only SQLite errors throw. Everything else is handled and logged:
   newer version's, is saved as sent and replaces unsynced local changes, so an app never uploads its own shape over
   another version's. Keys the type does not declare never stop a merge.
 - Stored data that cannot be read gives way: the server's value wins, and an app edit is saved as new.
-- An app edit keeps top-level keys its registered type does not declare, so an older app never removes a newer
+- An app insert keeps top-level keys its registered type does not declare, so an older app never removes a newer
   version's data.
-- An app edit over a synced value its registered type cannot read is ignored, so an app never uploads its own shape
-  over another version's. A removal still applies.
+- An app insert over a synced value its registered type cannot read is ignored, so an app never uploads its own shape
+  over another version's. A deletion still applies.
 
 ### Syncing
 
@@ -207,8 +204,8 @@ import SwiftDatabaseCloudKit
 let server = CKRecordServer()
 let database = try Database(for: Note.self, server: server)
 try await database.start()                 // the engines sync on their own from here
-try database.save(note)                    // the user's own default zone, `SwiftDatabase`
-try database.save(note, in: CKRecordServer.ZoneID(name: "Work"))
+try database.transaction { $0.insert(note) }   // the user's own default zone, `SwiftDatabase`
+try database.transaction { $0.insert(note, in: CKRecordServer.ZoneID(name: "Work")) }
 let share = try await server.share(zone: CKRecordServer.ZoneID(name: "Work"))   // for UICloudSharingController
 try await server.accept(metadata)          // a share another user sent: its zone arrives with them as `owner`
 server.status.isSending                    // observable progress, pending count, errors and refusals

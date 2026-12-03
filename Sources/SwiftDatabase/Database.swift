@@ -17,6 +17,16 @@ public final class Database<Server: SyncableServer>: Sendable {
     /// Each registered type's merge, keyed by type name. It knows the type's schema, its `Mergeable` values
     /// and its `Identifiable` elements, so their choices apply to server saves.
     let merges: [String: DefaultMerge<JSONRepresentation>]
+    /// The properties that hold an `@Asset` of each type that has any, keyed by type name.
+    let assetKeys: [String: Set<String>]
+    /// The properties that hold a `@Reference` or `@References` of each type that has any, keyed by type name.
+    let referenceKeys: [String: Set<String>]
+    /// Every property that references each type, keyed by the target's type name.
+    let referrers: [String: [Referrer]]
+    /// The folder of asset files: `<file>.assets` beside the database file, or a temporary folder in memory.
+    let assets: URL
+    /// Whether the asset folder goes away with the database, as an in-memory database's does.
+    let removesAssets: Bool
     let strategy = Mutex(KeepMerge<JSONRepresentation>.ours)
     /// The server values sync with.
     public let server: Server
@@ -31,11 +41,20 @@ public final class Database<Server: SyncableServer>: Sendable {
 
     /// Opens the database in `file`, or in memory when `file` is `nil`, registers `types`, and syncs with `server`.
     ///
+    /// Asset files live in `<file>.assets` beside it. A type with an `@Asset` or a `@Reference` below its top level
+    /// throws, since no server can send it as a file or a reference.
+    ///
     /// Schemas live only in memory. A stored value the current type cannot decode is fetched as missing.
     public init(for types: [any Codable.Type], server: Server, file: URL?) throws(Error) {
         self.server = server
         schemas = try types.schemas()
         merges = types.merges()
+        assetKeys = try schemas.assetKeys()
+        referenceKeys = try schemas.keys(marked: "reference", by: "@Reference")
+        referrers = schemas.referrers()
+        assets = file.map { $0.deletingLastPathComponent().appending(path: $0.lastPathComponent + ".assets", directoryHint: .isDirectory) }
+            ?? URL.temporaryDirectory.appending(path: UUID().uuidString + ".assets", directoryHint: .isDirectory)
+        removesAssets = file == nil
         let path: String
         if let file {
             do { try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true) } catch {
@@ -48,6 +67,11 @@ public final class Database<Server: SyncableServer>: Sendable {
         let connection = try Connection(path: path)
         try connection.configure()
         self.connection = Mutex(connection)
+        try removeUnusedAssets()
+    }
+
+    deinit {
+        if removesAssets { try? FileManager.default.removeItem(at: assets) }
     }
 
     /// Opens the database in `defaultFile`, registers `types`, and syncs with `server`.

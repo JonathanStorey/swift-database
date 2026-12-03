@@ -1,3 +1,4 @@
+import CSQLite
 import Foundation
 import Synchronization
 import Versioning
@@ -9,71 +10,102 @@ private let logger = Logger(subsystem: "SwiftDatabase", category: "Database")
 #endif
 
 extension Database {
-    /// Saves and removals the app makes together, applied by `transaction(_:)` in one SQLite transaction.
+    /// The inserts and deletions the app makes together, which `transaction(_:)` saves in one SQLite transaction.
     ///
-    /// Nothing is written until the closure returns, so a closure that throws leaves the database unchanged.
+    /// Nothing is written until the closure returns, so a closure that throws leaves the database unchanged. Each
+    /// change is kept pending until the server confirms it.
+    ///
+    /// ```swift
+    /// try database.transaction { batch in
+    ///     batch.insert(folder)
+    ///     try batch.insert(note, into: folder, at: \.folderID)
+    ///     batch.delete(old)
+    /// }
+    /// ```
     public struct Batch: Sendable {
-        var rows: [Row] = []
+        /// The registered schemas, to find the key a reference's key path reads.
+        let schemas: [String: JSONSchema]
+        var changes: [Change] = []
 
-        /// Saves `value` in `zone`, kept pending until the server confirms it.
+        /// One change the app makes, applied in order.
+        enum Change: Sendable {
+            /// Inserts a row with JSON, or deletes one without.
+            case row(Row)
+            /// Inserts a row with its reference at `key` set to `target`, which must be stored.
+            case setting(Row, key: String, target: Row.ID)
+            /// Clears the stored `holder`'s reference at `key` when it points at `target`.
+            case clearing(Row.ID, key: String, target: Row.ID)
+            /// Deletes every value in a zone, as `row` deletes one.
+            case zone(Server.Zone)
+        }
+
+        /// Inserts `value` in `zone`, or replaces the stored value with the same id, as an upsert.
+        ///
+        /// Top-level keys the registered type does not declare, such as a newer version's, are kept from the stored
+        /// value, so an older app never removes them, and so are its references, which only `insert(_:into:at:)` and
+        /// `remove(_:from:at:)` change. An insert over a synced value the registered type cannot read, usually
+        /// another version's, is ignored and logged, so this app never uploads its own shape over it.
         ///
         /// - Precondition: `value` encodes as a JSON object.
-        public mutating func save<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) where T.ID: Codable & Sendable {
-            rows.append(Row(value, zone: zone))
+        public mutating func insert<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) where T.ID: Codable & Sendable {
+            changes.append(.row(Row(value, zone: zone)))
         }
 
-        /// Saves each of `values` in `zone`.
-        public mutating func save<T: Codable & Identifiable>(_ values: [T], in zone: Server.Zone) where T.ID: Codable & Sendable {
-            rows += values.map { Row($0, zone: zone) }
+        /// Inserts each of `values` in `zone`.
+        public mutating func insert<T: Codable & Identifiable>(_ values: [T], in zone: Server.Zone) where T.ID: Codable & Sendable {
+            changes += values.map { .row(Row($0, zone: zone)) }
         }
 
-        /// Removes `value` from `zone`: outright when it never synced, otherwise as a removal to send.
-        public mutating func remove<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) where T.ID: Codable & Sendable {
-            rows.append(Row(removing: T.self, id: value.id, zone: zone))
+        /// Deletes `value` from `zone`: outright when it never synced, otherwise as a deletion to send. Each value
+        /// referencing it takes its reference's action.
+        public mutating func delete<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) where T.ID: Codable & Sendable {
+            changes.append(.row(Row(removing: T.self, id: value.id, zone: zone)))
         }
 
-        /// Removes the value of `type` with `id` from `zone`.
-        public mutating func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) where T.ID: Codable & Sendable {
-            rows.append(Row(removing: type, id: id, zone: zone))
+        /// Deletes the value of `type` with `id` from `zone`.
+        public mutating func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) where T.ID: Codable & Sendable {
+            changes.append(.row(Row(removing: type, id: id, zone: zone)))
+        }
+
+        /// Deletes every value in `zone` as `delete(_:in:)` deletes one: outright when it never synced, otherwise as a
+        /// deletion to send, so the deletions sync. Only the server's own method removes the zone itself.
+        public mutating func delete(zone: Server.Zone) {
+            changes.append(.zone(zone))
+        }
+
+        /// Inserts `value` in `zone` with its `@Reference` at `keyPath` pointing at `reference`, which must be stored
+        /// in the same zone by the time this change applies, such as by an earlier insert in this batch. Only
+        /// `reference.id` is read, and `reference` itself is never saved.
+        ///
+        /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `keyPath` is not a `@Reference` to `Target`. A target
+        ///   missing when the batch applies throws `SQLITE_CONSTRAINT` from `transaction(_:)`, which saves nothing.
+        public mutating func insert<T: Codable & Identifiable, Target: Identifiable>(_ value: T, into reference: Target, at keyPath: KeyPath<T, Target.ID?>, in zone: Server.Zone) throws(Error)
+        where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            let key = try schemas.referenceKey(keyPath, to: Target.self)
+            changes.append(.setting(Row(value, zone: zone), key: key, target: Row.ID(type: String(describing: Target.self), id: reference.id, zone: zone)))
+        }
+
+        /// Removes the `@Reference` at `keyPath` from the stored `value` in `zone` when it points at `reference`, as a
+        /// change to send, and does nothing otherwise. Only the reference changes, not the rest of the stored value.
+        ///
+        /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `keyPath` is not a `@Reference` to `Target`.
+        public mutating func remove<T: Codable & Identifiable, Target: Identifiable>(_ value: T, from reference: Target, at keyPath: KeyPath<T, Target.ID?>, in zone: Server.Zone) throws(Error)
+        where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            let key = try schemas.referenceKey(keyPath, to: Target.self)
+            let holder = Row.ID(type: String(describing: T.self), id: value.id, zone: zone)
+            changes.append(.clearing(holder, key: key, target: Row.ID(type: String(describing: Target.self), id: reference.id, zone: zone)))
         }
     }
 
-    /// Runs `body`, then applies every save and removal it made in one transaction, and returns what `body`
-    /// returns.
+    /// Runs `body`, then saves every insert and deletion it made in one transaction, and returns what `body`
+    /// returns. The only way the app writes.
     ///
     /// When `body` throws, nothing is saved.
     public func transaction<Result>(_ body: (inout Batch) throws -> Result) throws -> Result {
-        var batch = Batch()
+        var batch = Batch(schemas: schemas)
         let result = try body(&batch)
-        try apply(batch.rows)
+        try apply(batch.changes)
         return result
-    }
-
-    /// Saves `value` in `zone`, kept pending until the server confirms it.
-    ///
-    /// Top-level keys the registered type does not declare, such as a newer version's, are kept from the stored
-    /// value, so an older app never removes them. A save over a synced value the registered type cannot read,
-    /// usually another version's, is ignored and logged, so this app never uploads its own shape over it.
-    ///
-    /// - Precondition: `value` encodes as a JSON object.
-    public func save<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) throws(Error) where T.ID: Codable & Sendable {
-        try apply([Row(value, zone: zone)])
-    }
-
-    /// Saves each of `values` in `zone`, in one transaction.
-    public func save<T: Codable & Identifiable>(_ values: [T], in zone: Server.Zone) throws(Error) where T.ID: Codable & Sendable {
-        try apply(values.map { Row($0, zone: zone) })
-    }
-
-    /// Removes `value` from `zone`: outright when it never synced, otherwise as a removal to send.
-    public func remove<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) throws(Error) where T.ID: Codable & Sendable {
-        try apply([Row(removing: T.self, id: value.id, zone: zone)])
-    }
-
-    /// Removes the value of `type` with `id` from `zone`: outright when it never synced, otherwise as a removal to
-    /// send.
-    public func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) throws(Error) where T.ID: Codable & Sendable {
-        try apply([Row(removing: type, id: id, zone: zone)])
     }
 
     /// The value of `type` with `id` in `zone`, or `nil` when there is none, it was removed, or `type` cannot read
@@ -82,28 +114,11 @@ extension Database {
         let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
         let text = try execute(#"SELECT value FROM "values" WHERE id = ?"#, [identifier.text]).first?.first ?? nil
         guard let text else { return nil }
-        do { return try JSONDecoder().decode(type, from: Data(text.utf8)) } catch {
+        let decoder = JSONDecoder()
+        decoder.userInfo[.zone] = (try? JSONRepresentation(identifier.zone)) ?? .null
+        do { return try decoder.decode(type, from: resolvingAssets(in: Data(text.utf8), type: identifier.type)) } catch {
             log("unreadable, fetched as missing", for: identifier)
             return nil
-        }
-    }
-
-    /// Removes everything, or only what it knows of the server when `keepingValues` is `true`.
-    ///
-    /// Without values kept, every value and every server token are removed, as a sync engine needs
-    /// after an account change.
-    ///
-    /// Keeping values clears every tag and the server's token, makes every value pending as new, and drops local
-    /// removals, since the server has nothing left for them to remove, as a sync engine needs after CloudKit's
-    /// encrypted data reset.
-    public func removeAll(keepingValues: Bool) throws(Error) {
-        try write(by: nil) { (connection, ids) throws(Error) in
-            try connection.execute("DELETE FROM sync")
-            if keepingValues {
-                try rebase(where: "1", [], in: connection, changing: &ids)
-            } else {
-                try delete(where: "1", [], in: connection, changing: &ids)
-            }
         }
     }
 
@@ -156,26 +171,41 @@ extension Database {
         JSONRepresentation(identifier: ids.map(\.text)).text
     }
 
-    /// Removes every value in `zone`, including changes not sent yet, for `author`.
-    func removeValues(in zone: Server.Zone, by author: String?) throws(Error) {
-        let (condition, arguments) = Self.condition(for: zone)
-        try write(by: author) { (connection, ids) throws(Error) in
-            try delete(where: condition, arguments, in: connection, changing: &ids)
-        }
-    }
-
-    /// Saves rows from the app in one transaction: a row with JSON saves its value, and one without removes it.
-    func apply(_ rows: [Row]) throws(Error) {
-        guard !rows.isEmpty else { return }
+    /// Applies the app's changes, in order, in one transaction.
+    func apply(_ changes: [Batch.Change]) throws(Error) {
+        guard !changes.isEmpty else { return }
         try write(by: nil) { (connection, ids) throws(Error) in
-            for row in rows {
-                if let json = row.json {
-                    try store(row, json: json, in: connection)
-                } else {
-                    try remove(row, in: connection)
+            for change in changes {
+                switch change {
+                case .row(let row):
+                    if let json = row.json {
+                        try store(row, json: json, in: connection)
+                    } else {
+                        try remove(row, in: connection)
+                        try removeReferences(to: row.id, in: connection, changing: &ids)
+                    }
+                    ids.insert(row.id)
+                case .setting(let row, let key, let target):
+                    guard try connection.stored(target.text)?.value != nil else {
+                        throw DatabaseError(code: SQLITE_CONSTRAINT, message: "\(target.text) is not stored, so nothing can reference it.")
+                    }
+                    guard let json = row.json else { continue }
+                    try store(row, json: json, in: connection, setting: (key: key, id: target.id))
+                    ids.insert(row.id)
+                case .clearing(let holder, let key, let target):
+                    guard let stored = try connection.stored(holder.text), let current = stored.current, current[key] == target.id else { continue }
+                    try connection.update(holder.text, setting: key, to: nil, from: stored, current: current)
+                    ids.insert(holder)
+                case .zone(let zone):
+                    let (condition, arguments) = Self.condition(for: zone)
+                    for columns in try connection.execute(#"SELECT id FROM "values" WHERE value IS NOT NULL AND "# + condition, arguments) {
+                        guard let text = columns[0], let id = Row.ID(text: text) else { continue }
+                        try remove(Row(id: id, json: nil, tag: nil), in: connection)
+                        try removeReferences(to: id, in: connection, changing: &ids)
+                        ids.insert(id)
+                    }
                 }
             }
-            ids = Set(rows.map(\.id))
         }
     }
 
@@ -190,8 +220,8 @@ extension Database {
                 case .merge(let row):
                     if let json = row.json {
                         try merge(row, json: json, favoring: favoring, in: connection)
-                    } else {
-                        try removeFromServer(row.id, in: connection)
+                    } else if try removeFromServer(row.id, in: connection) {
+                        try removeReferences(to: row.id, in: connection, changing: &ids)
                     }
                     ids.insert(row.id)
                 case .rebase(let row):
@@ -199,7 +229,9 @@ extension Database {
                 case .revert(let id):
                     if try revert(id, in: connection) { ids.insert(id) }
                 case .delete(let id):
-                    try removeFromServer(id, in: connection)
+                    if try removeFromServer(id, in: connection) {
+                        try removeReferences(to: id, in: connection, changing: &ids)
+                    }
                     ids.insert(id)
                 case .rebaseZone(let zone):
                     let (condition, arguments) = Self.condition(for: zone)
@@ -236,11 +268,22 @@ extension Database {
     }
 
     /// Stores an app value, pending against the last synced value, and keeps the tag.
-    private func store(_ row: Row, json: Data, in connection: borrowing Connection) throws(Error) {
+    ///
+    /// The stored references stay, except the one `setting` names, which takes the given id.
+    private func store(_ row: Row, json: Data, in connection: borrowing Connection, setting reference: (key: String, id: JSONRepresentation)? = nil) throws(Error) {
         guard var value = JSONRepresentation(object: json) else { return log("not a JSON object, ignored", for: row.id) }
+        value = adoptingAssets(in: value, type: row.id.type)
         let key = row.id.text
         var synced = JSONRepresentation.null
-        if let stored = try connection.stored(key) {
+        let stored = try connection.stored(key)
+        if let keys = referenceKeys[row.id.type] {
+            // Only the database sets references, so the app's value keeps the stored ones.
+            value = value.replacing(keys, from: stored?.current)
+        }
+        if let reference {
+            value = value.replacing([reference.key], from: .object([(key: reference.key, value: reference.id)]))
+        }
+        if let stored {
             if let base = stored.synced, base != .null, let schema = schemas[row.id.type], !schema.contains(base) {
                 return log("not saved, since the server's value is another version's that this app cannot read", for: row.id)
             }
@@ -275,13 +318,56 @@ extension Database {
     }
 
     /// Removes a value the server removed, even one with unsynced changes, unless the server never had it: a value
-    /// created locally since, such as after our own removal came back, has nothing on the server to remove.
-    private func removeFromServer(_ id: Row.ID, in connection: borrowing Connection) throws(Error) {
+    /// created locally since, such as after our own removal came back, has nothing on the server to remove. Returns
+    /// whether it removed the value.
+    private func removeFromServer(_ id: Row.ID, in connection: borrowing Connection) throws(Error) -> Bool {
         let key = id.text
         if let stored = try connection.stored(key), stored.value != nil, stored.revert != nil, stored.synced == .null {
-            return
+            return false
         }
         try connection.delete(key)
+        return true
+    }
+
+    /// Applies each reference's action now that `target` is removed, adding every value it changes to `ids`.
+    ///
+    /// Only values in the target's own zone can reference it. With `.nullify`, a reference is cleared, or the target
+    /// leaves a list, as a local change to send. With `.deleteSelf`, the value holding the reference is removed as
+    /// the app removes a value, and the values referencing it in turn, as far as the chain goes.
+    private func removeReferences(to target: Row.ID, in connection: borrowing Connection, changing ids: inout Set<Row.ID>) throws(Error) {
+        var removed = [target]
+        var seen: Set<Row.ID> = [target]
+        while let target = removed.popLast() {
+            let (zone, zoneArguments) = Self.condition(for: target.zone)
+            for referrer in referrers[target.type] ?? [] {
+                let arguments: [(any Sendable)?] = [referrer.type, "$.\"\(referrer.key)\""] + zoneArguments
+                let candidates = try connection.execute(
+                    #"SELECT id FROM "values" WHERE id ->> '$.type' = ? AND value -> ? IS NOT NULL AND "# + zone, arguments
+                )
+                for columns in candidates {
+                    guard let key = columns[0], let holder = Row.ID(text: key), let stored = try connection.stored(key),
+                          let current = stored.current, let field = current[referrer.key]
+                    else { continue }
+                    let remaining: JSONRepresentation?
+                    switch field {
+                    case target.id:
+                        remaining = nil
+                    case .array(let elements) where elements.contains(target.id):
+                        let kept = elements.filter { $0 != target.id }
+                        remaining = kept.isEmpty ? nil : .array(kept)
+                    default:
+                        continue
+                    }
+                    if referrer.deletesSelf {
+                        try remove(Row(id: holder, json: nil, tag: nil), in: connection)
+                        if seen.insert(holder).inserted { removed.append(holder) }
+                    } else {
+                        try connection.update(key, setting: referrer.key, to: remaining, from: stored, current: current)
+                    }
+                    ids.insert(holder)
+                }
+            }
+        }
     }
 
     /// Merges a server value with any unsynced local changes and stores the server's tag.
@@ -291,7 +377,7 @@ extension Database {
     /// over it. Keys the type does not declare never make a value unreadable, so they still merge.
     private func merge(_ row: Row, json: Data, favoring: KeepMerge<JSONRepresentation>, in connection: borrowing Connection) throws(Error) {
         let key = row.id.text
-        guard let theirs = JSONRepresentation(object: json) else {
+        guard let theirs = JSONRepresentation(object: json).map({ adoptingAssets(in: $0, type: row.id.type) }) else {
             // The tag still matters: without the server's latest one, our next upload of this value would conflict
             // forever. A row with only a tag reads as missing.
             log("not a JSON object, kept only its tag", for: row.id)
@@ -321,9 +407,13 @@ extension Database {
                 strategy.favoring = favoring
                 // A value created locally and never synced has no common ancestor.
                 // With a side, the strategy settles every conflict, so keeping ours is only a guard.
+                // Assets merge by their files, so each side names its file by URL, and a merged file is adopted.
+                let type = row.id.type
+                let resolved = (ours: resolvingAssets(in: ours, type: type), theirs: resolvingAssets(in: theirs, type: type))
                 let merged = (try? base == .null
-                    ? strategy.merge(ours: ours, theirs: theirs)
-                    : strategy.merge(base: base, ours: ours, theirs: theirs)) ?? ours
+                    ? strategy.merge(ours: resolved.ours, theirs: resolved.theirs)
+                    : strategy.merge(base: resolvingAssets(in: base, type: type), ours: resolved.ours, theirs: resolved.theirs))
+                    .map { adoptingAssets(in: $0, type: type) } ?? ours
                 value = merged
                 revert = theirs.difference(from: merged)
             } else {
@@ -363,7 +453,7 @@ extension Database {
                 log("\(key) unreadable identifier, left out")
                 return nil
             }
-            var row = Row(id: id, json: columns[2].map { Data($0.utf8) }, tag: columns[1].flatMap(Data.init(hex:)), error: columns[3].flatMap(Data.init(hex:)))
+            var row = Row(id: id, json: columns[2].map { resolvingAssets(in: Data($0.utf8), type: id.type) }, tag: columns[1].flatMap(Data.init(hex:)), error: columns[3].flatMap(Data.init(hex:)))
             row.revert = columns[4].flatMap(JSONDifference.init(text:))
             return row
         }
@@ -384,7 +474,7 @@ extension Database {
                 log("JSON is not an object, not rebased", for: row.id)
                 return false
             }
-            base = value
+            base = adoptingAssets(in: value, type: row.id.type)
         } else {
             base = .null
         }
@@ -449,26 +539,6 @@ extension Database.Row {
 }
 
 extension Database where Server.Zone: ExpressibleByNilLiteral {
-    /// Saves `value` in the default zone.
-    public func save<T: Codable & Identifiable>(_ value: T) throws(Error) where T.ID: Codable & Sendable {
-        try save(value, in: nil)
-    }
-
-    /// Saves each of `values` in the default zone, in one transaction.
-    public func save<T: Codable & Identifiable>(_ values: [T]) throws(Error) where T.ID: Codable & Sendable {
-        try save(values, in: nil)
-    }
-
-    /// Removes `value` from the default zone.
-    public func remove<T: Codable & Identifiable>(_ value: T) throws(Error) where T.ID: Codable & Sendable {
-        try remove(value, in: nil)
-    }
-
-    /// Removes the value of `type` with `id` from the default zone.
-    public func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) where T.ID: Codable & Sendable {
-        try remove(type, id: id, in: nil)
-    }
-
     /// The value of `type` with `id` in the default zone.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
         try fetch(type, id: id, in: nil)
@@ -476,48 +546,40 @@ extension Database where Server.Zone: ExpressibleByNilLiteral {
 }
 
 extension Database.Batch where Server.Zone: ExpressibleByNilLiteral {
-    /// Saves `value` in the default zone.
-    public mutating func save<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
-        save(value, in: nil)
+    /// Inserts `value` in the default zone.
+    public mutating func insert<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
+        insert(value, in: nil)
     }
 
-    /// Saves each of `values` in the default zone.
-    public mutating func save<T: Codable & Identifiable>(_ values: [T]) where T.ID: Codable & Sendable {
-        save(values, in: nil)
+    /// Inserts each of `values` in the default zone.
+    public mutating func insert<T: Codable & Identifiable>(_ values: [T]) where T.ID: Codable & Sendable {
+        insert(values, in: nil)
     }
 
-    /// Removes `value` from the default zone.
-    public mutating func remove<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
-        remove(value, in: nil)
+    /// Deletes `value` from the default zone.
+    public mutating func delete<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
+        delete(value, in: nil)
     }
 
-    /// Removes the value of `type` with `id` from the default zone.
-    public mutating func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Codable & Sendable {
-        remove(type, id: id, in: nil)
+    /// Deletes the value of `type` with `id` from the default zone.
+    public mutating func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Codable & Sendable {
+        delete(type, id: id, in: nil)
+    }
+
+    /// Inserts `value` in the default zone with its `@Reference` at `keyPath` pointing at `reference`.
+    public mutating func insert<T: Codable & Identifiable, Target: Identifiable>(_ value: T, into reference: Target, at keyPath: KeyPath<T, Target.ID?>) throws(DatabaseError)
+    where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+        try insert(value, into: reference, at: keyPath, in: nil)
+    }
+
+    /// Removes the `@Reference` at `keyPath` from the stored `value` in the default zone when it points at `reference`.
+    public mutating func remove<T: Codable & Identifiable, Target: Identifiable>(_ value: T, from reference: Target, at keyPath: KeyPath<T, Target.ID?>) throws(DatabaseError)
+    where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+        try remove(value, from: reference, at: keyPath, in: nil)
     }
 }
 
 extension Database where Server.Zone == DefaultZone {
-    /// Saves `value` in the default zone.
-    public func save<T: Codable & Identifiable>(_ value: T) throws(Error) where T.ID: Codable & Sendable {
-        try save(value, in: .default)
-    }
-
-    /// Saves each of `values` in the default zone, in one transaction.
-    public func save<T: Codable & Identifiable>(_ values: [T]) throws(Error) where T.ID: Codable & Sendable {
-        try save(values, in: .default)
-    }
-
-    /// Removes `value` from the default zone.
-    public func remove<T: Codable & Identifiable>(_ value: T) throws(Error) where T.ID: Codable & Sendable {
-        try remove(value, in: .default)
-    }
-
-    /// Removes the value of `type` with `id` from the default zone.
-    public func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) where T.ID: Codable & Sendable {
-        try remove(type, id: id, in: .default)
-    }
-
     /// The value of `type` with `id` in the default zone.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
         try fetch(type, id: id, in: .default)
@@ -525,24 +587,36 @@ extension Database where Server.Zone == DefaultZone {
 }
 
 extension Database.Batch where Server.Zone == DefaultZone {
-    /// Saves `value` in the default zone.
-    public mutating func save<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
-        save(value, in: .default)
+    /// Inserts `value` in the default zone.
+    public mutating func insert<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
+        insert(value, in: .default)
     }
 
-    /// Saves each of `values` in the default zone.
-    public mutating func save<T: Codable & Identifiable>(_ values: [T]) where T.ID: Codable & Sendable {
-        save(values, in: .default)
+    /// Inserts each of `values` in the default zone.
+    public mutating func insert<T: Codable & Identifiable>(_ values: [T]) where T.ID: Codable & Sendable {
+        insert(values, in: .default)
     }
 
-    /// Removes `value` from the default zone.
-    public mutating func remove<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
-        remove(value, in: .default)
+    /// Deletes `value` from the default zone.
+    public mutating func delete<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
+        delete(value, in: .default)
     }
 
-    /// Removes the value of `type` with `id` from the default zone.
-    public mutating func remove<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Codable & Sendable {
-        remove(type, id: id, in: .default)
+    /// Deletes the value of `type` with `id` from the default zone.
+    public mutating func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Codable & Sendable {
+        delete(type, id: id, in: .default)
+    }
+
+    /// Inserts `value` in the default zone with its `@Reference` at `keyPath` pointing at `reference`.
+    public mutating func insert<T: Codable & Identifiable, Target: Identifiable>(_ value: T, into reference: Target, at keyPath: KeyPath<T, Target.ID?>) throws(DatabaseError)
+    where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+        try insert(value, into: reference, at: keyPath, in: .default)
+    }
+
+    /// Removes the `@Reference` at `keyPath` from the stored `value` in the default zone when it points at `reference`.
+    public mutating func remove<T: Codable & Identifiable, Target: Identifiable>(_ value: T, from reference: Target, at keyPath: KeyPath<T, Target.ID?>) throws(DatabaseError)
+    where T.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+        try remove(value, from: reference, at: keyPath, in: .default)
     }
 }
 
@@ -581,6 +655,16 @@ private extension Connection {
     }
 
     /// Stores `tag`, keeping any stored value and revert and clearing any error.
+    /// Stores the value whose id is `key` with its `property` set to `field`, or left out when `nil`, as a local
+    /// change measured from its last synced value.
+    func update(_ key: String, setting property: String, to field: JSONRepresentation?, from stored: Stored, current: JSONRepresentation) throws(DatabaseError) {
+        guard case .object(var object) = current else { return }
+        object.removeAll { $0.key == property }
+        if let field { object.append((key: property, value: field)) }
+        let value = JSONRepresentation.object(object)
+        try update(key, value: value.storedText, revert: (stored.synced ?? current).difference(from: value).text)
+    }
+
     func update(_ key: String, tag: Data?) throws(DatabaseError) {
         try execute(#"""
             INSERT INTO "values" (id, tag) VALUES (?, ?)
@@ -678,5 +762,56 @@ private extension Data {
             bytes.append(byte)
         }
         self.init(bytes)
+    }
+}
+
+extension Database {
+    /// A property that references another type: the type holding it, its key, and whether the holder is removed with
+    /// its target.
+    typealias Referrer = (type: String, key: String, deletesSelf: Bool)
+}
+
+extension [String: JSONSchema] {
+    /// The JSON key of the top-level `@Reference` to `target` that `keyPath` reads, found by reading it on a
+    /// placeholder whose every id is unique.
+    ///
+    /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `T` is not registered or `keyPath` is not such a reference.
+    func referenceKey<T: Decodable, Target: Identifiable>(_ keyPath: KeyPath<T, Target.ID?>, to target: Target.Type) throws(DatabaseError) -> String where Target.ID: Codable {
+        let marker = JSONAnnotation.keyword("reference", values: [String(describing: Target.self)])
+        guard let recorded = try? JSONSchema.placeholder(for: T.self), let id = recorded.value[keyPath: keyPath],
+              let json = try? JSONRepresentation(id), let path = recorded.scalars[json], path.count == 1,
+              case .key(let key) = path[0], case .object(let properties, _)? = self[String(describing: T.self)],
+              properties.contains(where: { $0.key == key && $0.value.annotations.contains(marker) })
+        else {
+            throw DatabaseError(code: SQLITE_MISUSE, message: "The key path is not a registered \(T.self)'s @Reference to \(Target.self).")
+        }
+        return key
+    }
+}
+
+extension [String: JSONSchema] {
+    /// Every property that references each type, keyed by the target's type name.
+    func referrers() -> [String: [(type: String, key: String, deletesSelf: Bool)]] {
+        var referrers: [String: [(type: String, key: String, deletesSelf: Bool)]] = [:]
+        for (type, schema) in self {
+            guard case .object(let properties, _) = schema else { continue }
+            for (key, property) in properties {
+                let deletesSelf = property.annotations.contains(.keyword("delete-self"))
+                for case .keyword(let name, let targets) in property.annotations where name == "reference" {
+                    for target in targets { referrers[target, default: []].append((type: type, key: key, deletesSelf: deletesSelf)) }
+                }
+            }
+        }
+        return referrers
+    }
+}
+
+private extension JSONRepresentation {
+    /// This object with each of `keys` taken from `other` instead, and left out where `other` has none.
+    func replacing(_ keys: Set<String>, from other: JSONRepresentation?) -> JSONRepresentation {
+        guard case .object(var object) = self else { return self }
+        object.removeAll { keys.contains($0.key) }
+        if case .object(let old)? = other { object += old.filter { keys.contains($0.key) } }
+        return .object(object)
     }
 }

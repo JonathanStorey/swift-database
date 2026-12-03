@@ -171,14 +171,11 @@ struct SyncTests {
         #expect(server.tokens.withLock { $0 } == [nil])
     }
 
-    @Test func removingAllForgetsTheToken() async throws {
+    @Test func deletingAllForgetsTheToken() async throws {
         let server = PagedServer([[note("1")]])
         let database = try Database(for: [], server: server, file: nil)
         try await database.sync()
-        try database.removeAll(keepingValues: true)
-        #expect(try database.token() == nil)
-        try await database.sync()
-        try database.removeAll(keepingValues: false)
+        try Database<PagedServer>.Session(database: database).transaction { $0.deleteAll() }
         #expect(try database.token() == nil)
         #expect(try database.ids().isEmpty)
     }
@@ -193,8 +190,8 @@ struct SyncTests {
     @Test func aZoneRemovedOnTheServerIsRemovedHere() async throws {
         let server = PagedServer([])
         let database = try Database(for: [Note.self], server: server, file: nil)
-        try database.save(Note(id: "1", title: "A"), in: "work")
-        try database.save(Note(id: "1", title: "A"), in: "home")
+        try database.transaction { $0.insert(Note(id: "1", title: "A"), in: "work") }
+        try database.transaction { $0.insert(Note(id: "1", title: "A"), in: "home") }
         server.removedZone.withLock { $0 = .some("work") }
         try await database.sync()
         #expect(try database.fetch(Note.self, id: "1", in: "work") == nil)
@@ -206,7 +203,7 @@ struct SyncTests {
     @Test func theFirstAccountKeepsValuesSavedBeforeIt() async throws {
         let server = AccountServer()
         let database = try Database(for: [Note.self], server: server, file: nil)
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         server.current.withLock { $0 = "alice" }
         try await database.sync()
         #expect(try database.fetch(Note.self, id: "1") != nil)
@@ -217,7 +214,7 @@ struct SyncTests {
         server.current.withLock { $0 = "alice" }
         let database = try Database(for: [Note.self], server: server, file: nil)
         try await database.sync()
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         try await database.sync()
         #expect(try database.fetch(Note.self, id: "1") != nil)
     }
@@ -227,7 +224,7 @@ struct SyncTests {
         server.current.withLock { $0 = "alice" }
         let database = try Database(for: [Note.self], server: server, file: nil)
         try await database.sync()
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         server.current.withLock { $0 = "bob" }
         try await database.sync()
         #expect(try database.ids().isEmpty)
@@ -238,11 +235,11 @@ struct SyncTests {
         server.current.withLock { $0 = "alice" }
         let database = try Database(for: [Note.self], server: server, file: nil)
         try await database.sync()
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         server.current.withLock { $0 = nil }
         try await database.sync()
         #expect(try database.ids().isEmpty)
-        try database.save(Note(id: "2", title: "B"))
+        try database.transaction { $0.insert(Note(id: "2", title: "B")) }
         server.current.withLock { $0 = "bob" }
         try await database.sync()
         #expect(try database.fetch(Note.self, id: "2") != nil)
@@ -252,7 +249,7 @@ struct SyncTests {
         let server = AccountServer()
         server.current.withLock { $0 = "alice" }
         try await Database(for: [Note.self], server: server, file: file).sync()
-        try Database(for: [Note.self], server: server, file: file).save(Note(id: "1", title: "A"))
+        try Database(for: [Note.self], server: server, file: file).transaction { $0.insert(Note(id: "1", title: "A")) }
         server.current.withLock { $0 = "bob" }
         let database = try Database(for: [Note.self], server: server, file: file)
         try await database.sync()
@@ -264,7 +261,7 @@ struct SyncTests {
         server.current.withLock { $0 = "alice" }
         let database = try Database(for: [Note.self], server: server, file: nil)
         try await database.sync()
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         server.failing.withLock { $0 = true }
         await #expect(throws: AccountServer.Failure.self) { try await database.sync() }
         #expect(server.fetches.withLock { $0 } == 1)
@@ -276,8 +273,8 @@ struct SyncTests {
     @Test func aServerReadsOtherStoredValuesWhileSending() async throws {
         let server = RelationServer()
         let database = try Database(for: [Note.self, Link.self], server: server, file: nil)
-        try database.save(Note(id: "groceries", title: "Milk and eggs"), in: "home")
-        try database.save(Link(id: "groceries"), in: "home")
+        try database.transaction { $0.insert(Note(id: "groceries", title: "Milk and eggs"), in: "home") }
+        try database.transaction { $0.insert(Link(id: "groceries"), in: "home") }
         try await database.sync()
         let link = try #require(server.sent.withLock { $0 }.first { $0.row.id.type == "Link" })
         #expect(link.related == "Milk and eggs")

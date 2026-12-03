@@ -64,7 +64,7 @@ struct CKRecordRoundTripTests {
 
     @Test func theSendingDeviceKeepsItsValueAndIsInSync() async throws {
         let database = try Database(for: [CKRecordEncoderTests.Item.self], server: RecordCloud(), file: nil)
-        try database.save(item)
+        try database.transaction { $0.insert(item) }
         let before = try stored(database)
         #expect(before.revert != nil, "Saved and not yet synced.")
 
@@ -87,7 +87,7 @@ struct CKRecordRoundTripTests {
     @Test func anotherDeviceStoresTheSameText() async throws {
         let cloud = RecordCloud()
         let sender = try Database(for: [CKRecordEncoderTests.Item.self], server: cloud, file: nil)
-        try sender.save(item)
+        try sender.transaction { $0.insert(item) }
         try await sender.sync()
 
         let receiver = try Database(for: [CKRecordEncoderTests.Item.self], server: cloud, file: nil)
@@ -100,12 +100,12 @@ struct CKRecordRoundTripTests {
     @Test func anEditSendsOnlyItsKeysAndStaysInSync() async throws {
         let cloud = RecordCloud()
         let database = try Database(for: [CKRecordEncoderTests.Item.self], server: cloud, file: nil)
-        try database.save(item)
+        try database.transaction { $0.insert(item) }
         try await database.sync()
 
         var edited = item
         edited.title = "B"
-        try database.save(edited)
+        try database.transaction { $0.insert(edited) }
         try await database.sync()
         #expect(cloud.sentKeys.withLock { $0[#"Item:"42""#] } == ["title"], "Only the edited key is sent.")
         #expect(try stored(database).revert == nil)

@@ -200,7 +200,7 @@ struct CouchSyncServerTests {
     @Test func aValueReachesTheOtherDevice() async throws {
         try await couch.reset()
         let a = try couch.device(), b = try couch.device()
-        try a.save(Note(id: "1", title: "Hello"))
+        try a.transaction { $0.insert(Note(id: "1", title: "Hello")) }
         try await a.sync()
         try await b.sync()
         #expect(try b.titles() == ["1": "Hello"])
@@ -210,13 +210,13 @@ struct CouchSyncServerTests {
     @Test func editsOnBothDevicesEndTheSameOnBoth() async throws {
         try await couch.reset()
         let a = try couch.device(), b = try couch.device()
-        try a.save(Note(id: "1", title: "A"))
+        try a.transaction { $0.insert(Note(id: "1", title: "A")) }
         try await a.sync()
         try await b.sync()
-        try a.save(Note(id: "1", title: "From A"))
+        try a.transaction { $0.insert(Note(id: "1", title: "From A")) }
         try await a.sync()
         // B edits against the older revision. Its sync fetches A's first, merges, then uploads.
-        try b.save(Note(id: "1", title: "From B"))
+        try b.transaction { $0.insert(Note(id: "1", title: "From B")) }
         try await b.sync()
         try await a.sync()
         #expect(try a.titles() == ["1": "From B"])
@@ -228,10 +228,10 @@ struct CouchSyncServerTests {
     @Test func aRemovalReachesTheOtherDevice() async throws {
         try await couch.reset()
         let a = try couch.device(), b = try couch.device()
-        try a.save([Note(id: "1", title: "A"), Note(id: "2", title: "B")])
+        try a.transaction { $0.insert([Note(id: "1", title: "A"), Note(id: "2", title: "B")]) }
         try await a.sync()
         try await b.sync()
-        try b.remove(Note(id: "1", title: "A"))
+        try b.transaction { $0.delete(Note(id: "1", title: "A")) }
         try await b.sync()
         try await a.sync()
         #expect(try a.titles() == ["2": "B"])
@@ -241,7 +241,7 @@ struct CouchSyncServerTests {
     @Test func anUploadAgainstAnOldRevisionIsLeftOut() async throws {
         try await couch.reset()
         let a = try couch.device()
-        try a.save(Note(id: "1", title: "A"))
+        try a.transaction { $0.insert(Note(id: "1", title: "A")) }
         try await a.sync()
         let stale = Row(id: Row.ID(type: "Note", id: "1", zone: nil), json: Data(#"{"id":"1","title":"Old"}"#.utf8), tag: Data("1-stale".utf8))
         let accepted = try await couch.server.upload([stale][...], to: CouchSyncServer.databaseName(for: nil))
@@ -252,7 +252,7 @@ struct CouchSyncServerTests {
         try await couch.reset()
         let a = try couch.device(), b = try couch.device()
         let packing = Note(id: "1", title: "Packing")
-        try a.save(packing, in: "Trip ✓ 2026")
+        try a.transaction { $0.insert(packing, in: "Trip ✓ 2026") }
         try await a.sync()
         let (data, _) = try await couch.send("GET", "_all_dbs")
         #expect(try JSONDecoder().decode([String].self, from: data).contains(CouchSyncServer.databaseName(for: "Trip ✓ 2026")))
@@ -266,8 +266,8 @@ struct CouchSyncServerTests {
         let a = try couch.device(), b = try couch.device()
         let packing = Note(id: "1", title: "Packing")
         let home = Note(id: "1", title: "Home")
-        try a.save(packing, in: "Trip")
-        try a.save(home)
+        try a.transaction { $0.insert(packing, in: "Trip") }
+        try a.transaction { $0.insert(home) }
         try await a.sync()
         try await b.sync()
         #expect(try b.fetch(Note.self, id: "1", in: "Trip") == packing)
@@ -285,7 +285,7 @@ struct CouchSyncServerTests {
         try await a.sync()
         // Saved before its database exists: it is sent, not removed.
         let packing = Note(id: "1", title: "Packing")
-        try a.save(packing, in: "Trip")
+        try a.transaction { $0.insert(packing, in: "Trip") }
         try await a.sync()
         try await a.sync()
         #expect(try a.fetch(Note.self, id: "1", in: "Trip") == packing)
@@ -295,7 +295,7 @@ struct CouchSyncServerTests {
     @Test func manyValuesArriveInPages() async throws {
         try await couch.reset()
         let a = try couch.device(), b = try couch.device()
-        try a.save((1...1201).map { Note(id: String($0), title: "Note \($0)") })
+        try a.transaction { $0.insert((1...1201).map { Note(id: String($0), title: "Note \($0)") }) }
         try await a.sync()
         #expect(try a.pending().isEmpty)
         try await b.sync()
@@ -306,14 +306,14 @@ struct CouchSyncServerTests {
     @Test func aSecondSyncFetchesOnlyWhatChanged() async throws {
         try await couch.reset()
         let a = try couch.device(), b = try couch.device()
-        try a.save(Note(id: "1", title: "A"))
+        try a.transaction { $0.insert(Note(id: "1", title: "A")) }
         try await a.sync()
         try await b.sync()
         let first = try b.tokens()
         #expect(!first.isEmpty)
         try await b.sync()
         #expect(try b.tokens() == first)
-        try a.save(Note(id: "2", title: "B"))
+        try a.transaction { $0.insert(Note(id: "2", title: "B")) }
         try await a.sync()
         try await b.sync()
         #expect(try b.tokens() != first)
@@ -325,13 +325,13 @@ struct CouchSyncServerTests {
     @Test func editsToDifferentPropertiesCombineOnBothDevices() async throws {
         try await couch.reset()
         let a = try couch.device(), b = try couch.device()
-        try a.save(Page(id: "1", title: "Title", body: "Body"))
+        try a.transaction { $0.insert(Page(id: "1", title: "Title", body: "Body")) }
         try await a.sync()
         try await b.sync()
-        try a.save(Page(id: "1", title: "A's title", body: "Body"))
+        try a.transaction { $0.insert(Page(id: "1", title: "A's title", body: "Body")) }
         try await a.sync()
         // B edits the body against the older revision. Its fetch merges A's title in, three ways from the base.
-        try b.save(Page(id: "1", title: "Title", body: "B's body"))
+        try b.transaction { $0.insert(Page(id: "1", title: "Title", body: "B's body")) }
         try await b.sync()
         try await a.sync()
         let merged = Page(id: "1", title: "A's title", body: "B's body")
@@ -345,8 +345,8 @@ struct CouchSyncServerTests {
         try await couch.reset()
         let a = try couch.device(), b = try couch.device()
         // Neither device has synced, so B's merge has no base: a two-way merge.
-        try a.save(Page(id: "1", title: "Shared", body: "From A"))
-        try b.save(Page(id: "1", title: "Shared", body: "From B"))
+        try a.transaction { $0.insert(Page(id: "1", title: "Shared", body: "From A")) }
+        try b.transaction { $0.insert(Page(id: "1", title: "Shared", body: "From B")) }
         try await a.sync()
         try await b.sync()
         try await a.sync()
@@ -360,12 +360,12 @@ struct CouchSyncServerTests {
     @Test func aMergeableCountAddsBothDevicesIncrements() async throws {
         try await couch.reset()
         let a = try couch.device(), b = try couch.device()
-        try a.save(Tally(id: "1", count: Count(rawValue: 10)))
+        try a.transaction { $0.insert(Tally(id: "1", count: Count(rawValue: 10))) }
         try await a.sync()
         try await b.sync()
-        try a.save(Tally(id: "1", count: Count(rawValue: 11)))
+        try a.transaction { $0.insert(Tally(id: "1", count: Count(rawValue: 11))) }
         try await a.sync()
-        try b.save(Tally(id: "1", count: Count(rawValue: 12)))
+        try b.transaction { $0.insert(Tally(id: "1", count: Count(rawValue: 12))) }
         try await b.sync()
         try await a.sync()
         #expect(try a.value(Tally.self, "1")?.count.rawValue == 13)
@@ -378,7 +378,7 @@ struct CouchSyncServerTests {
     @Test func malformedJSONIsNeverMergedAndTheNextUploadRepairsIt() async throws {
         try await couch.reset()
         let a = try couch.device(), b = try couch.device()
-        try a.save(Page(id: "1", title: "Title", body: "Body"))
+        try a.transaction { $0.insert(Page(id: "1", title: "Title", body: "Body")) }
         try await a.sync()
         try await b.sync()
         try await couch.overwrite("Page", key: "1", json: "{broken")
@@ -386,7 +386,7 @@ struct CouchSyncServerTests {
         try await a.sync()
         #expect(try a.value(Page.self, "1") == Page(id: "1", title: "Title", body: "Body"))
         // B has an edit: the broken body is ignored, but its revision is kept, so B's upload is accepted.
-        try b.save(Page(id: "1", title: "Title", body: "Fixed"))
+        try b.transaction { $0.insert(Page(id: "1", title: "Title", body: "Fixed")) }
         try await b.sync()
         #expect(try b.pending().isEmpty)
         #expect(try await couch.json("Page", key: "1")?["body"] as? String == "Fixed")
@@ -397,7 +397,7 @@ struct CouchSyncServerTests {
     @Test func anOlderAppNeverSavesOverAValueItCannotRead() async throws {
         try await couch.reset()
         let a = try couch.device(), b = try couch.device()
-        try a.save(Page(id: "1", title: "Title", body: "Body"))
+        try a.transaction { $0.insert(Page(id: "1", title: "Title", body: "Body")) }
         try await a.sync()
         try await b.sync()
         // A newer version, say, changed `title` to a number and added a key this app does not know.
@@ -407,7 +407,7 @@ struct CouchSyncServerTests {
         #expect(try a.value(Page.self, "1") == nil)
         #expect(try a.object("1")?["title"] as? NSNumber == 42)
         // A blind save from this app is ignored and logged, so nothing goes up.
-        try a.save(Page(id: "1", title: "Title again", body: "Body"))
+        try a.transaction { $0.insert(Page(id: "1", title: "Title again", body: "Body")) }
         #expect(try a.pending().isEmpty)
         try await a.sync()
         let server = try #require(try await couch.json("Page", key: "1"))
@@ -420,12 +420,12 @@ struct CouchSyncServerTests {
     @Test func anIncompatibleValueMergesWithALocalEditThreeWays() async throws {
         try await couch.reset()
         let a = try couch.device(), b = try couch.device()
-        try a.save(Page(id: "1", title: "Title", body: "Body"))
+        try a.transaction { $0.insert(Page(id: "1", title: "Title", body: "Body")) }
         try await a.sync()
         try await b.sync()
         try await couch.overwrite("Page", key: "1", json: #"{"id":"1","title":"Title","body":"Body","pinned":true}"#)
         // B's edit to the body meets the server's added key: both survive the merge.
-        try b.save(Page(id: "1", title: "Title", body: "B's body"))
+        try b.transaction { $0.insert(Page(id: "1", title: "Title", body: "B's body")) }
         try await b.sync()
         let server = try #require(try await couch.json("Page", key: "1"))
         #expect(server["body"] as? String == "B's body")
@@ -436,11 +436,11 @@ struct CouchSyncServerTests {
     @Test func anOlderDeviceNeverUploadsItsShapeOverANewerOne() async throws {
         try await couch.reset()
         let a = try couch.device(), b = try couch.device()
-        try a.save(Page(id: "1", title: "Title", body: "Body"))
+        try a.transaction { $0.insert(Page(id: "1", title: "Title", body: "Body")) }
         try await a.sync()
         try await b.sync()
         // B, an older version, edits the title while a newer version makes it a number.
-        try b.save(Page(id: "1", title: "B's title", body: "Body"))
+        try b.transaction { $0.insert(Page(id: "1", title: "B's title", body: "Body")) }
         try await couch.overwrite("Page", key: "1", json: #"{"id":"1","title":42,"body":"Body"}"#)
         try await b.sync()
         #expect(try b.pending().isEmpty)

@@ -22,10 +22,10 @@ struct ObserveTests {
         let database = try LocalDatabase(for: [Note.self], file: nil)
         let recorder = Recorder()
         let observer = recorder.observe(database)
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         try database.transaction { batch in
-            batch.save(Note(id: "2", title: "B"))
-            batch.remove(Note.self, id: "1")
+            batch.insert(Note(id: "2", title: "B"))
+            batch.delete(Note.self, id: "1")
         }
         database.waitForObservers()
         #expect(recorder.all.map(\.ids) == [[id("1")], [id("1"), id("2")]])
@@ -46,13 +46,13 @@ struct ObserveTests {
 
     @Test func removingAZoneReportsEachValueInIt() throws {
         let database = try LocalDatabase(for: [Note.self], file: nil)
-        try database.save(Note(id: "1", title: "A"), in: "work")
-        try database.save(Note(id: "2", title: "B"), in: "work")
-        try database.save(Note(id: "1", title: "C"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A"), in: "work") }
+        try database.transaction { $0.insert(Note(id: "2", title: "B"), in: "work") }
+        try database.transaction { $0.insert(Note(id: "1", title: "C")) }
         let recorder = Recorder()
         let observer = recorder.observe(database)
-        try database.remove(zone: "work")
-        try database.removeAll(keepingValues: false)
+        try database.transaction { $0.delete(zone: "work") }
+        try LocalDatabase.Session(database: database).transaction { $0.deleteAll() }
         database.waitForObservers()
         #expect(recorder.all.map(\.ids) == [[id("1", in: "work"), id("2", in: "work")], [id("1")]])
         _ = observer
@@ -62,8 +62,8 @@ struct ObserveTests {
         let database = try LocalDatabase(for: [Note.self], file: nil)
         let recorder = Recorder()
         let observer = recorder.observe(database)
-        try database.remove(zone: "empty")
-        try database.save([Note]())
+        try database.transaction { $0.delete(zone: "empty") }
+        try database.transaction { $0.insert([Note]()) }
         database.waitForObservers()
         #expect(recorder.all.isEmpty)
         _ = observer
@@ -73,10 +73,10 @@ struct ObserveTests {
         let database = try LocalDatabase(for: [Note.self], file: nil)
         let recorder = Recorder()
         var observer: LocalDatabase.Observer? = recorder.observe(database)
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         database.waitForObservers()
         observer = nil
-        try database.save(Note(id: "2", title: "B"))
+        try database.transaction { $0.insert(Note(id: "2", title: "B")) }
         database.waitForObservers()
         #expect(recorder.all.count == 1)
         _ = observer
@@ -90,9 +90,9 @@ struct ObserveTests {
             let titles = keys.compactMap { try? database.fetch(Note.self, id: $0) }.map(\.title)
             seen.withLock { $0 += titles }
             // A write from a handler is delivered after the one being handled, never during it.
-            if titles == ["A"] { try? database.save(Note(id: "2", title: "B")) }
+            if titles == ["A"] { try? database.transaction { $0.insert(Note(id: "2", title: "B")) } }
         }
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         database.waitForObservers()
         #expect(seen.withLock { $0 } == ["A", "B"])
         _ = observer
@@ -102,7 +102,7 @@ struct ObserveTests {
         let database = try LocalDatabase(for: [Note.self], file: nil)
         let first = Recorder(), second = Recorder()
         let observers = [first.observe(database), second.observe(database)]
-        try database.save(Note(id: "1", title: "A"))
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         database.waitForObservers()
         #expect(first.all.count == 1)
         #expect(second.all.count == 1)
@@ -114,7 +114,7 @@ struct ObserveTests {
         let lock = Mutex(0)
         let observer = database.observe { _ in lock.withLock { $0 += 1 } }
         // Delivered on the writer, the handler would wait forever for the lock the writer holds.
-        try lock.withLock { _ in try database.save(Note(id: "1", title: "A")) }
+        try lock.withLock { _ in try database.transaction { $0.insert(Note(id: "1", title: "A")) } }
         database.waitForObservers()
         #expect(lock.withLock { $0 } == 1)
         _ = observer

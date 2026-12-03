@@ -134,7 +134,7 @@ struct CloudTests {
     @Test func uploadsAndConfirmsANewValue() async throws {
         let cloud = FakeCloud()
         let device = try makeDevice(cloud)
-        try device.save(note("A"))
+        try device.transaction { $0.insert(note("A")) }
         try await device.sync()
         #expect(cloud.value("1") == json(#"{"id":"1","title":"A","body":""}"#))
         #expect(try device.pending().isEmpty)
@@ -143,7 +143,7 @@ struct CloudTests {
     @Test func itsOwnUploadComingBackChangesNothing() async throws {
         let cloud = FakeCloud()
         let device = try makeDevice(cloud)
-        try device.save(note("A"))
+        try device.transaction { $0.insert(note("A")) }
         try await device.sync()
         try await device.sync()
         #expect(try device.value("1") == json(#"{"id":"1","title":"A","body":""}"#))
@@ -154,7 +154,7 @@ struct CloudTests {
     @Test func aSecondSyncWithNothingNewSendsNothing() async throws {
         let cloud = FakeCloud()
         let device = try makeDevice(cloud)
-        try device.save(note("A"))
+        try device.transaction { $0.insert(note("A")) }
         try await device.sync()
         try await device.sync()
         #expect(cloud.state.withLock { $0.sends } == 1)
@@ -164,12 +164,12 @@ struct CloudTests {
     @Test func editsAndRemovalsReachTheServer() async throws {
         let cloud = FakeCloud()
         let device = try makeDevice(cloud)
-        try device.save(note("A"))
+        try device.transaction { $0.insert(note("A")) }
         try await device.sync()
-        try device.save(note("B"))
+        try device.transaction { $0.insert(note("B")) }
         try await device.sync()
         #expect(cloud.value("1") == json(#"{"id":"1","title":"B","body":""}"#))
-        try device.remove(note("B"))
+        try device.transaction { $0.delete(note("B")) }
         try await device.sync()
         #expect(cloud.value("1") == nil)
         #expect(try device.value("1") == nil)
@@ -179,8 +179,8 @@ struct CloudTests {
     @Test func aValueCreatedAndRemovedBeforeSyncingNeverReachesTheServer() async throws {
         let cloud = FakeCloud()
         let device = try makeDevice(cloud)
-        try device.save(note("A"))
-        try device.remove(note("A"))
+        try device.transaction { $0.insert(note("A")) }
+        try device.transaction { $0.delete(note("A")) }
         try await device.sync()
         #expect(cloud.state.withLock { $0.records.isEmpty && $0.sends == 0 })
     }
@@ -188,7 +188,7 @@ struct CloudTests {
     @Test func overlappingSyncsEndInSync() async throws {
         let cloud = FakeCloud()
         let device = try makeDevice(cloud)
-        try device.save([note("A"), Memo(id: "2", title: "B", body: "")])
+        try device.transaction { $0.insert([note("A"), Memo(id: "2", title: "B", body: "")]) }
         async let first: Void = device.sync()
         async let second: Void = device.sync()
         _ = try await (first, second)
@@ -201,8 +201,8 @@ struct CloudTests {
     @Test func zonesSyncTogether() async throws {
         let cloud = FakeCloud()
         let device = try makeDevice(cloud)
-        try device.save(note("Home"))
-        try device.save(note("Work"), in: "work")
+        try device.transaction { $0.insert(note("Home")) }
+        try device.transaction { $0.insert(note("Work"), in: "work") }
         try await device.sync()
         #expect(cloud.value("1") == json(#"{"id":"1","title":"Home","body":""}"#))
         #expect(cloud.value("1", in: "work") == json(#"{"id":"1","title":"Work","body":""}"#))
@@ -210,9 +210,10 @@ struct CloudTests {
         let other = try makeDevice(cloud)
         try await other.sync()
         #expect(try other.fetch(Memo.self, id: "1", in: "work") == note("Work"))
-        try other.remove(zone: "work")
+        try other.transaction { $0.delete(zone: "work") }
         #expect(try other.fetch(Memo.self, id: "1", in: "work") == nil)
         #expect(try other.fetch(Memo.self, id: "1") == note("Home"))
+        #expect(try other.pending().count == 1, "A synced value's deletion is sent.")
     }
 
     // MARK: Two devices
@@ -220,7 +221,7 @@ struct CloudTests {
     @Test func aValueCreatedOnOneDeviceReachesTheOther() async throws {
         let cloud = FakeCloud()
         let (a, b) = (try makeDevice(cloud), try makeDevice(cloud))
-        try a.save(note("A"))
+        try a.transaction { $0.insert(note("A")) }
         try await a.sync()
         try await b.sync()
         #expect(try b.value("1") == json(#"{"id":"1","title":"A","body":""}"#))
@@ -230,10 +231,10 @@ struct CloudTests {
     @Test func aRemovalOnOneDeviceReachesTheOther() async throws {
         let cloud = FakeCloud()
         let (a, b) = (try makeDevice(cloud), try makeDevice(cloud))
-        try a.save(note("A"))
+        try a.transaction { $0.insert(note("A")) }
         try await a.sync()
         try await b.sync()
-        try a.remove(note("A"))
+        try a.transaction { $0.delete(note("A")) }
         try await a.sync()
         try await b.sync()
         #expect(try b.value("1") == nil)
@@ -242,11 +243,11 @@ struct CloudTests {
     @Test func editsToDifferentPropertiesBothSurvive() async throws {
         let cloud = FakeCloud()
         let (a, b) = (try makeDevice(cloud), try makeDevice(cloud))
-        try a.save(note("T", "B"))
+        try a.transaction { $0.insert(note("T", "B")) }
         try await a.sync()
         try await b.sync()
-        try a.save(note("Title from A", "B"))
-        try b.save(note("T", "Body from B"))
+        try a.transaction { $0.insert(note("Title from A", "B")) }
+        try b.transaction { $0.insert(note("T", "Body from B")) }
         try await a.sync()
         try await b.sync()
         try await a.sync()
@@ -259,11 +260,11 @@ struct CloudTests {
     @Test func conflictingEditsKeepTheLastSyncersSideByDefault() async throws {
         let cloud = FakeCloud()
         let (a, b) = (try makeDevice(cloud), try makeDevice(cloud))
-        try a.save(note("T"))
+        try a.transaction { $0.insert(note("T")) }
         try await a.sync()
         try await b.sync()
-        try a.save(note("A"))
-        try b.save(note("B"))
+        try a.transaction { $0.insert(note("A")) }
+        try b.transaction { $0.insert(note("B")) }
         try await a.sync()
         // B's sync fetches A's title first, keeps its own (`.ours`), and sends it with the fresh tag.
         try await b.sync()
@@ -277,11 +278,11 @@ struct CloudTests {
     @Test func incrementsOnBothDevicesAddUp() async throws {
         let cloud = FakeCloud()
         let (a, b) = (try makeDevice(cloud), try makeDevice(cloud))
-        try a.save(Post(id: "1", views: Count(rawValue: 10)))
+        try a.transaction { $0.insert(Post(id: "1", views: Count(rawValue: 10))) }
         try await a.sync()
         try await b.sync()
-        try a.save(Post(id: "1", views: Count(rawValue: 11)))
-        try b.save(Post(id: "1", views: Count(rawValue: 12)))
+        try a.transaction { $0.insert(Post(id: "1", views: Count(rawValue: 11))) }
+        try b.transaction { $0.insert(Post(id: "1", views: Count(rawValue: 12))) }
         try await a.sync()
         try await b.sync()
         try await a.sync()
@@ -294,13 +295,13 @@ struct CloudTests {
     @Test func repeatedIncrementsAreCountedOnce() async throws {
         let cloud = FakeCloud()
         let (a, b) = (try makeDevice(cloud), try makeDevice(cloud))
-        try a.save(Post(id: "1", views: Count(rawValue: 10)))
+        try a.transaction { $0.insert(Post(id: "1", views: Count(rawValue: 10))) }
         try await a.sync()
         try await b.sync()
-        try a.save(Post(id: "1", views: Count(rawValue: 11)))
+        try a.transaction { $0.insert(Post(id: "1", views: Count(rawValue: 11))) }
         try await a.sync()
         // A's earlier upload comes back on the next fetch, while this increment is still pending.
-        try a.save(Post(id: "1", views: Count(rawValue: 12)))
+        try a.transaction { $0.insert(Post(id: "1", views: Count(rawValue: 12))) }
         try await a.sync()
         try await b.sync()
         let total = json(#"{"id":"1","views":12}"#)
@@ -311,11 +312,11 @@ struct CloudTests {
     @Test func aRemovalWinsOverAnEditWhenTheRemovalSyncsFirst() async throws {
         let cloud = FakeCloud()
         let (a, b) = (try makeDevice(cloud), try makeDevice(cloud))
-        try a.save(note("T"))
+        try a.transaction { $0.insert(note("T")) }
         try await a.sync()
         try await b.sync()
-        try a.remove(note("T"))
-        try b.save(note("Edited"))
+        try a.transaction { $0.delete(note("T")) }
+        try b.transaction { $0.insert(note("Edited")) }
         try await a.sync()
         try await b.sync()
         #expect(try b.value("1") == nil)
@@ -326,11 +327,11 @@ struct CloudTests {
     @Test func aRemovalWinsOverAnEditWhenTheEditSyncsFirst() async throws {
         let cloud = FakeCloud()
         let (a, b) = (try makeDevice(cloud), try makeDevice(cloud))
-        try a.save(note("T"))
+        try a.transaction { $0.insert(note("T")) }
         try await a.sync()
         try await b.sync()
-        try a.remove(note("T"))
-        try b.save(note("Edited"))
+        try a.transaction { $0.delete(note("T")) }
+        try b.transaction { $0.insert(note("Edited")) }
         try await b.sync()
         try await a.sync()
         try await b.sync()
@@ -342,12 +343,12 @@ struct CloudTests {
     @Test func aValueRemovedAndRecreatedReachesTheOtherDevice() async throws {
         let cloud = FakeCloud()
         let (a, b) = (try makeDevice(cloud), try makeDevice(cloud))
-        try a.save(note("First"))
+        try a.transaction { $0.insert(note("First")) }
         try await a.sync()
         try await b.sync()
-        try a.remove(note("First"))
+        try a.transaction { $0.delete(note("First")) }
         try await a.sync()
-        try a.save(note("Second"))
+        try a.transaction { $0.insert(note("Second")) }
         try await a.sync()
         try await b.sync()
         #expect(try b.value("1") == json(#"{"id":"1","title":"Second","body":""}"#))
@@ -357,11 +358,14 @@ struct CloudTests {
     @Test func aDeviceThatForgetsTheServerUploadsEverythingAgain() async throws {
         let cloud = FakeCloud()
         let device = try makeDevice(cloud)
-        try device.save(note("A"))
+        try device.transaction { $0.insert(note("A")) }
         try await device.sync()
         // As after CloudKit's encrypted data reset: the server starts empty.
         cloud.state.withLock { $0 = FakeCloud.State() }
-        try device.removeAll(keepingValues: true)
+        try Database<FakeCloud>.Session(database: device).transaction { batch in
+            batch.rebaseAll()
+            batch.save(token: nil)
+        }
         try await device.sync()
         #expect(cloud.value("1") == json(#"{"id":"1","title":"A","body":""}"#))
         #expect(try device.pending().isEmpty)
