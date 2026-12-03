@@ -97,23 +97,31 @@ struct OlderValueTests {
         #expect(row.tag == "010203")
     }
 
-    @Test func aNewerValueStillReplacesLocalChangesAndBlocksInserts() throws {
+    @Test func aKeyOfAnotherTypeStaysAsTheServerSentItAndTheRestMerges() throws {
         let database = try LocalDatabase(for: [Chore.self], file: nil)
         try database.seed(synced: #"{"id":"1","title":"A"}"#, local: #"{"id":"1","title":"B"}"#, type: "Chore")
-        // A newer version made `minutes` text.
+        // Another version made `minutes` text.
         try database.save(server: [server(#"{"id":"1","title":"A","minutes":"many"}"#, type: "Chore", tag: tag)])
-        #expect(try database.row("1").revert == nil)
-        try database.transaction { $0.insert(Chore(id: "1", title: "C", isDone: false, minutes: 0, tags: [])) }
-        #expect(try database.row("1").value == json(#"{"id":"1","title":"A","minutes":"many"}"#))
-        #expect(try database.pending().isEmpty)
+        #expect(try database.row("1").value == json(#"{"id":"1","title":"B","minutes":"many"}"#))
+        #expect(try database.pending().count == 1)
     }
 
-    @Test func anUnknownCaseIsANewerValue() throws {
+    @Test func anInsertKeepsKeysOfAnotherTypeAndSavesTheRest() throws {
+        let database = try LocalDatabase(for: [Chore.self], file: nil)
+        try database.save(server: [server(#"{"id":"1","title":"A","minutes":"many"}"#, type: "Chore", tag: tag)])
+        try database.transaction { $0.insert(Chore(id: "1", title: "C", isDone: true, minutes: 0, tags: [])) }
+        let row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":"C","isDone":true,"minutes":"many","tags":[]}"#))
+        #expect(row.tag == "010203")
+        #expect(try database.pending().count == 1)
+    }
+
+    @Test func anUnknownCaseIsKept() throws {
         let database = try LocalDatabase(for: [Entry.self], file: nil)
-        try database.save(server: [server(#"{"id":"1","mood":"sleepy"}"#, type: "Entry", tag: tag)])
+        try database.save(server: [server(#"{"id":"1","mood":"sleepy","note":"x"}"#, type: "Entry", tag: tag)])
         try database.transaction { $0.insert(Entry(id: "1", mood: .calm)) }
-        #expect(try database.row("1").value == json(#"{"id":"1","mood":"sleepy"}"#))
-        #expect(try database.pending().isEmpty)
+        #expect(try database.row("1").value == json(#"{"id":"1","mood":"sleepy","note":"x"}"#))
+        #expect(try database.pending().isEmpty, "The only key the app changed is one it cannot read.")
     }
 }
 

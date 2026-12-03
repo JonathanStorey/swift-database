@@ -104,14 +104,15 @@ Only SQLite errors throw. Everything else is handled and logged:
 
 - A body that is not a JSON object is ignored. From a server, its tag is still kept, so the next upload does not
   conflict.
-- A server value with a declared key of another type, such as a newer version's, is saved as sent and replaces
-  unsynced local changes, so an app never uploads its own shape over it. A value missing declared keys is an older
-  version's, and keys the type does not declare are a newer version's additions, so neither stops a merge.
+- A declared key the registered type cannot read, such as another version's change of type or a case this app does
+  not know, keeps the server's value, so an app never uploads its own shape over it, and the rest of the value
+  merges. A missing declared key is an older version's, and a key the type does not declare is a newer version's
+  addition, so both merge as usual.
 - Stored data that cannot be read gives way: the server's value wins, and an app edit is saved as new.
 - An app insert keeps top-level keys its registered type does not declare, so an older app never removes a newer
   version's data.
-- An app insert over a synced value with a declared key of another type is ignored, so an app never uploads its own
-  shape over a newer version's. An insert over an older version's value is saved, and a deletion always applies.
+- An app insert keeps each synced key its registered type cannot read, and saves and sends the rest, so the user's
+  edit is kept and another version's data is too. A deletion always applies.
 
 ### Syncing
 
