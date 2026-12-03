@@ -406,7 +406,7 @@ struct CouchSyncServerTests {
         // Saved as the server sent it, so `Page` cannot read it and the app sees it as missing.
         #expect(try a.value(Page.self, "1") == nil)
         #expect(try a.object("1")?["title"] as? NSNumber == 42)
-        // A blind save from this app is ignored and logged, so nothing goes up.
+        // A blind save from this app keeps the title it cannot read, and changes nothing else, so nothing goes up.
         try a.transaction { $0.insert(Page(id: "1", title: "Title again", body: "Body")) }
         #expect(try a.pending().isEmpty)
         try await a.sync()

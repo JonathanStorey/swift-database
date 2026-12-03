@@ -43,8 +43,9 @@ extension Database {
         ///
         /// Top-level keys the registered type does not declare, such as a newer version's, are kept from the stored
         /// value, so an older app never removes them, and so are its references, which only `insert(_:into:at:)` and
-        /// `remove(_:from:at:)` change. An insert over a synced value the registered type cannot read, usually
-        /// another version's, is ignored and logged, so this app never uploads its own shape over it.
+        /// `remove(_:from:at:)` change. So is each synced key the registered type cannot read, such as another
+        /// version's change of type or a case this app does not know, so this app never uploads its own shape over
+        /// it. The rest is saved and sent.
         ///
         /// - Precondition: `value` encodes as a JSON object.
         public mutating func insert<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) where T.ID: Codable & Sendable {
@@ -110,13 +111,15 @@ extension Database {
 
     /// The value of `type` with `id` in `zone`, or `nil` when there is none, it was removed, or `type` cannot read
     /// it.
+    ///
+    /// A key an older version never wrote is filled as `defaults` says.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) throws(Error) -> T? where T.ID: Codable & Sendable {
         let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
         let text = try execute(#"SELECT value FROM "values" WHERE id = ?"#, [identifier.text]).first?.first ?? nil
         guard let text else { return nil }
         let decoder = JSONDecoder()
         decoder.userInfo[.zone] = (try? JSONRepresentation(identifier.zone)) ?? .null
-        do { return try decoder.decode(type, from: resolvingAssets(in: Data(text.utf8), type: identifier.type)) } catch {
+        do { return try decoder.decode(type, from: resolvingAssets(in: Data(text.utf8), type: identifier.type), defaults: defaults) } catch {
             log("unreadable, fetched as missing", for: identifier)
             return nil
         }
@@ -269,7 +272,9 @@ extension Database {
 
     /// Stores an app value, pending against the last synced value, and keeps the tag.
     ///
-    /// The stored references stay, except the one `setting` names, which takes the given id.
+    /// The stored references stay, except the one `setting` names, which takes the given id. So does each key of the
+    /// synced value that this app cannot read, such as another version's change of type or a case this app does not
+    /// know, so this app never writes its own shape over it.
     private func store(_ row: Row, json: Data, in connection: borrowing Connection, setting reference: (key: String, id: JSONRepresentation)? = nil) throws(Error) {
         guard var value = JSONRepresentation(object: json) else { return log("not a JSON object, ignored", for: row.id) }
         value = adoptingAssets(in: value, type: row.id.type)
@@ -284,8 +289,9 @@ extension Database {
             value = value.replacing([reference.key], from: .object([(key: reference.key, value: reference.id)]))
         }
         if let stored {
-            if let base = stored.synced, base != .null, let schema = schemas[row.id.type], !schema.contains(base) {
-                return log("not saved, since the server's value is another version's that this app cannot read", for: row.id)
+            if let base = stored.synced, let keys = olderSchemas[row.id.type]?.incompatibleKeys(in: base), !keys.isEmpty {
+                log("kept \(keys.sorted()) as synced, since this app cannot read them", for: row.id)
+                value = value.replacing(keys, from: base)
             }
             if let current = stored.current {
                 value = value.keeping(current, outside: schemas[row.id.type])
@@ -372,9 +378,10 @@ extension Database {
 
     /// Merges a server value with any unsynced local changes and stores the server's tag.
     ///
-    /// A value the registered type cannot read, with a declared key of another type or missing, is usually a newer
-    /// or older version's. It replaces local changes instead of merging, so this app never uploads its own shape
-    /// over it. Keys the type does not declare never make a value unreadable, so they still merge.
+    /// A declared key this app cannot read, such as another version's change of type or a case this app does not know,
+    /// keeps the server's value, so this app never uploads its own shape over it, and the rest still merges. A
+    /// missing declared key is an older version's, and a key the type does not declare is a newer version's
+    /// addition, so both merge as usual.
     private func merge(_ row: Row, json: Data, favoring: KeepMerge<JSONRepresentation>, in connection: borrowing Connection) throws(Error) {
         let key = row.id.text
         guard let theirs = JSONRepresentation(object: json).map({ adoptingAssets(in: $0, type: row.id.type) }) else {
@@ -383,26 +390,27 @@ extension Database {
             log("not a JSON object, kept only its tag", for: row.id)
             return try connection.update(key, tag: row.tag)
         }
-        var readable = true
-        if let schema = schemas[row.id.type] {
-            readable = schema.contains(theirs)
-            if !readable { log("incompatible with schema", for: row.id) }
+        var incompatible: Set<String> = []
+        if let schema = olderSchemas[row.id.type] {
+            incompatible = schema.incompatibleKeys(in: theirs)
+            if !incompatible.isEmpty { log("kept \(incompatible.sorted()) as the server sent them, since this app cannot read them", for: row.id) }
         } else {
             log("unregistered item saved", for: row.id)
         }
 
         var value = theirs, revert: JSONDifference? = nil
         if let stored = try connection.stored(key), stored.revert != nil {
-            if !readable {
-                log("replaced local changes, since this app cannot read the server's value", for: row.id)
-            } else if stored.value == nil {
+            if stored.value == nil {
                 // A local removal stands, and still reverts to the server's latest value.
                 value = .null
                 revert = theirs.difference(from: .null)
             } else if stored.current == theirs {
                 // The server already has our value, usually our own upload coming back. Merging it would apply our
                 // changes twice, such as a sum counting our increment again.
-            } else if let ours = stored.current, let base = stored.synced {
+            } else if var ours = stored.current, var base = stored.synced {
+                // The server's keys this app cannot read are the same on every side, so they stay as it sent them.
+                ours = ours.replacing(incompatible, from: theirs)
+                base = base.replacing(incompatible, from: theirs)
                 var strategy = merges[row.id.type] ?? DefaultMerge<JSONRepresentation>(using: nil)
                 strategy.favoring = favoring
                 // A value created locally and never synced has no common ancestor.
@@ -813,5 +821,17 @@ private extension JSONRepresentation {
         object.removeAll { keys.contains($0.key) }
         if case .object(let old)? = other { object += old.filter { keys.contains($0.key) } }
         return .object(object)
+    }
+}
+
+private extension JSONSchema {
+    /// The top-level keys of `value` whose values this schema does not contain, such as another version's change of
+    /// type or a case this version does not know.
+    ///
+    /// The schema must let every property be missing, as `olderSchemas` do, so each key is checked on its own while
+    /// references still find the whole object.
+    func incompatibleKeys(in value: JSONRepresentation) -> Set<String> {
+        guard case .object(let pairs) = value else { return [] }
+        return Set(pairs.filter { !contains(.object([$0])) }.map(\.key))
     }
 }

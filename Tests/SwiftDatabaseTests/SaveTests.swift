@@ -297,34 +297,25 @@ struct SaveTests {
         #expect(try database.row("3").value == json(#"{"id":"3","title":7,"views":"many"}"#))
     }
 
-    @Test func aServerValueOfAnotherShapeReplacesLocalChanges() throws {
+    @Test func aServerKeyOfAnotherShapeStaysAndTheRestMerges() throws {
         let database = try LocalDatabase(for: [Post.self], file: nil)
         try database.seed(synced: #"{"id":"1","title":"A","views":10}"#, local: #"{"id":"1","title":"B","views":12}"#, type: "Post")
-        // A newer version made `views` text: merging would upload our number over it.
+        // A newer version made `views` text: merging it would upload our number over it, but the title still merges.
         try database.save(server: [server(#"{"id":"1","title":"A","views":"many"}"#, type: "Post", tag: tag)])
         let row = try database.row("1")
-        #expect(row.value == json(#"{"id":"1","title":"A","views":"many"}"#))
-        #expect(row.revert == nil)
+        #expect(row.value == json(#"{"id":"1","title":"B","views":"many"}"#))
+        #expect(try synced(row) == json(#"{"id":"1","title":"A","views":"many"}"#))
         #expect(row.tag == "010203")
-        #expect(try database.pending().isEmpty)
+        #expect(try database.pending().count == 1)
     }
 
-    @Test func aServerValueMissingADeclaredKeyReplacesLocalChanges() throws {
-        let database = try LocalDatabase(for: [Post.self], file: nil)
-        try database.seed(synced: #"{"id":"1","title":"A","views":10}"#, local: #"{"id":"1","title":"B","views":10}"#, type: "Post")
-        try database.save(server: [server(#"{"id":"1","title":"A"}"#, type: "Post", tag: tag)])
-        let row = try database.row("1")
-        #expect(row.value == json(#"{"id":"1","title":"A"}"#))
-        #expect(row.revert == nil)
-    }
-
-    @Test func aServerValueOfAnotherShapeReplacesALocalDeletion() throws {
+    @Test func aLocalDeletionStandsAgainstAServerValueOfAnotherShape() throws {
         let database = try LocalDatabase(for: [Post.self], file: nil)
         try database.seed(synced: #"{"id":"1","title":"A","views":10}"#, local: nil, type: "Post")
         try database.save(server: [server(#"{"id":"1","title":7,"views":10}"#, type: "Post", tag: tag)])
         let row = try database.row("1")
-        #expect(row.value == json(#"{"id":"1","title":7,"views":10}"#))
-        #expect(row.revert == nil)
+        #expect(row.value == nil)
+        #expect(try synced(row) == json(#"{"id":"1","title":7,"views":10}"#))
     }
 
     @Test func undeclaredKeysStillMergeWithLocalChanges() throws {
@@ -497,14 +488,14 @@ struct SaveTests {
         #expect(try synced(row) == json(#"{"id":"1","title":"A","color":"red"}"#))
     }
 
-    @Test func appSavesOverAValueItCannotReadAreIgnored() throws {
+    @Test func appSavesKeepTheKeysTheAppCannotRead() throws {
         let database = try LocalDatabase(for: [Note.self], file: nil)
         try database.save(server: [server(#"{"id":"1","title":7,"color":"red"}"#, tag: tag)])
         try database.transaction { $0.insert(Note(id: "1", title: "B")) }
         try database.transaction { $0.insert(Note(id: "1", title: "C")) }
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":7,"color":"red"}"#))
-        #expect(row.revert == nil)
+        #expect(row.revert == nil, "The only key the app changed is one it cannot read.")
         #expect(try database.pending().isEmpty)
     }
 

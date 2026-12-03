@@ -192,9 +192,9 @@ extension Database.Session {
         ///
         /// Each type and property that conforms to `Mergeable` settles its own conflicts, and every remaining conflict
         /// keeps the database's `mergeStrategy` side. A local removal stands against a server edit. JSON equal to
-        /// `value`, such as our own upload coming back, ends the pending change without merging. JSON the registered
-        /// type cannot read, such as a newer version's, replaces local changes. JSON that is not an object is dropped,
-        /// but its tag is kept.
+        /// `value`, such as our own upload coming back, ends the pending change without merging. A key the registered
+        /// type cannot read, such as another version's change of type, keeps the server's value, and the rest merges.
+        /// JSON that is not an object is dropped, but its tag is kept.
         public mutating func merge(row: Database.Row) {
             operations.append(.merge(row))
         }
