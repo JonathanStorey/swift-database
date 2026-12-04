@@ -29,7 +29,7 @@ struct RelationTests {
     @Test func partnersAreWrittenByNameThenID() throws {
         let ranked = Relation.Partner(name: "Note.tags", id: .string("n1"), rank: 2)
         let text = try json(Relation(tag, ranked))
-        #expect(text.hasSuffix(#""partners":[{"id":"n1","name":"Note.tags","rank":2},{"id":"t1","name":"Tag.notes"}]}"#))
+        #expect(text.hasSuffix(#""partners":[{"id":"\"n1\"","name":"Note.tags","rank":2},{"id":"\"t1\"","name":"Tag.notes"}]}"#))
     }
 
     @Test func aRankIsNotPartOfTheIdentity() {
@@ -63,15 +63,15 @@ struct RelationTests {
     }
 
     @Test func decodingDerivesTheID() throws {
-        let text = #"{"id":"00000000-0000-0000-0000-000000000000","partners":[{"id":"t1","name":"Tag.notes"},{"id":"n1","name":"Note.tags"}]}"#
+        let text = #"{"id":"00000000-0000-0000-0000-000000000000","partners":[{"id":"\"t1\"","name":"Tag.notes"},{"id":"\"n1\"","name":"Note.tags"}]}"#
         let decoded = try JSONDecoder().decode(Relation.self, from: Data(text.utf8))
         #expect(decoded.id == Relation(note, tag).id)
     }
 
     @Test func decodingRefusesNoneMoreThanTwoOrTheSamePartnerTwice() {
         let none = #"{"id":"00000000-0000-0000-0000-000000000000","partners":[]}"#
-        let three = #"{"id":"00000000-0000-0000-0000-000000000000","partners":[{"id":"n1","name":"Note.tags"},{"id":"t1","name":"Tag.notes"},{"id":"t2","name":"Tag.notes"}]}"#
-        let same = #"{"id":"00000000-0000-0000-0000-000000000000","partners":[{"id":"n1","name":"Note.tags"},{"id":"n1","name":"Note.tags","rank":1}]}"#
+        let three = #"{"id":"00000000-0000-0000-0000-000000000000","partners":[{"id":"\"n1\"","name":"Note.tags"},{"id":"\"t1\"","name":"Tag.notes"},{"id":"\"t2\"","name":"Tag.notes"}]}"#
+        let same = #"{"id":"00000000-0000-0000-0000-000000000000","partners":[{"id":"\"n1\"","name":"Note.tags"},{"id":"\"n1\"","name":"Note.tags","rank":1}]}"#
         for text in [none, three, same] {
             #expect(throws: DecodingError.self, "\(text)") { try JSONDecoder().decode(Relation.self, from: Data(text.utf8)) }
         }
@@ -88,7 +88,7 @@ struct RelationTests {
         let b = Relation.Partner(name: "Note.related", id: .string("b"))
         var relation = Relation(b, a)
         #expect(relation.id == Relation(a, b).id)
-        #expect(try json(relation).hasSuffix(#""partners":[{"id":"a","name":"Note.related"},{"id":"b","name":"Note.related"}]}"#))
+        #expect(try json(relation).hasSuffix(#""partners":[{"id":"\"a\"","name":"Note.related"},{"id":"\"b\"","name":"Note.related"}]}"#))
         relation.setRank(2, for: "Note.related")
         #expect(relation.partners.allSatisfy { $0.rank == 2 })
     }
@@ -99,5 +99,11 @@ struct RelationTests {
         let first = Relation(Relation.Partner(name: "Pair.tags", id: ab), tag)
         let second = Relation(Relation.Partner(name: "Pair.tags", id: ba), tag)
         #expect(first.id == second.id)
+        #expect(first.partners == second.partners, "The id is stored as canonical text.")
+    }
+
+    @Test func aPartnerStoresItsIDAsJSONText() {
+        #expect(note.id == #""n1""#)
+        #expect(Relation.Partner(name: "Pair.tags", id: .number("7")).id == "7")
     }
 }

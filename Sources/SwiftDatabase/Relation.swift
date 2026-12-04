@@ -16,15 +16,16 @@ struct Relation: Codable, Identifiable {
     struct Partner: Codable, Hashable {
         /// The side, such as `"Note.tags"`.
         let name: String
-        /// The id of the value holding that side, as `Row.ID` stores it.
-        let id: JSONRepresentation
+        /// The id of the value holding that side, as canonical JSON text, so a schema can record it and an index
+        /// can match it exactly, whatever the key order of a composite id.
+        let id: String
         /// This relation's place in that value's list, when the side is ordered. Only its relation sets it.
         fileprivate(set) var rank: Int?
 
         /// The partner holding the side `name` with the value whose id is `id`, at `rank` when the side is ordered.
         init(name: String, id: JSONRepresentation, rank: Int? = nil) {
             self.name = name
-            self.id = id
+            self.id = id.text
             self.rank = rank
         }
 
@@ -100,12 +101,12 @@ extension Relation {
 private extension Set<Relation.Partner> {
     /// The partners sorted by name, then by id.
     var ordered: [Relation.Partner] {
-        sorted { ($0.name, $0.id.text) < ($1.name, $1.id.text) }
+        sorted { ($0.name, $0.id) < ($1.name, $1.id) }
     }
 
     /// The checksum of the ordered names and ids as canonical JSON, leaving out ranks, as a `UUID`.
     var digest: UUID {
-        let pairs = JSONRepresentation.array(ordered.map { .array([.string($0.name), $0.id]) })
+        let pairs = JSONRepresentation.array(ordered.map { .array([.string($0.name), .string($0.id)]) })
         return pairs.text.checksum(using: Digester(encoding: .bytes)).uuid
     }
 }
