@@ -116,22 +116,14 @@ extension [String: JSONSchema] {
     /// - Throws: `DatabaseError` with `SQLITE_MISUSE` for a type with an asset below its top level, which no server
     ///   can send as a file.
     func assetKeys() throws(DatabaseError) -> [String: Set<String>] {
-        try keys(marked: "asset", by: "@Asset")
-    }
-
-    /// The properties of each type marked with the annotation `keyword`, keyed by type name, for the types that have
-    /// any.
-    ///
-    /// - Throws: `DatabaseError` with `SQLITE_MISUSE` for a type marked below its top level, naming `wrapper`.
-    func keys(marked keyword: String, by wrapper: String) throws(DatabaseError) -> [String: Set<String>] {
         var keys: [String: Set<String>] = [:]
         for (type, schema) in self {
             var top: Set<String> = []
             if case .object(let properties, _) = schema {
-                top = Set(properties.filter { $0.value.annotations.contains(.keyword(keyword)) }.map(\.key))
+                top = Set(properties.filter { $0.value.annotations.contains(.keyword("asset")) }.map(\.key))
             }
-            guard schema.json.count(of: "x-" + keyword) == top.count else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) has a \(wrapper) below its top level. Only a top-level property can hold one.")
+            guard schema.json.count(of: "x-asset") == top.count else {
+                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) has an @Asset below its top level. Only a top-level property can hold one.")
             }
             if !top.isEmpty { keys[type] = top }
         }

@@ -24,10 +24,6 @@ public final class Database<Server: SyncableServer>: Sendable {
     let merges: [String: DefaultMerge<JSONRepresentation>]
     /// The properties that hold an `@Asset` of each type that has any, keyed by type name.
     let assetKeys: [String: Set<String>]
-    /// The properties that hold a `@Reference` or `@References` of each type that has any, keyed by type name.
-    let referenceKeys: [String: Set<String>]
-    /// Every property that references each type, keyed by the target's type name.
-    let referrers: [String: [Referrer]]
     /// The folder of asset files: `<file>.assets` beside the database file, or a temporary folder in memory.
     let assets: URL
     /// Whether the asset folder goes away with the database, as an in-memory database's does.
@@ -47,8 +43,8 @@ public final class Database<Server: SyncableServer>: Sendable {
 
     /// Opens the database in `file`, or in memory when `file` is `nil`, registers `types`, and syncs with `server`.
     ///
-    /// Asset files live in `<file>.assets` beside it. A type with an `@Asset` or a `@Reference` below its top level
-    /// throws, since no server can send it as a file or a reference.
+    /// Asset files live in `<file>.assets` beside it. A type with an `@Asset` below its top level throws, since no
+    /// server can send it as a file.
     ///
     /// Schemas live only in memory. A key an older version never wrote is filled as `defaults` says, and a stored
     /// value the current type still cannot decode is fetched as missing. A type the server refuses in `schema(for:)`
@@ -60,8 +56,6 @@ public final class Database<Server: SyncableServer>: Sendable {
         serverSchemas = try types.schemas(server.schema(for:))
         merges = types.merges()
         assetKeys = try schemas.assetKeys()
-        referenceKeys = try schemas.keys(marked: "reference", by: "@Reference")
-        referrers = schemas.referrers()
         assets = file.map { $0.deletingLastPathComponent().appending(path: $0.lastPathComponent + ".assets", directoryHint: .isDirectory) }
             ?? URL.temporaryDirectory.appending(path: UUID().uuidString + ".assets", directoryHint: .isDirectory)
         removesAssets = file == nil
