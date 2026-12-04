@@ -27,15 +27,13 @@ struct RelationTests {
     }
 
     @Test func partnersAreWrittenByNameThenID() throws {
-        var ranked = note
-        ranked.rank = 2
+        let ranked = Relation.Partner(name: "Note.tags", id: .string("n1"), rank: 2)
         let text = try json(Relation(tag, ranked))
         #expect(text.hasSuffix(#""partners":[{"id":"n1","name":"Note.tags","rank":2},{"id":"t1","name":"Tag.notes"}]}"#))
     }
 
     @Test func aRankIsNotPartOfTheIdentity() {
-        var ranked = note
-        ranked.rank = 5
+        let ranked = Relation.Partner(name: "Note.tags", id: .string("n1"), rank: 5)
         #expect(ranked == note)
         #expect(Relation(ranked, tag).id == Relation(note, tag).id)
     }
@@ -70,13 +68,19 @@ struct RelationTests {
         #expect(decoded.id == Relation(note, tag).id)
     }
 
-    @Test func decodingNeedsTwoDifferentPartners() {
-        let one = #"{"id":"00000000-0000-0000-0000-000000000000","partners":[{"id":"n1","name":"Note.tags"}]}"#
+    @Test func decodingRefusesNoneMoreThanTwoOrTheSamePartnerTwice() {
+        let none = #"{"id":"00000000-0000-0000-0000-000000000000","partners":[]}"#
         let three = #"{"id":"00000000-0000-0000-0000-000000000000","partners":[{"id":"n1","name":"Note.tags"},{"id":"t1","name":"Tag.notes"},{"id":"t2","name":"Tag.notes"}]}"#
         let same = #"{"id":"00000000-0000-0000-0000-000000000000","partners":[{"id":"n1","name":"Note.tags"},{"id":"n1","name":"Note.tags","rank":1}]}"#
-        for text in [one, three, same] {
+        for text in [none, three, same] {
             #expect(throws: DecodingError.self, "\(text)") { try JSONDecoder().decode(Relation.self, from: Data(text.utf8)) }
         }
+    }
+
+    @Test func itsSchemaCanBeRecorded() throws {
+        let text = try JSONSchema(for: Relation.self).description
+        #expect(text.contains(#""id":{"type":"string","format":"uuid"}"#), "\(text)")
+        #expect(text.contains(#""rank":{"type":"integer""#), "\(text)")
     }
 
     @Test func bothPartnersMayHoldOneSide() throws {

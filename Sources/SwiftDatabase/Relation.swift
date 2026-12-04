@@ -8,8 +8,9 @@ import Versioning
 /// always makes the same row, whichever side made it. Only a partner's rank changes; a relation is otherwise created
 /// or removed whole.
 ///
-/// The partners are written sorted by name, then by id, so the same relation always encodes the same JSON and each
-/// side keeps its place, even when both partners hold one side, as in a relationship of a type with itself.
+/// The database registers it under the reserved type name `Relation`. The partners are written sorted by name, then
+/// by id, so the same relation always encodes the same JSON and each side keeps its place, even when both partners
+/// hold one side, as in a relationship of a type with itself.
 struct Relation: Codable, Identifiable {
     /// One value in a relation, and the side of the relationship it holds.
     struct Partner: Codable, Hashable {
@@ -17,8 +18,15 @@ struct Relation: Codable, Identifiable {
         let name: String
         /// The id of the value holding that side, as `Row.ID` stores it.
         let id: JSONRepresentation
-        /// This relation's place in that value's list, when the side is ordered.
-        var rank: Int?
+        /// This relation's place in that value's list, when the side is ordered. Only its relation sets it.
+        fileprivate(set) var rank: Int?
+
+        /// The partner holding the side `name` with the value whose id is `id`, at `rank` when the side is ordered.
+        init(name: String, id: JSONRepresentation, rank: Int? = nil) {
+            self.name = name
+            self.id = id
+            self.rank = rank
+        }
 
         /// A partner is its name and id, so a rank change replaces it in a set rather than adding one.
         static func == (lhs: Self, rhs: Self) -> Bool { lhs.name == rhs.name && lhs.id == rhs.id }
@@ -29,9 +37,12 @@ struct Relation: Codable, Identifiable {
         }
     }
 
+    /// The type name the database keeps for relations, which no registered type may use.
+    static let typeName = "Relation"
+
     /// A digest of both partners' names and ids.
     let id: UUID
-    /// Always two. Only their ranks change.
+    /// Two partners. Only their ranks change.
     private(set) var partners: Set<Partner>
 
     /// The relation between `first` and `second`.
@@ -58,14 +69,20 @@ extension Relation {
         }
     }
 
-    /// Reads two different partners and derives the id from them, so the id always matches its partners.
+    /// Reads one or two different partners and derives the id from them, so the id always matches its partners. The
+    /// stored id is read only so the schema declares it.
+    ///
+    /// One partner reads too, since recording a schema decodes a single element of a list. Only a relation with two
+    /// partners links anything, which whoever reads relations checks.
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        _ = try container.decode(UUID.self, forKey: .id)
         let partners = try container.decode([Partner].self, forKey: .partners)
-        guard partners.count == 2, partners[0] != partners[1] else {
+        guard (1...2).contains(partners.count), Set(partners).count == partners.count else {
             throw DecodingError.dataCorruptedError(forKey: .partners, in: container, debugDescription: "A relation links two different partners.")
         }
-        self.init(partners[0], partners[1])
+        self.partners = Set(partners)
+        id = self.partners.digest
     }
 
     /// Writes the id and the partners in order.
