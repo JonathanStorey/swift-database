@@ -53,10 +53,3 @@ func removal<Server: SyncableServer>(_ key: String, type: String = "Note") -> Da
 where Server.Zone == String? {
     Database<Server>.Row(id: Database<Server>.Row.ID(type: type, id: key, zone: nil), json: nil, tag: nil)
 }
-
-extension Database where Server.Zone == String? {
-    /// Merges `value` as the server sends it, the only way besides a reference operation to store references.
-    func receive(_ value: some Encodable, type: String, id: String, in zone: String? = nil) throws {
-        _ = try apply([.merge(serverRow(id, type: type, json: JSONEncoder().encode(value), tag: Data([1]), zone: zone))])
-    }
-}
