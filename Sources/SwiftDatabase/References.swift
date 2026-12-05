@@ -5,6 +5,9 @@
 /// struct Note: Codable, Hashable {
 ///     @References(Tag.self) var tags: [Reference<Tag>]
 /// }
+///
+/// note.$tags.ids      // [Tag.ID], in the order they were linked
+/// note.$tags.inverse  // \Tag.notes, when Tag points back
 /// ```
 ///
 /// It is empty until the database fills it. Like ``Reference``, it is never encoded, so it never reaches the holder's
@@ -23,6 +26,15 @@ public struct References<Target: Identifiable>: Hashable, Sendable where Target.
     init(_ references: [Reference<Target>]) {
         wrappedValue = references.sorted()
     }
+
+    /// What these references point at, in Swift types and key paths.
+    public var projectedValue: Reference<Target>.Destination {
+        Reference<Target>.Destination(wrappedValue)
+    }
+}
+
+extension References: RelationshipWrapper {
+    static var wrappedValuePath: AnyKeyPath { \Self.wrappedValue }
 }
 
 extension References: Codable {
