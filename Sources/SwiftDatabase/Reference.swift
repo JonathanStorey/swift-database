@@ -1,4 +1,5 @@
 import Foundation
+public import Versioning
 
 /// A read-only link to one value of `Target`, held by an ``AnyReference`` row rather than inside its holder's JSON.
 ///
@@ -15,8 +16,9 @@ import Foundation
 /// It is both the wrapper for a link to one value and each element of ``References``. The wrapper starts empty and
 /// reads as `nil` until the database fills it, so an empty reference is never handed out.
 ///
-/// It is never encoded, so it never reaches the holder's JSON, its schema or a server, and it is empty whenever a
-/// value is decoded. Equality and hashing compare the target's id, and sorting follows when each link was made.
+/// It is never encoded, so it never reaches the holder's JSON or a server, and it is empty whenever a value is decoded.
+/// The holder's schema records the property as `{"x-reference": "Folder"}`, naming the target's type, so the
+/// database can confirm a relationship from the declarations on both sides. Equality and hashing compare the target's id, and sorting follows when each link was made.
 @propertyWrapper
 public struct Reference<Target: Identifiable>: Identifiable, Hashable, Comparable where Target.ID: Decodable {
     /// The link this reference reads and the index of the path holding it, or `nil` while the wrapper is empty.
@@ -143,10 +145,29 @@ extension Reference: Codable {
     }
 }
 
+/// A to-one relationship's schema names the target's type, such as `{"x-reference": "Folder"}`.
+extension Reference: JSONAnnotatable {
+    public static var annotations: Set<JSONAnnotation> {
+        [.keyword("reference", values: [String(describing: Target.self)])]
+    }
+}
+
+/// Reads nothing and records only `Wrapper`'s annotations, so recording a schema sees a relationship property without
+/// decoding the wrapper itself. A decoded `Reference` is empty, and reading an empty reference's `id`, as recording an
+/// `Identifiable` type does, stops the program.
+struct AnnotationOnly<Wrapper: JSONAnnotatable>: Decodable, JSONAnnotatable {
+    static var annotations: Set<JSONAnnotation> { Wrapper.annotations }
+
+    init(from decoder: any Decoder) throws {}
+}
+
 // Synthesized `Codable` calls these instead of the generic methods, so a reference is never read or written.
 extension KeyedDecodingContainer {
+    /// An empty reference. Its key is read as optional only so that recording a schema sees the property and its
+    /// annotation, and nothing is read from it, so the reference is empty whatever the key holds.
     public func decode<Target>(_ type: Reference<Target>.Type, forKey key: Key) throws -> Reference<Target> {
-        Reference(Target.self)
+        _ = try decodeIfPresent(AnnotationOnly<Reference<Target>>.self, forKey: key)
+        return Reference(Target.self)
     }
 }
 

@@ -1,3 +1,5 @@
+public import Versioning
+
 /// Read-only links to values of `Target`, in the order they were linked, each held by an ``AnyReference`` row rather
 /// than inside the holder's JSON.
 ///
@@ -10,7 +12,8 @@
 /// ```
 ///
 /// It is empty until the database fills it. Like ``Reference``, it is never encoded, so it never reaches the holder's
-/// JSON, its schema or a server, and it is empty whenever a value is decoded.
+/// JSON or a server, and it is empty whenever a value is decoded. The holder's schema records the property as
+/// `{"x-references": "Tag"}`, naming the target's type.
 @propertyWrapper
 public struct References<Target: Identifiable>: Hashable, Sendable where Target.ID: Decodable {
     /// The references, in the order they were linked.
@@ -45,10 +48,20 @@ extension References: Codable {
     }
 }
 
+/// A to-many relationship's schema names the target's type, such as `{"x-references": "Tag"}`.
+extension References: JSONAnnotatable {
+    public static var annotations: Set<JSONAnnotation> {
+        [.keyword("references", values: [String(describing: Target.self)])]
+    }
+}
+
 // Synthesized `Codable` calls these instead of the generic methods, so references are never read or written.
 extension KeyedDecodingContainer {
+    /// No references. The key is read as optional only so that recording a schema sees the property and its
+    /// annotation, and nothing is read from it, so the references are empty whatever the key holds.
     public func decode<Target>(_ type: References<Target>.Type, forKey key: Key) throws -> References<Target> {
-        References(Target.self)
+        _ = try decodeIfPresent(AnnotationOnly<References<Target>>.self, forKey: key)
+        return References(Target.self)
     }
 }
 

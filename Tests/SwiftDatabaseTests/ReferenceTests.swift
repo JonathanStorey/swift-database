@@ -42,10 +42,19 @@ struct ReferenceTests {
         #expect(decoded.tags.isEmpty)
     }
 
-    @Test func theSchemaLeavesThemOut() throws {
+    @Test func theSchemaNamesEachTargetType() throws {
         let text = try JSONSchema(for: Note.self).description
-        #expect(!text.contains("folder"), "\(text)")
-        #expect(!text.contains("tags"), "\(text)")
+        #expect(text.contains(#""folder":{"x-reference":"Folder"}"#), "\(text)")
+        #expect(text.contains(#""tags":{"x-references":"Tag"}"#), "\(text)")
+        #expect(text.contains(#""required":["id"]"#), "Neither property is required: \(text)")
+    }
+
+    @Test func aHolderRoundTripsThroughTheDatabaseWithEmptyReferences() throws {
+        let database = try LocalDatabase(for: [Note.self], file: nil)
+        try database.transaction { $0.insert(Note(id: "n1")) }
+        let fetched = try #require(try database.fetch(Note.self, id: "n1"))
+        #expect(fetched.folder == nil)
+        #expect(fetched.tags.isEmpty)
     }
 
     @Test func aReferenceReadsItsTargetAndBothSides() throws {
