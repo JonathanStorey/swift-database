@@ -1,6 +1,4 @@
 import Foundation
-// `_forEachFieldWithKeyPath(of:body:)` turns a stored property's name into a key path, which no public API does.
-@_spi(Reflection) import Swift
 
 /// A read-only link to one value of `Target`, held by an ``AnyReference`` row rather than inside its holder's JSON.
 ///
@@ -12,7 +10,7 @@ import Foundation
 ///
 /// note.folder?.id     // Folder.ID
 /// note.tags.map(\.id) // [Tag.ID], in the order they were linked
-/// note.$tags.inverse  // \Tag.notes, when Tag points back
+/// note.$tags.inverseName  // "notes", when Tag points back
 /// ```
 ///
 /// It is both the wrapper for a link to one value and each element of ``References``. The wrapper starts empty and
@@ -47,7 +45,7 @@ public struct Reference<Target: Identifiable>: Identifiable, Hashable, Comparabl
         link == nil ? nil : self
     }
 
-    /// What this reference points at, in Swift types and key paths.
+    /// What this reference points at.
     public var projectedValue: Destination {
         Destination(link == nil ? [] : [self])
     }
@@ -107,61 +105,40 @@ extension Reference {
 }
 
 extension Reference {
-    /// What a relationship property points at, in Swift types and key paths: the projected value of both wrappers.
+    /// What a relationship property points at: the projected value of both wrappers.
     ///
     /// ```swift
-    /// note.$tags.type     // Tag.self
-    /// note.$tags.inverse  // \Tag.notes, as a PartialKeyPath<Tag>, reading [Reference<Note>]
-    /// note.$tags.ids      // [Tag.ID], in the order they were linked
-    /// note.$folder.ids    // [Folder.ID], with at most one
+    /// note.$tags.type         // Tag.self
+    /// note.$tags.inverseName  // "notes", the property of Tag pointing back
+    /// note.$tags.ids          // [Tag.ID], in the order they were linked
+    /// note.$folder.ids        // [Folder.ID], with at most one
     /// ```
     ///
     /// It reads the links the property holds, so before its first link it knows only its type.
     public struct Destination: Hashable {
         /// The type pointed at.
         public var type: Target.Type { Target.self }
-        /// The property of `Target` that points back, or `nil` for a one-sided pointer or a property with no links.
-        public let inverse: PartialKeyPath<Target>?
+        /// The property of `Target` that points back, such as `"notes"`, or `nil` for a one-sided pointer or a
+        /// property with no links.
+        public let inverseName: String?
         /// The ids pointed at, in the order they were linked.
         public let ids: [Target.ID]
 
         /// What `references`, all held by one property, point at.
         ///
         /// The links of one property all belong to one relationship, so the first link names the inverse: the far
-        /// path's property, when that path is a `Target` and has one. The standard library's reflection SPI lists
-        /// `Target`'s stored properties with a key path to each. A wrapped property is stored as its wrapper under
-        /// `_` and its name, so the key path to the wrapper is extended through the wrapper's `wrappedValue`, which
-        /// makes it read exactly as the property does. A type the SPI cannot list, such as an enum, has no inverse.
+        /// path's property, when that path is a `Target`.
         init(_ references: [Reference<Target>]) {
             ids = references.map(\.id)
-            guard let far: AnyReference.Path = references.first?.paths.to, far.type == String(describing: Target.self),
-                  let property: String = far.path else {
-                inverse = nil
-                return
-            }
-            var storage: PartialKeyPath<Target>?
-            _forEachFieldWithKeyPath(of: Target.self) { name, keyPath in
-                guard String(cString: name) == "_" + property else { return true }
-                storage = keyPath
-                return false
-            }
-            let wrapper: (any RelationshipWrapper.Type)? = storage.flatMap { Swift.type(of: $0).valueType as? any RelationshipWrapper.Type }
-            inverse = wrapper.flatMap { storage?.appending(path: $0.wrappedValuePath) }
+            let far: AnyReference.Path? = references.first?.paths.to
+            inverseName = far?.type == String(describing: Target.self) ? far?.path : nil
         }
     }
 }
 
-/// `Reference` or `References`, so a key path to either wrapper can be extended to the value it wraps.
-protocol RelationshipWrapper {
-    /// The key path from the wrapper to its wrapped value.
-    static var wrappedValuePath: AnyKeyPath { get }
-}
-
-extension Reference: RelationshipWrapper {
-    static var wrappedValuePath: AnyKeyPath { \Self.wrappedValue }
-}
-
 extension Reference: Sendable {}
+
+extension Reference.Destination: Sendable where Target.ID: Sendable {}
 
 extension Reference: Codable {
     /// Always empty, whatever the decoder holds.

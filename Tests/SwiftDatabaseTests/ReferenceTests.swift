@@ -99,79 +99,61 @@ struct ReferenceTests {
     }
 }
 
-/// The wrappers' projected value, which names what they point at in Swift types and key paths.
+/// The wrappers' projected value, which names what they point at.
 struct DestinationTests {
-    struct Folder: Codable, Identifiable {
-        var id: String
-        @References(Note.self) var notes: [Reference<Note>]
-        init(id: String) { self.id = id }
-    }
-
-    struct Tag: Codable, Identifiable {
-        var id: Int
-        @References(Note.self) var notes: [Reference<Note>]
-        init(id: Int) { self.id = id }
-    }
-
-    struct Profile: Codable, Identifiable {
-        var id: String
-        @Reference(Note.self) var note: Reference<Note>?
-        init(id: String) { self.id = id }
-    }
+    struct Folder: Codable, Identifiable { var id: String }
+    struct Tag: Codable, Identifiable { var id: Int }
+    struct Profile: Codable, Identifiable { var id: String }
 
     struct Note: Codable, Identifiable {
         var id: String
         @Reference(Folder.self) var folder: Reference<Folder>?
-        @Reference(Profile.self) var profile: Reference<Profile>?
         @References(Tag.self) var tags: [Reference<Tag>]
         init(id: String) { self.id = id }
     }
 
     let note = AnyReference.Path(type: "Note", path: "tags", id: .string("n1"))
 
-    /// A reference from the note's `tags` to the tag `id`, whose far path is the tag's property `path`.
+    /// A reference from the note's `tags` to the tag `id`, whose far path is a `type` with the property `path`.
     func tag(_ id: Int, path: String? = "notes", type: String = "Tag") throws -> Reference<Tag> {
         let far = AnyReference.Path(type: type, path: path, id: .number(String(id)))
         return try Reference(AnyReference(note, far, relationship: path == nil ? .toMany : .manyToMany), holder: note)
     }
 
     @Test func anEmptyPropertyKnowsOnlyItsType() {
-        let destination = References<Tag>(Tag.self).projectedValue
-        #expect(destination.type == Tag.self)
-        #expect(destination.inverse == nil)
-        #expect(destination.ids.isEmpty)
-        #expect(Note(id: "n1").$folder.ids.isEmpty)
+        let note = Note(id: "n1")
+        #expect(note.$tags.type == Tag.self)
+        #expect(note.$tags.inverseName == nil)
+        #expect(note.$tags.ids.isEmpty)
+        #expect(note.$folder.ids.isEmpty)
     }
 
-    @Test func aManyToManyInverseReadsThePropertyPointingBack() throws {
-        let destination = References<Tag>([try tag(7), try tag(8)]).projectedValue
-        #expect(destination.ids.count == 2)
-        let inverse = try #require(destination.inverse)
-        #expect(inverse is KeyPath<Tag, [Reference<Note>]>)
-        #expect(Tag(id: 7)[keyPath: inverse] as? [Reference<Note>] == [])
+    @Test func aManyToManyNamesThePropertyPointingBack() throws {
+        let destination = References<Tag>([try tag(8), try tag(7)]).projectedValue
+        #expect(destination.inverseName == "notes")
+        #expect(destination.ids.sorted() == [7, 8])
     }
 
-    @Test func aToOneInverseReadsAnOptionalReference() throws {
+    @Test func aToOneNamesItsInverseToo() throws {
         let holder = AnyReference.Path(type: "Note", path: "profile", id: .string("n1"))
         let far = AnyReference.Path(type: "Profile", path: "note", id: .string("p1"))
         let reference = try Reference<Profile>(AnyReference(holder, far, relationship: .oneToOne), holder: holder)
         #expect(reference.projectedValue.ids == ["p1"])
-        #expect(reference.projectedValue.inverse is KeyPath<Profile, Reference<Note>?>)
+        #expect(reference.projectedValue.inverseName == "note")
     }
 
-    @Test func theOneSideOfAOneToManyPointsBackThroughTheList() throws {
+    @Test func theManySideOfAOneToManyNamesTheList() throws {
         let folder = AnyReference.Path(type: "Folder", path: "notes", id: .string("f1"))
         let child = AnyReference.Path(type: "Note", path: "folder", id: .string("n1"))
         let reference = try Reference<Folder>(AnyReference(folder, child, relationship: .oneToMany), holder: child)
-        #expect(reference.projectedValue.inverse is KeyPath<Folder, [Reference<Note>]>)
+        #expect(reference.projectedValue.inverseName == "notes")
     }
 
     @Test func aPointerHasNoInverse() throws {
-        #expect(References<Tag>([try tag(7, path: nil)]).projectedValue.inverse == nil)
+        #expect(References<Tag>([try tag(7, path: nil)]).projectedValue.inverseName == nil)
     }
 
-    @Test func aFarPathOfAnotherTypeOrPropertyHasNoInverse() throws {
-        #expect(References<Tag>([try tag(7, type: "Label")]).projectedValue.inverse == nil)
-        #expect(References<Tag>([try tag(7, path: "missing")]).projectedValue.inverse == nil)
+    @Test func aFarPathOfAnotherTypeHasNoInverse() throws {
+        #expect(References<Tag>([try tag(7, type: "Label")]).projectedValue.inverseName == nil)
     }
 }
