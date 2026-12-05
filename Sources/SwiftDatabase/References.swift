@@ -1,0 +1,50 @@
+/// Read-only links to values of `Target`, in the holder's order, each held by a relation row rather than inside the
+/// holder's JSON.
+///
+/// ```swift
+/// struct Note: Codable, Hashable {
+///     @References(Tag.self) var tags: [Reference<Tag>]
+/// }
+/// ```
+///
+/// It is empty until the database fills it. Like ``Reference``, it is never encoded, so it never reaches the holder's
+/// JSON, its schema or a server, and it is empty whenever a value is decoded.
+@propertyWrapper
+public struct References<Target: Identifiable>: Hashable, Sendable where Target.ID: Decodable {
+    /// The references, sorted.
+    public let wrappedValue: [Reference<Target>]
+
+    /// No references to values of `target`.
+    public init(_ target: Target.Type) {
+        wrappedValue = []
+    }
+
+    /// `references`, sorted.
+    init(_ references: [Reference<Target>]) {
+        wrappedValue = references.sorted()
+    }
+}
+
+extension References: Codable {
+    /// Always empty, whatever the decoder holds.
+    public init(from decoder: any Decoder) throws {
+        self.init(Target.self)
+    }
+
+    /// Writes `null`. A keyed container leaves the property out instead.
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encodeNil()
+    }
+}
+
+// Synthesized `Codable` calls these instead of the generic methods, so references are never read or written.
+extension KeyedDecodingContainer {
+    public func decode<Target>(_ type: References<Target>.Type, forKey key: Key) throws -> References<Target> {
+        References(Target.self)
+    }
+}
+
+extension KeyedEncodingContainer {
+    public mutating func encode<Target>(_ value: References<Target>, forKey key: Key) throws {}
+}
