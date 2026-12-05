@@ -3,16 +3,33 @@ import Foundation
 import Testing
 import Versioning
 
-/// The relationship wrappers, which read links and leave the JSON as it is.
+/// `@Relationship` properties and their references, which read links and leave the JSON as it is.
 struct ReferenceTests {
-    struct Folder: Codable, Identifiable { var id: String }
-    struct Tag: Codable, Identifiable { var id: Int }
+    // Like SwiftData, only one side names the inverse: naming it on both makes each macro wait on the other.
+    struct Folder: Codable, Identifiable {
+        var id: String
+        @Relationship var notes: [Reference<Note>]
+        init(id: String) { self.id = id }
+    }
+
+    struct Tag: Codable, Identifiable {
+        var id: Int
+        @Relationship var notes: [Reference<Note>]
+        init(id: Int) { self.id = id }
+    }
 
     struct Note: Codable, Hashable, Identifiable {
         var id: String
-        @Reference(Folder.self) var folder: Reference<Folder>?
-        @References(Tag.self) var tags: [Reference<Tag>]
+        @Relationship(inverse: \Folder.notes) var folder: Reference<Folder>?
+        @Relationship(deleteRule: .cascade, inverse: \Tag.notes) var tags: [Reference<Tag>]
+        @Relationship var related: [Reference<Note>]
+        init(id: String) { self.id = id }
+    }
 
+    struct Person: Codable, Identifiable {
+        var id: String
+        @Relationship(inverse: \Person.mentees) var mentor: Reference<Person>?
+        @Relationship var mentees: [Reference<Person>]
         init(id: String) { self.id = id }
     }
 
@@ -25,10 +42,16 @@ struct ReferenceTests {
         return try Reference(reference, holder: holder)
     }
 
-    @Test func theWrappersStartEmpty() {
+    /// The timestamp `second` seconds past 1970.
+    func second(_ second: Int) throws -> Timestamp {
+        try Timestamp(Date(timeIntervalSince1970: TimeInterval(second)))
+    }
+
+    @Test func theyStartEmpty() {
         let note = Note(id: "n1")
         #expect(note.folder == nil)
         #expect(note.tags.isEmpty)
+        #expect(note.related.isEmpty)
     }
 
     @Test func theJSONLeavesThemOut() throws {
@@ -36,21 +59,38 @@ struct ReferenceTests {
         encoder.outputFormatting = .sortedKeys
         #expect(String(decoding: try encoder.encode(Note(id: "n1")), as: UTF8.self) == #"{"id":"n1"}"#)
 
-        let text = #"{"id":"n1","folder":{"id":"f1"},"tags":[1,2]}"#
+        let text = #"{"id":"n1","_folder":{"id":"f1"},"_tags":[1,2],"tags":[3]}"#
         let decoded = try JSONDecoder().decode(Note.self, from: Data(text.utf8))
-        #expect(decoded.folder == nil, "Only the database fills a reference.")
+        #expect(decoded.folder == nil, "Only the database fills a relationship.")
         #expect(decoded.tags.isEmpty)
     }
 
-    @Test func theSchemaNamesEachTargetType() throws {
-        let text = try JSONSchema(for: Note.self).description
-        #expect(text.contains(#""folder":{"x-reference":"Folder"}"#), "\(text)")
-        #expect(text.contains(#""tags":{"x-references":"Tag"}"#), "\(text)")
-        #expect(text.contains(#""required":["id"]"#), "Neither property is required: \(text)")
+    @Test func theSchemaRecordsEachRelationship() throws {
+        let note: String = try JSONSchema(for: Note.self).description
+        for expected in [
+            #""_folder":{"x-inverse":"notes","x-reference":"Folder"}"#,
+            #""_tags":{"x-delete-rule":"cascade","x-inverse":"notes","x-references":"Tag"}"#,
+            #""_related":{"x-references":"Note"}"#,
+            #""required":["id"]"#,
+        ] {
+            #expect(note.contains(expected), "\(expected) in \(note)")
+        }
+        #expect(!note.contains("nullify"), "The default rule is left out: \(note)")
+        #expect(try JSONSchema(for: Tag.self).description.contains(#""_notes":{"x-references":"Note"}"#), "The other side names nothing.")
     }
 
-    @Test func aHolderRoundTripsThroughTheDatabaseWithEmptyReferences() throws {
-        let database = try LocalDatabase(for: [Note.self], file: nil)
+    @Test func aRelationshipToItsOwnTypePairsTwoProperties() throws {
+        let person: String = try JSONSchema(for: Person.self).description
+        for expected in [
+            #""_mentor":{"x-inverse":"mentees","x-reference":"Person"}"#,
+            #""_mentees":{"x-references":"Person"}"#,
+        ] {
+            #expect(person.contains(expected), "\(expected) in \(person)")
+        }
+    }
+
+    @Test func aHolderRoundTripsThroughTheDatabaseWithEmptyRelationships() throws {
+        let database = try LocalDatabase(for: [Note.self, Tag.self, Folder.self], file: nil)
         try database.transaction { $0.insert(Note(id: "n1")) }
         let fetched = try #require(try database.fetch(Note.self, id: "n1"))
         #expect(fetched.folder == nil)
@@ -62,7 +102,6 @@ struct ReferenceTests {
         #expect(reference.id == 7)
         #expect(reference.from == "Note.tags")
         #expect(reference.to == "Tag.notes")
-        #expect(reference.wrappedValue == reference)
         #expect(reference.anyReference.id == AnyReference(holder, AnyReference.Path(type: "Tag", path: "notes", id: .number("7")), relationship: .manyToMany).id)
     }
 
@@ -85,11 +124,6 @@ struct ReferenceTests {
         #expect(throws: DecodingError.self, "The holder is not a path.") { try Reference<Tag>(reference, holder: stranger) }
     }
 
-    /// The timestamp `second` seconds past 1970.
-    func second(_ second: Int) throws -> Timestamp {
-        try Timestamp(Date(timeIntervalSince1970: TimeInterval(second)))
-    }
-
     @Test func equalityIgnoresWhenTheyWereLinked() throws {
         #expect(try tag(7, at: second(1)) == tag(7, at: second(5)))
         #expect(try tag(7).hashValue == tag(7, at: second(5)).hashValue)
@@ -97,51 +131,12 @@ struct ReferenceTests {
     }
 
     @Test func referencesSortInTheOrderTheyWereLinked() throws {
-        let references = References<Tag>([try tag(3, at: second(4)), try tag(1, at: second(2)), try tag(2, at: second(1)), try tag(4, at: second(3))])
-        #expect(references.wrappedValue.map(\.id) == [2, 1, 4, 3])
+        let references = [try tag(3, at: second(4)), try tag(1, at: second(2)), try tag(2, at: second(1)), try tag(4, at: second(3))]
+        #expect(references.sorted().map(\.id) == [2, 1, 4, 3])
     }
 
     @Test func linksWithOneTimestampSortByTheTargetsID() throws {
         let timestamp = Timestamp()
-        let references = References<Tag>([try tag(3, at: timestamp), try tag(1, at: timestamp), try tag(2, at: timestamp)])
-        #expect(references.wrappedValue.map(\.id) == [1, 2, 3])
-    }
-}
-
-/// The wrappers' projected value, which names what they point at.
-struct DestinationTests {
-    struct Folder: Codable, Identifiable { var id: String }
-    struct Tag: Codable, Identifiable { var id: Int }
-
-    struct Note: Codable, Identifiable {
-        var id: String
-        @Reference(Folder.self) var folder: Reference<Folder>?
-        @References(Tag.self) var tags: [Reference<Tag>]
-        init(id: String) { self.id = id }
-    }
-
-    @Test func anEmptyPropertyKnowsOnlyItsType() {
-        let note = Note(id: "n1")
-        #expect(note.$tags.type == Tag.self)
-        #expect(note.$tags.ids.isEmpty)
-        #expect(note.$folder.type == Folder.self)
-        #expect(note.$folder.ids.isEmpty)
-    }
-
-    @Test func itListsTheIDsInTheOrderTheyWereLinked() throws {
-        let note = AnyReference.Path(type: "Note", path: "tags", id: .string("n1"))
-        let references: [Reference<Tag>] = try [(8, 2), (7, 1)].map { id, second in
-            let far = AnyReference.Path(type: "Tag", path: "notes", id: .number(String(id)))
-            let timestamp = try Timestamp(Date(timeIntervalSince1970: TimeInterval(second)))
-            return try Reference(AnyReference(note, far, relationship: .manyToMany, timestamp: timestamp), holder: note)
-        }
-        #expect(References<Tag>(references).projectedValue.ids == [7, 8])
-    }
-
-    @Test func aToOneListsAtMostOneID() throws {
-        let holder = AnyReference.Path(type: "Note", path: "folder", id: .string("n1"))
-        let far = AnyReference.Path(type: "Folder", path: nil, id: .string("f1"))
-        let reference = try Reference<Folder>(AnyReference(holder, far, relationship: .toOne), holder: holder)
-        #expect(reference.projectedValue.ids == ["f1"])
+        #expect([try tag(3, at: timestamp), try tag(1, at: timestamp), try tag(2, at: timestamp)].sorted().map(\.id) == [1, 2, 3])
     }
 }

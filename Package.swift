@@ -1,5 +1,6 @@
 // swift-tools-version: 6.3
 
+import CompilerPluginSupport
 import PackageDescription
 
 // Swift 6 language mode (full data-race checking) is the default for these tools.
@@ -32,6 +33,8 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/JonathanStorey/swift-versioning", from: "0.6.2"),
+        // The `@Relationship` macro. 603 is Swift 6.3's, the oldest toolchain this package builds with.
+        .package(url: "https://github.com/swiftlang/swift-syntax", "603.0.0"..<"605.0.0"),
     ],
     targets: [
         .systemLibrary(
@@ -43,7 +46,18 @@ let package = Package(
             name: "SwiftDatabase",
             dependencies: [
                 "CSQLite",
+                "SwiftDatabaseMacros",
                 .product(name: "Versioning", package: "swift-versioning"),
+            ],
+            swiftSettings: swiftSettings
+        ),
+        .macro(
+            name: "SwiftDatabaseMacros",
+            dependencies: [
+                .product(name: "SwiftSyntax", package: "swift-syntax"),
+                .product(name: "SwiftSyntaxBuilder", package: "swift-syntax"),
+                .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
+                .product(name: "SwiftCompilerPlugin", package: "swift-syntax"),
             ],
             swiftSettings: swiftSettings
         ),
@@ -61,6 +75,16 @@ let package = Package(
                 "SwiftDatabase",
                 "SwiftDatabaseCouchDB",
                 .product(name: "Versioning", package: "swift-versioning"),
+            ],
+            swiftSettings: swiftSettings
+        ),
+        .testTarget(
+            name: "SwiftDatabaseMacrosTests",
+            dependencies: [
+                "SwiftDatabaseMacros",
+                .product(name: "SwiftSyntax", package: "swift-syntax"),
+                .product(name: "SwiftSyntaxMacroExpansion", package: "swift-syntax"),
+                .product(name: "SwiftSyntaxMacrosGenericTestSupport", package: "swift-syntax"),
             ],
             swiftSettings: swiftSettings
         ),
