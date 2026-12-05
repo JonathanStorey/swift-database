@@ -46,7 +46,7 @@ struct DatabaseTests {
 
     @Test func registersTypes() throws {
         let database = try LocalDatabase(for: [V1.Item.self], file: nil)
-        #expect(database.schemas.keys.sorted() == ["Item"])
+        #expect(database.schemas.keys.sorted() == ["AnyReference", "Item"])
     }
 
     @Test func twoTypesWithOneNameThrow() {
@@ -59,7 +59,7 @@ struct DatabaseTests {
 
     @Test func oneTypeRegisteredTwiceOpens() throws {
         let database = try LocalDatabase(for: [V1.Item.self, V1.Item.self], file: nil)
-        #expect(database.schemas.keys.sorted() == ["Item"])
+        #expect(database.schemas.keys.sorted() == ["AnyReference", "Item"])
     }
 
     @Test func createsTheValuesTableAndItsIndexes() throws {

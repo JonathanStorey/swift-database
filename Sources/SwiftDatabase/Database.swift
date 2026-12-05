@@ -48,8 +48,13 @@ public final class Database<Server: SyncableServer>: Sendable {
     ///
     /// Schemas live only in memory. A key an older version never wrote is filled as `defaults` says, and a stored
     /// value the current type still cannot decode is fetched as missing. A type the server refuses in `schema(for:)`
-    /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`.
+    /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`, and a type named
+    /// `AnyReference`, a name the database keeps for the links it registers itself.
     public init(for types: [any Codable.Type], server: Server, file: URL?) throws(Error) {
+        if let reserved = types.first(where: { String(describing: $0) == AnyReference.typeName }) {
+            throw DatabaseError(code: SQLITE_MISUSE, message: "\(String(reflecting: reserved)) is named \(AnyReference.typeName), which the database keeps for relationships.")
+        }
+        let types = types + [AnyReference.self]
         self.server = server
         schemas = try types.schemas { type in try JSONSchema(for: type) }
         olderSchemas = schemas.mapValues(\.allowingMissingKeys)
