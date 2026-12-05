@@ -29,9 +29,9 @@ struct RelationshipMacroTests {
                     }
                 }
 
-                var _tags = _RelationshipStorage<_Relationship_tags>()
+                private var _tags = _RelationshipStorage<_Relationship_tags>()
 
-                enum _Relationship_tags: _RelationshipDescription {
+                private enum _Relationship_tags: _RelationshipDescription {
                     typealias Target = Tag
                     static var name: String {
                         "tags"
@@ -48,10 +48,6 @@ struct RelationshipMacroTests {
                     static func _checkInverse() {
                         _relationshipInverse(\\Tag.notes, of: Note.self)
                     }
-                }
-
-                var $tags: Reference<Tag>.Destination {
-                    _tags.destination
                 }
             }
             """
@@ -76,9 +72,9 @@ struct RelationshipMacroTests {
                         }
                     }
 
-                    var _folder = _RelationshipStorage<_Relationship_folder>()
+                    private var _folder = _RelationshipStorage<_Relationship_folder>()
 
-                    enum _Relationship_folder: _RelationshipDescription {
+                    private enum _Relationship_folder: _RelationshipDescription {
                         typealias Target = Folder
                         static var name: String {
                             "folder"
@@ -93,9 +89,86 @@ struct RelationshipMacroTests {
                             .nullify
                         }
                     }
+                }
+            }
+            """
+        )
+    }
 
-                    public var $folder: Reference<Folder>.Destination {
-                        _folder.destination
+    @Test func aSymmetricRelationshipIsItsOwnInverse() {
+        expect(
+            """
+            extension Library {
+                final class Person {
+                    @Relationship(isSymmetric: true) var friends: [Reference<Person>]
+                }
+            }
+            """,
+            expands: """
+            extension Library {
+                final class Person {
+                    var friends: [Reference<Person>] {
+                        get {
+                            _friends.references
+                        }
+                    }
+
+                    private var _friends = _RelationshipStorage<_Relationship_friends>()
+
+                    private enum _Relationship_friends: _RelationshipDescription {
+                        typealias Target = Person
+                        static var name: String {
+                            "friends"
+                        }
+                        static var isMany: Bool {
+                            true
+                        }
+                        static var inverse: String? {
+                            "friends"
+                        }
+                        static var deleteRule: Relationship.DeleteRule {
+                            .nullify
+                        }
+                        static func _checkInverse() {
+                            _relationshipInverse(\\Person.friends, of: Person.self)
+                        }
+                    }
+                }
+            }
+            """
+        )
+    }
+
+    @Test func notSymmetricIsAPointer() {
+        expect(
+            """
+            struct Person {
+                @Relationship(isSymmetric: false) var spouse: Reference<Person>?
+            }
+            """,
+            expands: """
+            struct Person {
+                var spouse: Reference<Person>? {
+                    get {
+                        _spouse.references.first
+                    }
+                }
+
+                private var _spouse = _RelationshipStorage<_Relationship_spouse>()
+
+                private enum _Relationship_spouse: _RelationshipDescription {
+                    typealias Target = Person
+                    static var name: String {
+                        "spouse"
+                    }
+                    static var isMany: Bool {
+                        false
+                    }
+                    static var inverse: String? {
+                        nil
+                    }
+                    static var deleteRule: Relationship.DeleteRule {
+                        .nullify
                     }
                 }
             }
@@ -154,6 +227,26 @@ struct RelationshipMacroTests {
             }
             """,
             diagnostics: [DiagnosticSpec(message: "@Relationship's inverse must name a type and one of its properties, such as \\Tag.notes.", line: 2, column: 5)]
+        )
+    }
+
+    @Test func itRefusesASymmetryThatIsNotALiteral() {
+        expect(
+            """
+            struct Person {
+                @Relationship(isSymmetric: flag) var friends: [Reference<Person>]
+            }
+            """,
+            expands: """
+            struct Person {
+                var friends: [Reference<Person>] {
+                    get {
+                        _friends.references
+                    }
+                }
+            }
+            """,
+            diagnostics: [DiagnosticSpec(message: "@Relationship's isSymmetric must be true or false.", line: 2, column: 5)]
         )
     }
 }

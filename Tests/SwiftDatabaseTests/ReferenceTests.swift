@@ -5,7 +5,8 @@ import Versioning
 
 /// `@Relationship` properties and their references, which read links and leave the JSON as it is.
 struct ReferenceTests {
-    // Like SwiftData, only one side names the inverse: naming it on both makes each macro wait on the other.
+    // Like SwiftData, only one side names the inverse: naming it on both makes each macro wait on the other. A
+    // property that is its own inverse says so with `isSymmetric` instead.
     struct Folder: Codable, Identifiable {
         var id: String
         @Relationship var notes: [Reference<Note>]
@@ -26,6 +27,15 @@ struct ReferenceTests {
         init(id: String) { self.id = id }
     }
 
+    struct Person: Codable, Identifiable {
+        var id: String
+        @Relationship(isSymmetric: true) var friends: [Reference<Person>]
+        @Relationship(isSymmetric: true) var spouse: Reference<Person>?
+        @Relationship(inverse: \Person.mentees) var mentor: Reference<Person>?
+        @Relationship var mentees: [Reference<Person>]
+        init(id: String) { self.id = id }
+    }
+
     let holder = AnyReference.Path(type: "Note", path: "tags", id: .string("n1"))
 
     /// A reference from the holder to the tag `id`, linked at `timestamp`, to the tag's property `path`.
@@ -40,28 +50,11 @@ struct ReferenceTests {
         try Timestamp(Date(timeIntervalSince1970: TimeInterval(second)))
     }
 
-    /// The tag references of a note, as its `tags` would read them.
-    func tags(_ references: [Reference<Tag>]) -> [Reference<Tag>] {
-        _RelationshipStorage<Note._Relationship_tags>(references).references
-    }
-
     @Test func theyStartEmpty() {
         let note = Note(id: "n1")
         #expect(note.folder == nil)
         #expect(note.tags.isEmpty)
         #expect(note.related.isEmpty)
-    }
-
-    @Test func eachPropertyDescribesItsRelationship() {
-        #expect(Note._Relationship_tags.name == "tags")
-        #expect(Note._Relationship_tags.isMany)
-        #expect(Note._Relationship_tags.inverse == "notes")
-        #expect(Note._Relationship_tags.deleteRule == .cascade)
-        #expect(Note._Relationship_tags.Target.self == Tag.self)
-        #expect(!Note._Relationship_folder.isMany)
-        #expect(Note._Relationship_folder.inverse == "notes")
-        #expect(Note._Relationship_folder.deleteRule == .nullify)
-        #expect(Note._Relationship_related.inverse == nil, "A property without an inverse is a one-sided pointer.")
     }
 
     @Test func theJSONLeavesThemOut() throws {
@@ -76,14 +69,29 @@ struct ReferenceTests {
     }
 
     @Test func theSchemaRecordsEachRelationship() throws {
-        let text = try JSONSchema(for: Note.self).description
+        let note: String = try JSONSchema(for: Note.self).description
         for expected in [
-            #""x-reference":"Folder""#, #""x-references":"Tag""#, #""x-references":"Note""#,
-            #""x-inverse":"notes""#, #""x-delete-rule":"cascade""#, #""required":["id"]"#,
+            #""_folder":{"x-inverse":"notes","x-reference":"Folder"}"#,
+            #""_tags":{"x-delete-rule":"cascade","x-inverse":"notes","x-references":"Tag"}"#,
+            #""_related":{"x-references":"Note"}"#,
+            #""required":["id"]"#,
         ] {
-            #expect(text.contains(expected), "\(expected) in \(text)")
+            #expect(note.contains(expected), "\(expected) in \(note)")
         }
-        #expect(!text.contains("nullify"), "The default rule is left out: \(text)")
+        #expect(!note.contains("nullify"), "The default rule is left out: \(note)")
+        #expect(try JSONSchema(for: Tag.self).description.contains(#""_notes":{"x-references":"Note"}"#), "The other side names nothing.")
+    }
+
+    @Test func aSymmetricRelationshipIsItsOwnInverse() throws {
+        let person: String = try JSONSchema(for: Person.self).description
+        for expected in [
+            #""_friends":{"x-inverse":"friends","x-references":"Person"}"#,
+            #""_spouse":{"x-inverse":"spouse","x-reference":"Person"}"#,
+            #""_mentor":{"x-inverse":"mentees","x-reference":"Person"}"#,
+            #""_mentees":{"x-references":"Person"}"#,
+        ] {
+            #expect(person.contains(expected), "\(expected) in \(person)")
+        }
     }
 
     @Test func aHolderRoundTripsThroughTheDatabaseWithEmptyRelationships() throws {
@@ -128,37 +136,12 @@ struct ReferenceTests {
     }
 
     @Test func referencesSortInTheOrderTheyWereLinked() throws {
-        let references = tags([try tag(3, at: second(4)), try tag(1, at: second(2)), try tag(2, at: second(1)), try tag(4, at: second(3))])
-        #expect(references.map(\.id) == [2, 1, 4, 3])
+        let references = [try tag(3, at: second(4)), try tag(1, at: second(2)), try tag(2, at: second(1)), try tag(4, at: second(3))]
+        #expect(references.sorted().map(\.id) == [2, 1, 4, 3])
     }
 
     @Test func linksWithOneTimestampSortByTheTargetsID() throws {
         let timestamp = Timestamp()
-        #expect(tags([try tag(3, at: timestamp), try tag(1, at: timestamp), try tag(2, at: timestamp)]).map(\.id) == [1, 2, 3])
-    }
-}
-
-/// A `@Relationship` property's `$` value, which names what it points at.
-struct DestinationTests {
-    typealias Note = ReferenceTests.Note
-    typealias Tag = ReferenceTests.Tag
-    typealias Folder = ReferenceTests.Folder
-
-    @Test func anEmptyPropertyKnowsOnlyItsType() {
-        let note = Note(id: "n1")
-        #expect(note.$tags.type == Tag.self)
-        #expect(note.$tags.ids.isEmpty)
-        #expect(note.$folder.type == Folder.self)
-        #expect(note.$folder.ids.isEmpty)
-    }
-
-    @Test func itListsTheIDsInTheOrderTheyWereLinked() throws {
-        let note = AnyReference.Path(type: "Note", path: "tags", id: .string("n1"))
-        let references: [Reference<Tag>] = try [(8, 2), (7, 1)].map { id, second in
-            let far = AnyReference.Path(type: "Tag", path: "notes", id: .number(String(id)))
-            let timestamp = try Timestamp(Date(timeIntervalSince1970: TimeInterval(second)))
-            return try Reference(AnyReference(note, far, relationship: .manyToMany, timestamp: timestamp), holder: note)
-        }
-        #expect(_RelationshipStorage<Note._Relationship_tags>(references).destination.ids == [7, 8])
+        #expect([try tag(3, at: timestamp), try tag(1, at: timestamp), try tag(2, at: timestamp)].sorted().map(\.id) == [1, 2, 3])
     }
 }

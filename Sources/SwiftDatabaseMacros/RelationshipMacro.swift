@@ -4,15 +4,16 @@ import SwiftSyntaxBuilder
 public import SwiftSyntaxMacros
 
 /// `@Relationship`: turns `var tags: [Reference<Tag>]` or `var folder: Reference<Folder>?` into a read-only property
-/// backed by a stored `_tags`, whose type carries the relationship so it survives decoding and reaches the schema.
+/// backed by a private stored `_tags`, whose type carries the relationship so it survives decoding and reaches the
+/// schema.
 ///
 /// ```swift
 /// @Relationship(deleteRule: .cascade, inverse: \Tag.notes) var tags: [Reference<Tag>]
 ///
 /// // expands to
 /// var tags: [Reference<Tag>] { get { _tags.references } }
-/// var _tags = _RelationshipStorage<_Relationship_tags>()
-/// enum _Relationship_tags: _RelationshipDescription {
+/// private var _tags = _RelationshipStorage<_Relationship_tags>()
+/// private enum _Relationship_tags: _RelationshipDescription {
 ///     typealias Target = Tag
 ///     static var name: String { "tags" }
 ///     static var isMany: Bool { true }
@@ -20,11 +21,11 @@ public import SwiftSyntaxMacros
 ///     static var deleteRule: Relationship.DeleteRule { .cascade }
 ///     static func _checkInverse() { _relationshipInverse(\Tag.notes, of: Note.self) }
 /// }
-/// var $tags: Reference<Tag>.Destination { _tags.destination }
 /// ```
 ///
 /// The inverse check makes the compiler confirm that `\Tag.notes` exists and points back at the holder, as
-/// `[Reference<Note>]` or `Reference<Note>?`.
+/// `[Reference<Note>]` or `Reference<Note>?`. `isSymmetric: true` makes the property its own inverse, checked the same
+/// way with `\Note.tags`; the check runs in a function body, so the property naming itself there causes no cycle.
 public struct RelationshipMacro {}
 
 extension RelationshipMacro: AccessorMacro {
@@ -47,10 +48,11 @@ extension RelationshipMacro: PeerMacro {
         let property: (name: String, target: String, isMany: Bool) = try declaration.relationshipProperty()
         let marker: String = "_Relationship_" + property.name
 
-        // The arguments, as written. A missing delete rule is the default, and a missing or `nil` inverse makes a
-        // one-sided pointer.
+        // The arguments, as written. A missing delete rule is the default. The inverse is the key path written, the
+        // property itself when symmetric, or none for a one-sided pointer.
         var deleteRule: ExprSyntax = ".nullify"
         var inverse: KeyPathExprSyntax?
+        var isSymmetric: Bool = false
         for argument in node.arguments?.as(LabeledExprListSyntax.self) ?? [] {
             switch argument.label?.text {
             case "deleteRule":
@@ -60,47 +62,42 @@ extension RelationshipMacro: PeerMacro {
                 guard let keyPath = argument.expression.as(KeyPathExprSyntax.self) else {
                     throw MacroExpansionErrorMessage("@Relationship's inverse must be a key path such as \\Tag.notes.")
                 }
+                guard keyPath.root != nil, keyPath.components.count == 1,
+                      keyPath.components.first?.component.is(KeyPathPropertyComponentSyntax.self) == true else {
+                    throw MacroExpansionErrorMessage("@Relationship's inverse must name a type and one of its properties, such as \\Tag.notes.")
+                }
                 inverse = keyPath
+            case "isSymmetric":
+                guard let literal = argument.expression.as(BooleanLiteralExprSyntax.self) else {
+                    throw MacroExpansionErrorMessage("@Relationship's isSymmetric must be true or false.")
+                }
+                isSymmetric = literal.literal.tokenKind == .keyword(.true)
             default:
-                throw MacroExpansionErrorMessage("@Relationship takes only deleteRule: and inverse:.")
+                throw MacroExpansionErrorMessage("@Relationship takes only deleteRule: with inverse: or isSymmetric:.")
             }
         }
 
-        // The inverse's property name, such as "notes", and the check that it points back at the holder. The key path
-        // must name its type and one property, since the check needs both.
+        // The inverse's property name, such as "notes", and the check that it points back at the holder: the
+        // innermost type around the property.
         var inverseName: String = "nil"
         var inverseCheck: String = ""
-        if let inverse {
-            guard inverse.root != nil, inverse.components.count == 1,
-                  let component = inverse.components.first?.component.as(KeyPathPropertyComponentSyntax.self) else {
-                throw MacroExpansionErrorMessage("@Relationship's inverse must name a type and one of its properties, such as \\Tag.notes.")
-            }
-            // The innermost type or extension around the property is the holder.
+        if inverse != nil || isSymmetric {
             let holder: String? = context.lexicalContext.lazy.compactMap { (scope: Syntax) -> String? in
-                if let type = scope.as(StructDeclSyntax.self) { return type.name.text }
-                if let type = scope.as(ClassDeclSyntax.self) { return type.name.text }
-                if let type = scope.as(ActorDeclSyntax.self) { return type.name.text }
-                if let type = scope.as(EnumDeclSyntax.self) { return type.name.text }
-                if let type = scope.as(ExtensionDeclSyntax.self) { return type.extendedType.trimmedDescription }
-                return nil
+                scope.as(StructDeclSyntax.self)?.name.text ?? scope.as(ClassDeclSyntax.self)?.name.text ?? scope.as(ActorDeclSyntax.self)?.name.text
             }.first
             guard let holder else {
-                throw MacroExpansionErrorMessage("@Relationship must be on a property of a type.")
+                throw MacroExpansionErrorMessage("@Relationship must be on a property of a struct, class or actor.")
             }
-            inverseName = "\"\(component.declName.baseName.text)\""
-            inverseCheck = "\nstatic func _checkInverse() { _relationshipInverse(\(inverse.trimmedDescription), of: \(holder).self) }"
+            let keyPath: String = inverse?.trimmedDescription ?? "\\\(holder).\(property.name)"
+            let name: String = inverse?.components.first?.component.as(KeyPathPropertyComponentSyntax.self)?.declName.baseName.text ?? property.name
+            inverseName = "\"\(name)\""
+            inverseCheck = "\nstatic func _checkInverse() { _relationshipInverse(\(keyPath), of: \(holder).self) }"
         }
 
-        // `$tags` has the property's own access level.
-        let access: String = declaration.as(VariableDeclSyntax.self)?.modifiers
-            .filter { ["public", "package", "internal", "fileprivate", "private"].contains($0.name.text) && $0.detail == nil }
-            .map { $0.name.text + " " }
-            .joined() ?? ""
-
         return [
-            "var _\(raw: property.name) = _RelationshipStorage<\(raw: marker)>()",
+            "private var _\(raw: property.name) = _RelationshipStorage<\(raw: marker)>()",
             """
-            enum \(raw: marker): _RelationshipDescription {
+            private enum \(raw: marker): _RelationshipDescription {
                 typealias Target = \(raw: property.target)
                 static var name: String { "\(raw: property.name)" }
                 static var isMany: Bool { \(raw: property.isMany) }
@@ -108,7 +105,6 @@ extension RelationshipMacro: PeerMacro {
                 static var deleteRule: Relationship.DeleteRule { \(deleteRule.trimmed) }\(raw: inverseCheck)
             }
             """,
-            "\(raw: access)var $\(raw: property.name): Reference<\(raw: property.target)>.Destination { _\(raw: property.name).destination }",
         ]
     }
 }

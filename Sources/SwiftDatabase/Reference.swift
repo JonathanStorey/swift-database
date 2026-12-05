@@ -66,29 +66,4 @@ extension Reference {
     }
 }
 
-extension Reference {
-    /// What a `@Relationship` property points at, as `$tags` or `$folder`.
-    ///
-    /// ```swift
-    /// note.$tags.type   // Tag.self
-    /// note.$tags.ids    // [Tag.ID], in the order they were linked
-    /// note.$folder.ids  // [Folder.ID], with at most one
-    /// ```
-    ///
-    /// It reads the links the property holds.
-    public struct Destination: Hashable {
-        /// The type pointed at.
-        public var type: Target.Type { Target.self }
-        /// The ids pointed at, in the order they were linked.
-        public let ids: [Target.ID]
-
-        /// What `references`, all held by one property, point at.
-        init(_ references: [Reference<Target>]) {
-            ids = references.map(\.id)
-        }
-    }
-}
-
 extension Reference: Sendable {}
-
-extension Reference.Destination: Sendable where Target.ID: Sendable {}
