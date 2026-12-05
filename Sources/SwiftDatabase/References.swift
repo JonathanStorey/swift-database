@@ -7,7 +7,6 @@
 /// }
 ///
 /// note.$tags.ids      // [Tag.ID], in the order they were linked
-/// note.$tags.inverseName  // "notes", when Tag points back
 /// ```
 ///
 /// It is empty until the database fills it. Like ``Reference``, it is never encoded, so it never reaches the holder's

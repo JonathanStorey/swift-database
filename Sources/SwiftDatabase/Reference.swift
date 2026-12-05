@@ -10,7 +10,6 @@ import Foundation
 ///
 /// note.folder?.id     // Folder.ID
 /// note.tags.map(\.id) // [Tag.ID], in the order they were linked
-/// note.$tags.inverseName  // "notes", when Tag points back
 /// ```
 ///
 /// It is both the wrapper for a link to one value and each element of ``References``. The wrapper starts empty and
@@ -108,30 +107,21 @@ extension Reference {
     /// What a relationship property points at: the projected value of both wrappers.
     ///
     /// ```swift
-    /// note.$tags.type         // Tag.self
-    /// note.$tags.inverseName  // "notes", the property of Tag pointing back
-    /// note.$tags.ids          // [Tag.ID], in the order they were linked
-    /// note.$folder.ids        // [Folder.ID], with at most one
+    /// note.$tags.type   // Tag.self
+    /// note.$tags.ids    // [Tag.ID], in the order they were linked
+    /// note.$folder.ids  // [Folder.ID], with at most one
     /// ```
     ///
-    /// It reads the links the property holds, so before its first link it knows only its type.
+    /// It reads the links the property holds.
     public struct Destination: Hashable {
         /// The type pointed at.
         public var type: Target.Type { Target.self }
-        /// The property of `Target` that points back, such as `"notes"`, or `nil` for a one-sided pointer or a
-        /// property with no links.
-        public let inverseName: String?
         /// The ids pointed at, in the order they were linked.
         public let ids: [Target.ID]
 
         /// What `references`, all held by one property, point at.
-        ///
-        /// The links of one property all belong to one relationship, so the first link names the inverse: the far
-        /// path's property, when that path is a `Target`.
         init(_ references: [Reference<Target>]) {
             ids = references.map(\.id)
-            let far: AnyReference.Path? = references.first?.paths.to
-            inverseName = far?.type == String(describing: Target.self) ? far?.path : nil
         }
     }
 }

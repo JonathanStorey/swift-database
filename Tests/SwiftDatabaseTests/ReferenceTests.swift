@@ -103,7 +103,6 @@ struct ReferenceTests {
 struct DestinationTests {
     struct Folder: Codable, Identifiable { var id: String }
     struct Tag: Codable, Identifiable { var id: Int }
-    struct Profile: Codable, Identifiable { var id: String }
 
     struct Note: Codable, Identifiable {
         var id: String
@@ -112,48 +111,28 @@ struct DestinationTests {
         init(id: String) { self.id = id }
     }
 
-    let note = AnyReference.Path(type: "Note", path: "tags", id: .string("n1"))
-
-    /// A reference from the note's `tags` to the tag `id`, whose far path is a `type` with the property `path`.
-    func tag(_ id: Int, path: String? = "notes", type: String = "Tag") throws -> Reference<Tag> {
-        let far = AnyReference.Path(type: type, path: path, id: .number(String(id)))
-        return try Reference(AnyReference(note, far, relationship: path == nil ? .toMany : .manyToMany), holder: note)
-    }
-
     @Test func anEmptyPropertyKnowsOnlyItsType() {
         let note = Note(id: "n1")
         #expect(note.$tags.type == Tag.self)
-        #expect(note.$tags.inverseName == nil)
         #expect(note.$tags.ids.isEmpty)
+        #expect(note.$folder.type == Folder.self)
         #expect(note.$folder.ids.isEmpty)
     }
 
-    @Test func aManyToManyNamesThePropertyPointingBack() throws {
-        let destination = References<Tag>([try tag(8), try tag(7)]).projectedValue
-        #expect(destination.inverseName == "notes")
-        #expect(destination.ids.sorted() == [7, 8])
+    @Test func itListsTheIDsInTheOrderTheyWereLinked() throws {
+        let note = AnyReference.Path(type: "Note", path: "tags", id: .string("n1"))
+        let references: [Reference<Tag>] = try [(8, 2), (7, 1)].map { id, second in
+            let far = AnyReference.Path(type: "Tag", path: "notes", id: .number(String(id)))
+            let timestamp = try Timestamp(Date(timeIntervalSince1970: TimeInterval(second)))
+            return try Reference(AnyReference(note, far, relationship: .manyToMany, timestamp: timestamp), holder: note)
+        }
+        #expect(References<Tag>(references).projectedValue.ids == [7, 8])
     }
 
-    @Test func aToOneNamesItsInverseToo() throws {
-        let holder = AnyReference.Path(type: "Note", path: "profile", id: .string("n1"))
-        let far = AnyReference.Path(type: "Profile", path: "note", id: .string("p1"))
-        let reference = try Reference<Profile>(AnyReference(holder, far, relationship: .oneToOne), holder: holder)
-        #expect(reference.projectedValue.ids == ["p1"])
-        #expect(reference.projectedValue.inverseName == "note")
-    }
-
-    @Test func theManySideOfAOneToManyNamesTheList() throws {
-        let folder = AnyReference.Path(type: "Folder", path: "notes", id: .string("f1"))
-        let child = AnyReference.Path(type: "Note", path: "folder", id: .string("n1"))
-        let reference = try Reference<Folder>(AnyReference(folder, child, relationship: .oneToMany), holder: child)
-        #expect(reference.projectedValue.inverseName == "notes")
-    }
-
-    @Test func aPointerHasNoInverse() throws {
-        #expect(References<Tag>([try tag(7, path: nil)]).projectedValue.inverseName == nil)
-    }
-
-    @Test func aFarPathOfAnotherTypeHasNoInverse() throws {
-        #expect(References<Tag>([try tag(7, type: "Label")]).projectedValue.inverseName == nil)
+    @Test func aToOneListsAtMostOneID() throws {
+        let holder = AnyReference.Path(type: "Note", path: "folder", id: .string("n1"))
+        let far = AnyReference.Path(type: "Folder", path: nil, id: .string("f1"))
+        let reference = try Reference<Folder>(AnyReference(holder, far, relationship: .toOne), holder: holder)
+        #expect(reference.projectedValue.ids == ["f1"])
     }
 }
