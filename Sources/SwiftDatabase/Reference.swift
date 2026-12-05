@@ -1,6 +1,6 @@
 public import Foundation
 
-/// A read-only link to one value of `Target`, held by a relation row rather than inside its holder's JSON.
+/// A read-only link to one value of `Target`, held by an ``AnyReference`` row rather than inside its holder's JSON.
 ///
 /// ```swift
 /// struct Note: Codable, Hashable {
@@ -9,85 +9,92 @@ public import Foundation
 /// }
 ///
 /// note.folder?.id     // Folder.ID
-/// note.tags.map(\.id) // [Tag.ID], in order
+/// note.tags.map(\.id) // [Tag.ID], in the order they were linked
 /// ```
 ///
 /// It is both the wrapper for a link to one value and each element of ``References``. The wrapper starts empty and
 /// reads as `nil` until the database fills it, so an empty reference is never handed out.
 ///
 /// It is never encoded, so it never reaches the holder's JSON, its schema or a server, and it is empty whenever a
-/// value is decoded. Equality and hashing compare the target's id, and sorting follows the holder's order, with
-/// unordered references last.
+/// value is decoded. Equality and hashing compare the target's id, and sorting follows when each link was made.
 @propertyWrapper
 public struct Reference<Target: Identifiable>: Identifiable, Hashable, Comparable where Target.ID: Decodable {
-    /// The partner holding this reference, then the partner it points to, or `nil` while the wrapper is empty.
-    private let partners: (from: Relation.Partner, to: Relation.Partner)?
+    /// The link this reference reads and the index of the path holding it, or `nil` while the wrapper is empty.
+    private let link: (reference: AnyReference, holder: Int)?
 
     /// An empty reference to a value of `target`.
     public init(_ target: Target.Type) {
-        partners = nil
+        link = nil
     }
 
-    /// The reference from `holder` along `relation`, to the relation's other partner.
+    /// The reference from `holder` along `reference`, to its other path.
     ///
-    /// - Throws: `DecodingError` when `holder` is not one of the relation's partners, or the other partner's id is
-    ///   not a `Target.ID`.
-    init(_ relation: Relation, holder: Relation.Partner) throws {
-        guard let from = relation.partners.first(where: { $0 == holder }),
-              let to = relation.partners.first(where: { $0 != holder }) else {
-            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "\(holder.name) is not a partner in this relation."))
+    /// - Throws: `DecodingError` when `holder` is not one of the link's paths, or the other path's id is not a
+    ///   `Target.ID`.
+    init(_ reference: AnyReference, holder: AnyReference.Path) throws {
+        guard reference.paths.count == 2, let index = reference.paths.firstIndex(of: holder) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "\(holder.name) is not a path in this link."))
         }
-        _ = try JSONDecoder().decode(Target.ID.self, from: Data(to.id.utf8))
-        partners = (from, to)
+        _ = try JSONDecoder().decode(Target.ID.self, from: Data(reference.paths[1 - index].id.utf8))
+        link = (reference, index)
     }
 
     /// This reference, or `nil` while it is empty.
     public var wrappedValue: Self? {
-        partners == nil ? nil : self
+        link == nil ? nil : self
     }
 
     /// The target's id.
     public var id: Target.ID {
         // Making the reference checked that this decodes, so it cannot fail.
-        try! JSONDecoder().decode(Target.ID.self, from: Data(link.to.id.utf8))
+        try! JSONDecoder().decode(Target.ID.self, from: Data(paths.to.id.utf8))
     }
 
     /// The side holding this reference, such as `"Note.tags"`.
-    public var from: String { link.from.name }
+    public var from: String { paths.from.name }
 
-    /// The side the target holds, such as `"Tag.notes"`, as the relation was written. A target that declares nothing
-    /// back is named by its type alone, such as `"Tag"`.
-    public var to: String { link.to.name }
+    /// The side the target holds, such as `"Tag.notes"`, as the link was written. A target that declares nothing back
+    /// is named by its type alone, such as `"Tag"`.
+    public var to: String { paths.to.name }
 
-    /// The relation this reference reads, so removing it deletes that row.
-    var relation: Relation { Relation(link.from, link.to) }
+    /// The link this reference reads, so removing the reference deletes that row.
+    var anyReference: AnyReference { filled.reference }
 
-    /// Both partners. Only a reference the database filled reaches this.
-    private var link: (from: Relation.Partner, to: Relation.Partner) {
-        guard let partners else { preconditionFailure("An empty reference is never handed out.") }
-        return partners
+    /// The holder's path, then the target's.
+    private var paths: (from: AnyReference.Path, to: AnyReference.Path) {
+        let (reference, holder) = filled
+        return (reference.paths[holder], reference.paths[1 - holder])
+    }
+
+    /// The link and the holder's index. Only a reference the database filled reaches this.
+    private var filled: (reference: AnyReference, holder: Int) {
+        guard let link else { preconditionFailure("An empty reference is never handed out.") }
+        return link
     }
 }
 
 extension Reference {
     /// Compares the targets' ids.
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.partners?.to.id == rhs.partners?.to.id
+        lhs.targetID == rhs.targetID
     }
 
     /// Hashes the target's id.
     public func hash(into hasher: inout Hasher) {
-        hasher.combine(partners?.to.id)
+        hasher.combine(targetID)
     }
 
-    /// The holder's order, with unordered references last, then the targets' ids.
+    /// The order the links were made in, then the targets' ids.
     public static func < (lhs: Self, rhs: Self) -> Bool {
-        lhs.order < rhs.order
+        switch (lhs.link?.reference.timestamp, rhs.link?.reference.timestamp) {
+        case let (left?, right?) where left != right: left < right
+        default: (lhs.targetID ?? "") < (rhs.targetID ?? "")
+        }
     }
 
-    private var order: (Int, Int, String) {
-        let rank = partners?.from.rank
-        return (rank == nil ? 1 : 0, rank ?? 0, partners?.to.id ?? "")
+    /// The target's id as canonical JSON text, or `nil` while the wrapper is empty.
+    private var targetID: String? {
+        link.map { $0.reference.paths[1 - $0.holder].id }
     }
 }
 
@@ -96,7 +103,7 @@ extension Reference: Sendable {}
 extension Reference: Codable {
     /// Always empty, whatever the decoder holds.
     public init(from decoder: any Decoder) throws {
-        partners = nil
+        link = nil
     }
 
     /// Writes `null`. A keyed container leaves the property out instead.

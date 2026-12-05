@@ -3,7 +3,7 @@ import Foundation
 import Testing
 import Versioning
 
-/// The relationship wrappers, which read relations and leave the JSON as it is.
+/// The relationship wrappers, which read links and leave the JSON as it is.
 struct ReferenceTests {
     struct Folder: Codable, Identifiable { var id: String }
     struct Tag: Codable, Identifiable { var id: Int }
@@ -16,12 +16,13 @@ struct ReferenceTests {
         init(id: String) { self.id = id }
     }
 
-    let holder = Relation.Partner(name: "Note.tags", id: .string("n1"))
+    let holder = AnyReference.Path(type: "Note", path: "tags", id: .string("n1"))
 
-    func tag(_ id: Int, rank: Int? = nil, side: String = "Tag.notes") throws -> Reference<Tag> {
-        var relation = Relation(holder, Relation.Partner(name: side, id: .number(String(id))))
-        relation.setRank(rank, for: "Note.tags")
-        return try Reference(relation, holder: holder)
+    /// A reference from the holder to the tag `id`, linked at `timestamp`, to the tag's property `path`.
+    func tag(_ id: Int, at timestamp: Timestamp = Timestamp(), path: String? = "notes") throws -> Reference<Tag> {
+        let target = AnyReference.Path(type: "Tag", path: path, id: .number(String(id)))
+        let reference = AnyReference(holder, target, relationship: path == nil ? .toMany : .manyToMany, timestamp: timestamp)
+        return try Reference(reference, holder: holder)
     }
 
     @Test func theWrappersStartEmpty() {
@@ -53,36 +54,47 @@ struct ReferenceTests {
         #expect(reference.from == "Note.tags")
         #expect(reference.to == "Tag.notes")
         #expect(reference.wrappedValue == reference)
-        #expect(reference.relation.id == Relation(holder, Relation.Partner(name: "Tag.notes", id: .number("7"))).id)
+        #expect(reference.anyReference.id == AnyReference(holder, AnyReference.Path(type: "Tag", path: "notes", id: .number("7")), relationship: .manyToMany).id)
     }
 
     @Test func aTargetThatDeclaresNothingIsNamedByItsType() throws {
-        #expect(try tag(7, side: "Tag").to == "Tag")
+        #expect(try tag(7, path: nil).to == "Tag")
     }
 
     @Test func aSelfRelationshipPointsAtTheOtherNote() throws {
-        let other = Relation.Partner(name: "Note.related", id: .string("n2"))
-        let mine = Relation.Partner(name: "Note.related", id: .string("n1"))
-        let reference = try Reference<Note>(Relation(other, mine), holder: mine)
+        let other = AnyReference.Path(type: "Note", path: "related", id: .string("n2"))
+        let mine = AnyReference.Path(type: "Note", path: "related", id: .string("n1"))
+        let reference = try Reference<Note>(AnyReference(other, mine, relationship: .manyToMany), holder: mine)
         #expect(reference.id == "n2")
         #expect(reference.from == "Note.related")
     }
 
     @Test func aReferenceThatCannotBeReadThrows() {
-        let relation = Relation(holder, Relation.Partner(name: "Tag.notes", id: .string("not a number")))
-        #expect(throws: DecodingError.self, "The target's id is not a Tag.ID.") { try Reference<Tag>(relation, holder: holder) }
-        let stranger = Relation.Partner(name: "Note.tags", id: .string("n9"))
-        #expect(throws: DecodingError.self, "The holder is not a partner.") { try Reference<Tag>(relation, holder: stranger) }
+        let reference = AnyReference(holder, AnyReference.Path(type: "Tag", path: "notes", id: .string("not a number")), relationship: .manyToMany)
+        #expect(throws: DecodingError.self, "The target's id is not a Tag.ID.") { try Reference<Tag>(reference, holder: holder) }
+        let stranger = AnyReference.Path(type: "Note", path: "tags", id: .string("n9"))
+        #expect(throws: DecodingError.self, "The holder is not a path.") { try Reference<Tag>(reference, holder: stranger) }
     }
 
-    @Test func equalityIgnoresTheOrder() throws {
-        #expect(try tag(7, rank: 1) == tag(7, rank: 5))
-        #expect(try tag(7).hashValue == tag(7, rank: 5).hashValue)
+    /// The timestamp `second` seconds past 1970.
+    func second(_ second: Int) throws -> Timestamp {
+        try Timestamp(Date(timeIntervalSince1970: TimeInterval(second)))
+    }
+
+    @Test func equalityIgnoresWhenTheyWereLinked() throws {
+        #expect(try tag(7, at: second(1)) == tag(7, at: second(5)))
+        #expect(try tag(7).hashValue == tag(7, at: second(5)).hashValue)
         #expect(try tag(7) != tag(8))
     }
 
-    @Test func referencesSortByRankWithUnrankedLast() throws {
-        let references = References<Tag>([try tag(3), try tag(1, rank: 2), try tag(2, rank: 1), try tag(4)])
-        #expect(references.wrappedValue.map(\.id) == [2, 1, 3, 4])
+    @Test func referencesSortInTheOrderTheyWereLinked() throws {
+        let references = References<Tag>([try tag(3, at: second(4)), try tag(1, at: second(2)), try tag(2, at: second(1)), try tag(4, at: second(3))])
+        #expect(references.wrappedValue.map(\.id) == [2, 1, 4, 3])
+    }
+
+    @Test func linksWithOneTimestampSortByTheTargetsID() throws {
+        let timestamp = Timestamp()
+        let references = References<Tag>([try tag(3, at: timestamp), try tag(1, at: timestamp), try tag(2, at: timestamp)])
+        #expect(references.wrappedValue.map(\.id) == [1, 2, 3])
     }
 }

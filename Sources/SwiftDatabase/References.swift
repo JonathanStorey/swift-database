@@ -1,5 +1,5 @@
-/// Read-only links to values of `Target`, in the holder's order, each held by a relation row rather than inside the
-/// holder's JSON.
+/// Read-only links to values of `Target`, in the order they were linked, each held by an ``AnyReference`` row rather
+/// than inside the holder's JSON.
 ///
 /// ```swift
 /// struct Note: Codable, Hashable {
@@ -11,7 +11,7 @@
 /// JSON, its schema or a server, and it is empty whenever a value is decoded.
 @propertyWrapper
 public struct References<Target: Identifiable>: Hashable, Sendable where Target.ID: Decodable {
-    /// The references, sorted.
+    /// The references, in the order they were linked.
     public let wrappedValue: [Reference<Target>]
 
     /// No references to values of `target`.
@@ -19,7 +19,7 @@ public struct References<Target: Identifiable>: Hashable, Sendable where Target.
         wrappedValue = []
     }
 
-    /// `references`, sorted.
+    /// `references`, in the order they were linked.
     init(_ references: [Reference<Target>]) {
         wrappedValue = references.sorted()
     }
