@@ -1,3 +1,4 @@
+import CSQLite
 import Foundation
 @testable import SwiftDatabase
 import Testing
@@ -18,6 +19,13 @@ private struct NamingServer: SyncableServer {
     func sendChanges(from session: Database<NamingServer>.Session) async throws {}
 }
 
+/// An app type that takes the name the database keeps for links.
+private enum Spoof {
+    struct AnyReference: Codable {
+        var id: String
+    }
+}
+
 /// A type `NamingServer` cannot sync.
 private struct Refused: Codable {
     var id: String
@@ -27,14 +35,14 @@ struct ServerSchemaTests {
     @Test func aServerWithoutItsOwnSchemaGetsEachTypesJSONSchema() throws {
         let database = try Database(for: [Note.self], server: KeyedServer(), file: nil)
         let session = Database<KeyedServer>.Session(database: database)
-        #expect(session.schemas == ["Note": try JSONSchema(for: Note.self)])
+        #expect(session.schemas == ["Note": try JSONSchema(for: Note.self), "AnyReference": try JSONSchema(for: AnyReference.self)])
     }
 
     @Test func aServerGetsItsOwnSchemaByTypeName() throws {
         let database = try Database(for: [Note.self], server: NamingServer(), file: nil)
         let session = Database<NamingServer>.Session(database: database)
-        #expect(session.schemas == ["Note": String(reflecting: Note.self)])
-        #expect(database.schemas == ["Note": try JSONSchema(for: Note.self)])
+        #expect(session.schemas == ["Note": String(reflecting: Note.self), "AnyReference": String(reflecting: AnyReference.self)])
+        #expect(database.schemas == ["Note": try JSONSchema(for: Note.self), "AnyReference": try JSONSchema(for: AnyReference.self)])
     }
 
     @Test func aTypeTheServerRefusesFailsTheOpen() throws {
@@ -42,6 +50,13 @@ struct ServerSchemaTests {
             try Database(for: [Note.self, Refused.self], server: NamingServer(), file: nil)
         }
         #expect(error?.message.contains("Refused") == true)
+    }
+
+    @Test func aTypeNamedAnyReferenceFailsTheOpen() throws {
+        let error = #expect(throws: DatabaseError.self) {
+            try Database(for: [Note.self, Spoof.AnyReference.self], server: KeyedServer(), file: nil)
+        }
+        #expect(error?.code == SQLITE_MISUSE)
     }
 
     @Test func aClosedSessionHasNoSchemas() throws {

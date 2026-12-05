@@ -31,7 +31,7 @@ let package = Package(
         .library(name: "SwiftDatabaseCouchDB", targets: ["SwiftDatabaseCouchDB"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/JonathanStorey/swift-versioning", from: "0.6.1"),
+        .package(url: "https://github.com/JonathanStorey/swift-versioning", from: "0.6.2"),
     ],
     targets: [
         .systemLibrary(
