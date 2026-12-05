@@ -55,7 +55,8 @@ struct AnyReference: Identifiable, Codable, Sendable {
         case toMany
         /// Each side holds one value.
         case oneToOne
-        /// `paths[0]` holds one value, and `paths[1]` holds many.
+        /// `paths[0]` is the one value, whose property holds many, such as `Folder.notes`. `paths[1]` is one of the
+        /// many, whose property holds one, such as `Note.folder`.
         case oneToMany
         /// Each side holds many values.
         case manyToMany
