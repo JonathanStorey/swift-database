@@ -5,8 +5,7 @@ import Versioning
 
 /// `@Relationship` properties and their references, which read links and leave the JSON as it is.
 struct ReferenceTests {
-    // Like SwiftData, only one side names the inverse: naming it on both makes each macro wait on the other. A
-    // property that is its own inverse says so with `isSymmetric` instead.
+    // Like SwiftData, only one side names the inverse: naming it on both makes each macro wait on the other.
     struct Folder: Codable, Identifiable {
         var id: String
         @Relationship var notes: [Reference<Note>]
@@ -29,8 +28,6 @@ struct ReferenceTests {
 
     struct Person: Codable, Identifiable {
         var id: String
-        @Relationship(isSymmetric: true) var friends: [Reference<Person>]
-        @Relationship(isSymmetric: true) var spouse: Reference<Person>?
         @Relationship(inverse: \Person.mentees) var mentor: Reference<Person>?
         @Relationship var mentees: [Reference<Person>]
         init(id: String) { self.id = id }
@@ -82,11 +79,9 @@ struct ReferenceTests {
         #expect(try JSONSchema(for: Tag.self).description.contains(#""_notes":{"x-references":"Note"}"#), "The other side names nothing.")
     }
 
-    @Test func aSymmetricRelationshipIsItsOwnInverse() throws {
+    @Test func aRelationshipToItsOwnTypePairsTwoProperties() throws {
         let person: String = try JSONSchema(for: Person.self).description
         for expected in [
-            #""_friends":{"x-inverse":"friends","x-references":"Person"}"#,
-            #""_spouse":{"x-inverse":"spouse","x-reference":"Person"}"#,
             #""_mentor":{"x-inverse":"mentees","x-reference":"Person"}"#,
             #""_mentees":{"x-references":"Person"}"#,
         ] {

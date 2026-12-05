@@ -17,8 +17,9 @@ public import Versioning
 /// The property is `[Reference<Target>]` for many values or `Reference<Target>?` for one, and has no initial value:
 /// it is empty until the database fills it. `inverse` names the target's property pointing back, which the compiler
 /// checks exists and points at the holder; without it, the property is a one-sided pointer. Only one side names the
-/// inverse, as in SwiftData: naming it on both makes each macro wait on the other. `deleteRule` says what deleting the
-/// holder does to its targets.
+/// inverse, as in SwiftData: naming it on both makes each macro wait on the other. A relationship to the holder's own
+/// type pairs two properties the same way, such as `@Relationship(inverse: \Person.parent) var children`.
+/// `deleteRule` says what deleting the holder does to its targets.
 ///
 /// The macro stores the property privately as `_tags`, whose type carries the relationship, so it survives decoding
 /// and the holder's schema records it under `_tags`, such as `{"x-references": "Tag", "x-inverse": "notes",
@@ -26,24 +27,6 @@ public import Versioning
 @attached(accessor)
 @attached(peer, names: prefixed(_), prefixed(_Relationship_))
 public macro Relationship(deleteRule: Relationship.DeleteRule = .nullify, inverse: AnyKeyPath? = nil) =
-    #externalMacro(module: "SwiftDatabaseMacros", type: "RelationshipMacro")
-
-/// Makes a property a read-only relationship that is its own inverse, so a link reads from both ends the same way.
-///
-/// ```swift
-/// struct Person: Codable, Identifiable {
-///     var id: String
-///     @Relationship(isSymmetric: true) var friends: [Reference<Person>]
-///     @Relationship(isSymmetric: true) var spouse: Reference<Person>?
-/// }
-/// ```
-///
-/// Linking Ann to Ben puts Ben in Ann's `friends` and Ann in Ben's. Naming the property as its own inverse,
-/// `inverse: \Person.friends`, would make the macro wait on itself, so `isSymmetric` says it instead, and the compiler
-/// checks the property points at its own type. `isSymmetric: false` is a one-sided pointer, as `@Relationship` alone is.
-@attached(accessor)
-@attached(peer, names: prefixed(_), prefixed(_Relationship_))
-public macro Relationship(deleteRule: Relationship.DeleteRule = .nullify, isSymmetric: Bool) =
     #externalMacro(module: "SwiftDatabaseMacros", type: "RelationshipMacro")
 
 /// The relationship types `@Relationship` uses, named as SwiftData's `Schema.Relationship` names them.

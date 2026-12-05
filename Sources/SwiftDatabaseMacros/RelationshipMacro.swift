@@ -24,8 +24,7 @@ public import SwiftSyntaxMacros
 /// ```
 ///
 /// The inverse check makes the compiler confirm that `\Tag.notes` exists and points back at the holder, as
-/// `[Reference<Note>]` or `Reference<Note>?`. `isSymmetric: true` makes the property its own inverse, checked the same
-/// way with `\Note.tags`; the check runs in a function body, so the property naming itself there causes no cycle.
+/// `[Reference<Note>]` or `Reference<Note>?`.
 public struct RelationshipMacro {}
 
 extension RelationshipMacro: AccessorMacro {
@@ -48,11 +47,10 @@ extension RelationshipMacro: PeerMacro {
         let property: (name: String, target: String, isMany: Bool) = try declaration.relationshipProperty()
         let marker: String = "_Relationship_" + property.name
 
-        // The arguments, as written. A missing delete rule is the default. The inverse is the key path written, the
-        // property itself when symmetric, or none for a one-sided pointer.
+        // The arguments, as written. A missing delete rule is the default, and a missing or `nil` inverse makes a
+        // one-sided pointer.
         var deleteRule: ExprSyntax = ".nullify"
-        var inverse: KeyPathExprSyntax?
-        var isSymmetric: Bool = false
+        var inverse: (keyPath: KeyPathExprSyntax, name: String)?
         for argument in node.arguments?.as(LabeledExprListSyntax.self) ?? [] {
             switch argument.label?.text {
             case "deleteRule":
@@ -63,17 +61,12 @@ extension RelationshipMacro: PeerMacro {
                     throw MacroExpansionErrorMessage("@Relationship's inverse must be a key path such as \\Tag.notes.")
                 }
                 guard keyPath.root != nil, keyPath.components.count == 1,
-                      keyPath.components.first?.component.is(KeyPathPropertyComponentSyntax.self) == true else {
+                      let component = keyPath.components.first?.component.as(KeyPathPropertyComponentSyntax.self) else {
                     throw MacroExpansionErrorMessage("@Relationship's inverse must name a type and one of its properties, such as \\Tag.notes.")
                 }
-                inverse = keyPath
-            case "isSymmetric":
-                guard let literal = argument.expression.as(BooleanLiteralExprSyntax.self) else {
-                    throw MacroExpansionErrorMessage("@Relationship's isSymmetric must be true or false.")
-                }
-                isSymmetric = literal.literal.tokenKind == .keyword(.true)
+                inverse = (keyPath, component.declName.baseName.text)
             default:
-                throw MacroExpansionErrorMessage("@Relationship takes only deleteRule: with inverse: or isSymmetric:.")
+                throw MacroExpansionErrorMessage("@Relationship takes only deleteRule: and inverse:.")
             }
         }
 
@@ -81,17 +74,15 @@ extension RelationshipMacro: PeerMacro {
         // innermost type around the property.
         var inverseName: String = "nil"
         var inverseCheck: String = ""
-        if inverse != nil || isSymmetric {
+        if let inverse {
             let holder: String? = context.lexicalContext.lazy.compactMap { (scope: Syntax) -> String? in
                 scope.as(StructDeclSyntax.self)?.name.text ?? scope.as(ClassDeclSyntax.self)?.name.text ?? scope.as(ActorDeclSyntax.self)?.name.text
             }.first
             guard let holder else {
                 throw MacroExpansionErrorMessage("@Relationship must be on a property of a struct, class or actor.")
             }
-            let keyPath: String = inverse?.trimmedDescription ?? "\\\(holder).\(property.name)"
-            let name: String = inverse?.components.first?.component.as(KeyPathPropertyComponentSyntax.self)?.declName.baseName.text ?? property.name
-            inverseName = "\"\(name)\""
-            inverseCheck = "\nstatic func _checkInverse() { _relationshipInverse(\(keyPath), of: \(holder).self) }"
+            inverseName = "\"\(inverse.name)\""
+            inverseCheck = "\nstatic func _checkInverse() { _relationshipInverse(\(inverse.keyPath.trimmedDescription), of: \(holder).self) }"
         }
 
         return [
