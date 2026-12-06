@@ -2,7 +2,7 @@ import CSQLite
 @testable import SwiftDatabase
 import Testing
 
-/// How the database pairs each `@Relationship(source:)` with the side it answers, keeps references unpaired, and checks
+/// How the database pairs each `from:` with the reference it answers, keeps the rest unpaired as pointers, and checks
 /// delete rules, when it opens.
 struct RelationshipTests {
     typealias Note = ReferenceTests.Note
@@ -21,19 +21,19 @@ struct RelationshipTests {
 
     struct Person: Codable, Identifiable {
         var id: Int
-        @Relationship(deleteRule: .cascade) var passport: Reference<Passport>?
-        @Relationship(source: \Person.self) var friends: [Reference<Person>]
+        @Reference(deleteRule: .cascade) var passport: Reference<Passport>?
+        @References(from: \Person.self) var friends: [Reference<Person>]
     }
 
     struct Passport: Codable, Identifiable {
         var id: Int
-        @Relationship(source: \Person.passport) var owner: Reference<Person>?
+        @Reference(from: \Person.passport) var owner: Reference<Person>?
     }
 
     struct Directory: Codable, Identifiable {
         var id: Int
-        @Relationship(source: \Directory.children) var parent: Reference<Directory>?
-        @Relationship(target: Directory.self, deleteRule: .cascade) var children: [Reference<Directory>]
+        @Reference(from: \Directory.children) var parent: Reference<Directory>?
+        @References(to: Directory.self, deleteRule: .cascade) var children: [Reference<Directory>]
     }
 
     struct Employee: Codable, Identifiable {
@@ -43,47 +43,47 @@ struct RelationshipTests {
 
     struct User: Codable, Identifiable {
         var id: Int
-        @Relationship(target: User.self) var following: [Reference<User>]
-        @Relationship(source: \User.following) var followers: [Reference<User>]
+        @References(to: User.self) var following: [Reference<User>]
+        @References(from: \User.following) var followers: [Reference<User>]
     }
 
     struct Contact: Codable, Identifiable {
         var id: Int
-        @Relationship(source: \Contact.self) var friends: [Reference<Contact>]
-        @Relationship(source: \Contact.self) var colleagues: [Reference<Contact>]
+        @References(from: \Contact.self) var friends: [Reference<Contact>]
+        @References(from: \Contact.self) var colleagues: [Reference<Contact>]
     }
 
     struct Message: Codable, Identifiable {
         var id: Int
         @Reference var sender: Reference<Member>?
-        @Relationship var recipients: [Reference<Member>]
+        @References var recipients: [Reference<Member>]
     }
 
     struct Member: Codable, Identifiable {
         var id: Int
-        @Relationship(source: \Message.recipients) var messages: [Reference<Message>]
+        @References(from: \Message.recipients) var messages: [Reference<Message>]
     }
 
     struct Flight: Codable, Identifiable {
         var id: Int
-        @Relationship(source: \Airport.departures) var origin: Reference<Airport>?
-        @Relationship(source: \Airport.arrivals) var destination: Reference<Airport>?
+        @Reference(from: \Airport.departures) var origin: Reference<Airport>?
+        @Reference(from: \Airport.arrivals) var destination: Reference<Airport>?
     }
 
     struct Airport: Codable, Identifiable {
         var id: String
-        @Relationship(target: Flight.self) var departures: [Reference<Flight>]
-        @Relationship(target: Flight.self) var arrivals: [Reference<Flight>]
+        @References(to: Flight.self) var departures: [Reference<Flight>]
+        @References(to: Flight.self) var arrivals: [Reference<Flight>]
     }
 
     struct Label: Codable, Identifiable {
         var id: Int
-        @Relationship(target: Memo.self, deleteRule: .deny) var memos: [Reference<Memo>]
+        @References(to: Memo.self, deleteRule: .deny) var memos: [Reference<Memo>]
     }
 
     struct Memo: Codable, Identifiable {
         var id: Int
-        @Relationship(source: \Label.memos) var labels: [Reference<Label>]
+        @References(from: \Label.memos) var labels: [Reference<Label>]
     }
 
     struct Playlist: Codable, Identifiable {
@@ -95,14 +95,19 @@ struct RelationshipTests {
         var id: Int
     }
 
+    struct Box: Codable, Identifiable {
+        var id: Int
+        @References(deleteRule: .cascade) var songs: [Reference<Song>]
+    }
+
     struct Record: Codable, Identifiable {
         var id: Int
-        @Relationship(deleteRule: .deny) var disc: Reference<Disc>?
+        @Reference(deleteRule: .deny) var disc: Reference<Disc>?
     }
 
     struct Disc: Codable, Identifiable {
         var id: Int
-        @Relationship(source: \Record.disc) var records: [Reference<Record>]
+        @References(from: \Record.disc) var records: [Reference<Record>]
     }
 
     struct Poster: Codable, Identifiable {
@@ -112,74 +117,74 @@ struct RelationshipTests {
 
     struct Frame: Codable, Identifiable {
         var id: Int
-        @Relationship(source: \Poster.frame) var poster: Reference<Poster>?
+        @Reference(from: \Poster.frame) var poster: Reference<Poster>?
     }
 
     struct Lost: Codable, Identifiable {
         var id: Int
-        @Relationship(source: \Photo.id) var photo: Reference<Photo>?
+        @Reference(from: \Photo.id) var photo: Reference<Photo>?
     }
 
     struct Hub: Codable, Identifiable {
         var id: Int
-        @Relationship(target: Spoke.self) var spokes: [Reference<Spoke>]
-        @Relationship(source: \Spoke.hub) var extra: [Reference<Spoke>]
+        @References(to: Spoke.self) var spokes: [Reference<Spoke>]
+        @References(from: \Spoke.hub) var extra: [Reference<Spoke>]
     }
 
     struct Spoke: Codable, Identifiable {
         var id: Int
-        @Relationship(source: \Hub.spokes) var hub: Reference<Hub>?
+        @Reference(from: \Hub.spokes) var hub: Reference<Hub>?
     }
 
     struct Deck: Codable, Identifiable {
         var id: Int
-        @Relationship(target: Photo.self) var slides: [Reference<Photo>]
+        @References(to: Photo.self) var slides: [Reference<Photo>]
     }
 
     struct Slide: Codable, Identifiable {
         var id: Int
-        @Relationship(source: \Deck.slides) var deck: Reference<Deck>?
+        @Reference(from: \Deck.slides) var deck: Reference<Deck>?
     }
 
     struct Fan: Codable, Identifiable {
         var id: Int
-        @Relationship(source: \Band.fans) var likes: [Reference<Band>]
-        @Relationship(source: \Band.fans) var follows: [Reference<Band>]
+        @References(from: \Band.fans) var likes: [Reference<Band>]
+        @References(from: \Band.fans) var follows: [Reference<Band>]
     }
 
     struct Band: Codable, Identifiable {
         var id: Int
-        @Relationship(target: Fan.self) var fans: [Reference<Fan>]
+        @References(to: Fan.self) var fans: [Reference<Fan>]
     }
 
     struct Mirror: Codable, Identifiable {
         var id: Int
-        @Relationship(source: \Photo.self) var photo: Reference<Photo>?
+        @Reference(from: \Photo.self) var photo: Reference<Photo>?
     }
 
     struct Gallery: Codable, Identifiable {
         var id: Int
-        @Relationship var photos: [Reference<Photo>]
+        @References var photos: [Reference<Photo>]
     }
 
     struct Student: Codable, Identifiable {
         var id: Int
-        @Relationship(target: Course.self, deleteRule: .cascade) var courses: [Reference<Course>]
+        @References(to: Course.self, deleteRule: .cascade) var courses: [Reference<Course>]
     }
 
     struct Course: Codable, Identifiable {
         var id: Int
-        @Relationship(source: \Student.courses) var students: [Reference<Student>]
+        @References(from: \Student.courses) var students: [Reference<Student>]
     }
 
     struct Page: Codable, Identifiable {
         var id: Int
-        @Relationship(target: Chapter.self, deleteRule: .cascade) var chapter: Reference<Chapter>?
+        @Reference(to: Chapter.self, deleteRule: .cascade) var chapter: Reference<Chapter>?
     }
 
     struct Chapter: Codable, Identifiable {
         var id: Int
-        @Relationship(source: \Page.chapter) var pages: [Reference<Page>]
+        @References(from: \Page.chapter) var pages: [Reference<Page>]
     }
 
     struct Outer: Codable, Identifiable {
@@ -253,6 +258,12 @@ struct RelationshipTests {
         #expect(try pairs([Album.self]) == ["Album.cover": "Photo nil toOne", "Album.photos": "Photo nil toMany"], "An unregistered target answers nothing.")
         #expect(try pairs([Employee.self]) == ["Employee.manager": "Employee nil toOne"], "A reference to its own type points one way.")
         #expect(throws: Never.self, "Nothing need answer a reference.") { try pairs([Poster.self]) }
+        #expect(try pairs([Gallery.self, Photo.self]) == ["Gallery.photos": "Photo nil toMany"])
+        #expect(try pairs([Message.self])["Message.recipients"] == "Member nil toMany", "An unregistered type answers nothing.")
+    }
+
+    @Test func anAnsweredReferenceIsARelationship() throws {
+        #expect(try pairs([Poster.self, Frame.self]) == ["Poster.frame": "Frame poster oneToOne", "Frame.poster": "Poster frame oneToOne"])
     }
 
     @Test func denyFitsAHolderOfMany() throws {
@@ -263,10 +274,10 @@ struct RelationshipTests {
     @Test func aSourceThatDoesNotAnswerFailsThePairing() {
         let missing = refusal([Lost.self, Photo.self])
         #expect(missing?.code == SQLITE_MISUSE)
-        #expect(missing?.message == "Lost.photo answers Photo.id, but Photo has no such relationship.")
+        #expect(missing?.message == "Lost.photo answers Photo.id, but Photo has no such reference.")
 
         let answering = refusal([Hub.self, Spoke.self])
-        #expect(answering?.message == "Hub.extra answers Spoke.hub, but Spoke.hub answers another relationship itself. Only a declaring side can be answered.")
+        #expect(answering?.message == "Hub.extra answers Spoke.hub, but Spoke.hub answers another reference itself. Only a reference without from: can be answered.")
 
         let elsewhere = refusal([Deck.self, Slide.self, Photo.self])
         #expect(elsewhere?.message == "Slide.deck answers Deck.slides, but Deck.slides targets Photo, not Slide.")
@@ -274,34 +285,28 @@ struct RelationshipTests {
         let twice = refusal([Fan.self, Band.self])
         #expect(twice?.message == "Band.fans is answered by both Fan.follows and Fan.likes. Only one property can answer it.")
 
-        let reference = refusal([Frame.self, Poster.self])
-        #expect(reference?.message == "Frame.poster answers Poster.frame, but Poster.frame is a reference, which nothing answers. Declare it with @Relationship instead.")
-
         let itself = refusal([Mirror.self, Photo.self])
         #expect(itself?.message == "Mirror.photo answers itself, but it points at Photo, not Mirror.")
     }
 
-    @Test func aRelationshipNothingAnswersFailsThePairing() {
-        let unanswered = refusal([Gallery.self, Photo.self])
-        #expect(unanswered?.code == SQLITE_MISUSE)
-        #expect(unanswered?.message == "Gallery.photos is a relationship, but nothing answers it. Answer it on Photo with @Relationship(source: \\Gallery.photos), or make it @References.")
-        #expect(refusal([Message.self])?.message == "Message.recipients is a relationship, but nothing answers it. Answer it on Member with @Relationship(source: \\Message.recipients), or make it @References.", "An unregistered type answers nothing.")
-    }
-
     @Test func aDeleteRuleThatDoesNotFitFailsThePairing() {
+        let pointer = refusal([Box.self, Song.self])
+        #expect(pointer?.code == SQLITE_MISUSE)
+        #expect(pointer?.message == "Box.songs cascades, but nothing answers it, so each Song may belong to others. Only a reference whose answer holds one can cascade: answer it on Song with @Reference(from: \\Box.songs).")
+
         let shared = refusal([Student.self, Course.self])
-        #expect(shared?.message == "Student.courses cascades, but Course.students holds many, so each Course may belong to others. Only a relationship whose source holds one can cascade.")
+        #expect(shared?.message == "Student.courses cascades, but Course.students holds many, so each Course may belong to others. Only a reference whose answer holds one can cascade.")
 
         let parent = refusal([Page.self, Chapter.self])
-        #expect(parent?.message == "Page.chapter cascades, but Chapter.pages holds many, so each Chapter may belong to others. Only a relationship whose source holds one can cascade.")
+        #expect(parent?.message == "Page.chapter cascades, but Chapter.pages holds many, so each Chapter may belong to others. Only a reference whose answer holds one can cascade.")
 
         let one = refusal([Record.self, Disc.self])
-        #expect(one?.message == "Record.disc denies, but it holds one Disc that others may hold too. Only a relationship holding many, or a one-to-one, can deny.")
+        #expect(one?.message == "Record.disc denies, but it holds one Disc that others may hold too. Only a reference holding many, or a one-to-one, can deny.")
     }
 
-    @Test func aRelationshipBelowTheTopLevelFailsThePairing() {
+    @Test func aReferenceBelowTheTopLevelFailsThePairing() {
         let error = refusal([Outer.self, Photo.self])
         #expect(error?.code == SQLITE_MISUSE)
-        #expect(error?.message == "Outer has a @Relationship or @Reference below its top level. Only a top-level property can hold one.")
+        #expect(error?.message == "Outer has a @Reference or @References below its top level. Only a top-level property can hold one.")
     }
 }

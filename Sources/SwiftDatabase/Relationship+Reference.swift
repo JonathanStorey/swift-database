@@ -4,10 +4,9 @@ import Versioning
 extension Relationship {
     /// One link between two values, stored as its own row.
     ///
-    /// The source is the value whose property declares the relationship, such as a folder's `notes`, or holds the
-    /// reference, and the target is the value it points at, with the property answering it, such as a note's `folder`.
-    /// A target with no property is the far side of a `@Reference` or `@References`, which its type declares nothing
-    /// for.
+    /// The source is the value whose property is answered, or answers nothing, such as a folder's `notes`, and the
+    /// target is the value it points at, with the property answering it with `from:`, such as a note's `folder`. A
+    /// target with no property is the far side of a pointer, which its type knows nothing of.
     ///
     /// ```json
     /// {"id": "…", "source": {"type": "Folder", "path": "notes", "id": "\"f1\""},
@@ -51,7 +50,7 @@ extension Relationship {
 
         /// The checksum of the source, then the target.
         let id: UUID
-        /// The value declaring the relationship or holding the reference.
+        /// The value whose property is answered, or answers nothing.
         let source: Path
         /// The value the source points at.
         let target: Path
