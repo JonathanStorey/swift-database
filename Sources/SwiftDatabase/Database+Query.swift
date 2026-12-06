@@ -11,7 +11,8 @@ extension Database {
     /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when part of `filter` has no SQL form, such as a key holding `"`.
     func rows(of type: String, where filter: JSONFilter, in zone: Server.Zone) throws(Error) -> [Row] {
         var arguments: [(any Sendable)?] = []
-        guard let condition: String = filter.sql(on: "value", schema: schemas[type], arguments: &arguments) else {
+        // Qualified, since inside `json_each` a bare `value` names the element's own column.
+        guard let condition: String = filter.sql(on: #""values".value"#, schema: schemas[type], arguments: &arguments) else {
             throw Error(code: SQLITE_MISUSE, message: "\(filter) has no SQL form.")
         }
         let (zoneCondition, zoneArguments) = Self.condition(for: zone)
