@@ -1,5 +1,5 @@
 import CSQLite
-import Foundation
+public import Foundation
 import Versioning
 
 extension Database {
