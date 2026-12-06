@@ -24,9 +24,9 @@ public final class Database<Server: SyncableServer>: Sendable {
     let merges: [String: DefaultMerge<JSONRepresentation>]
     /// The properties that hold an `@Asset` of each type that has any, keyed by type name.
     let assetKeys: [String: Set<String>]
-    /// Each `@Relationship` property, keyed by path, such as `"Note.tags"`: the type it points at, the property there
-    /// that is its other side, or `nil` for a pointer, the kind of relationship its links belong to, and what deleting
-    /// the holder does.
+    /// Each `@Relationship`, `@Reference` and `@References` property, keyed by path, such as `"Note.tags"`: the type it
+    /// points at, the property there that is its other side, or `nil` for a reference, the kind of relationship its
+    /// links belong to, and what deleting the holder does.
     let relationships: [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule)]
     /// The folder of asset files: `<file>.assets` beside the database file, or a temporary folder in memory.
     let assets: URL

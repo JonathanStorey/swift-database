@@ -86,7 +86,7 @@ struct ReferenceTests {
     @Test func aReferenceReadsItsTarget() throws {
         let reference = try tag(7)
         #expect(reference.id == 7)
-        #expect(reference.link.id == Relationship.Reference(source: holder, target: Relationship.Reference.Path(type: "Tag", path: "notes", id: .number("7"))).id)
+        #expect(reference.value.id == Relationship.Reference(source: holder, target: Relationship.Reference.Path(type: "Tag", path: "notes", id: .number("7"))).id)
         #expect(try tag(7, path: nil).id == 7, "A pointer reads its target too.")
     }
 

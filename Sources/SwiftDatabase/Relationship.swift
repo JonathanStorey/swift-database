@@ -1,8 +1,8 @@
 import CSQLite
 public import Versioning
 
-/// Makes a property a read-only relationship to values of `target`, each link held by an ``Relationship/Reference`` row rather
-/// than inside the holder's JSON.
+/// Makes a property a read-only relationship to values of `target`, each link held by a ``Relationship/Reference``
+/// row rather than inside the holder's JSON.
 ///
 /// ```swift
 /// struct Folder: Codable, Identifiable {
@@ -98,7 +98,7 @@ public macro References(deleteRule: Relationship.DeleteRule = .nullify) =
 public macro References<Target: Identifiable & Codable>(to: Target.Type, deleteRule: Relationship.DeleteRule = .nullify) =
     #externalMacro(module: "SwiftDatabaseMacros", type: "RelationshipMacro")
 
-/// The relationship types `@Relationship` uses.
+/// The types `@Relationship`, `@Reference` and `@References` use.
 public enum Relationship {
     /// What deleting a value does to the values its relationship points at, named as SwiftData names it.
     public enum DeleteRule: String, Hashable, Sendable {
@@ -128,7 +128,8 @@ extension Relationship {
     }
 }
 
-/// A relationship property as `@Relationship` describes it, in a type the macro writes for each property.
+/// A property as `@Relationship`, `@Reference` or `@References` describes it, in a type the macro writes for each
+/// property.
 ///
 /// Its members are static, so the description survives decoding, which rebuilds the holder's stored values.
 public protocol _RelationshipDescription {
@@ -149,7 +150,8 @@ public protocol _RelationshipDescription {
     static var source: String? { get }
 }
 
-/// The stored side of a `@Relationship` property: its references, in the order they were linked.
+/// The stored side of a `@Relationship`, `@Reference` or `@References` property: its references, in the order they
+/// were linked.
 public struct _RelationshipStorage<Description: _RelationshipDescription>: Hashable, Sendable {
     /// The references, in the order they were linked.
     public let references: [Reference<Description.Target>]
@@ -323,10 +325,8 @@ extension [String: JSONSchema] {
             }
 
             // Cascade only where each target belongs to this holder alone, deny only where the holder holds many or
-            // its one target holds it alone.
+            // its one target holds it alone. The macro already refuses cascade on a reference.
             switch property.deleteRule {
-            case .cascade where other == nil:
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) cascades, but it is a reference, so each \(property.target) may belong to others. Only a relationship whose source holds one can cascade.")
             case .cascade where other?.isMany == true:
                 throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) cascades, but \(property.target).\(other!.name) holds many, so each \(property.target) may belong to others. Only a relationship whose source holds one can cascade.")
             case .deny where !property.isMany && kind != .oneToOne:

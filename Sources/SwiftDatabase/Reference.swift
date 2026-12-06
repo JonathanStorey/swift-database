@@ -11,8 +11,8 @@ import Foundation
 /// Only the database makes one. Equality and hashing compare the target's id, and sorting follows when each link was
 /// made.
 public struct Reference<Target: Identifiable>: Identifiable, Hashable, Comparable where Target.ID: Decodable {
-    /// The link this reference reads, so removing the reference deletes that row.
-    let link: Relationship.Reference
+    /// The stored link this reference reads, so removing the reference deletes that row.
+    let value: Relationship.Reference
     /// The link's path that is not the holder's: the target's.
     private let other: Relationship.Reference.Path
 
@@ -30,7 +30,7 @@ public struct Reference<Target: Identifiable>: Identifiable, Hashable, Comparabl
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "\(holder.name) is not a path in this link."))
         }
         _ = try JSONDecoder().decode(Target.ID.self, from: Data(other.id.utf8))
-        link = reference
+        value = reference
         self.other = other
     }
 
@@ -54,7 +54,7 @@ extension Reference {
 
     /// The order the links were made in, then the targets' ids.
     public static func < (lhs: Self, rhs: Self) -> Bool {
-        let (left, right) = (lhs.link.timestamp, rhs.link.timestamp)
+        let (left, right) = (lhs.value.timestamp, rhs.value.timestamp)
         return left != right ? left < right : lhs.other.id < rhs.other.id
     }
 }
