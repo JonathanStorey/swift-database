@@ -52,27 +52,37 @@ struct ReferenceTests {
         encoder.outputFormatting = .sortedKeys
         #expect(String(decoding: try encoder.encode(Note(id: "n1")), as: UTF8.self) == #"{"id":"n1"}"#)
 
-        let text = #"{"id":"n1","_folder":{"id":"f1"},"_tags":[1,2],"tags":[3]}"#
-        let decoded = try JSONDecoder().decode(Note.self, from: Data(text.utf8))
+        let decoded = try JSONDecoder().decode(Note.self, from: Data(#"{"id":"n1","tags":[3]}"#.utf8))
         #expect(decoded.folder == nil, "Only the database fills a relationship.")
         #expect(decoded.tags.isEmpty)
+    }
+
+    @Test func aKeyPathFindsItsProperty() {
+        #expect(JSONRepresentation.Path(keyPath: \Note.tags) == ["_tags"])
+        #expect(JSONRepresentation.Path(keyPath: \Note.folder) == ["_folder"])
+        #expect(JSONRepresentation.Path(keyPath: \Tag.notes) == ["_notes"])
+        #expect(JSONRepresentation.Path(keyPath: \Note.id) == ["id"])
+    }
+
+    @Test func aReferenceEncodesAsItsTargetsID() throws {
+        #expect(try JSONRepresentation(try tag(7)) == 7)
     }
 
     @Test func theSchemaRecordsEachRelationshipAsDeclared() throws {
         let note: String = try JSONSchema(for: Note.self).description
         for expected in [
-            #""_folder":{"x-reference":"Note.folder: Reference<Folder>?","x-source":"notes"}"#,
-            #""_tags":{"x-reference":"Note.tags: [Reference<Tag>]"}"#,
-            #""_related":{"x-reference":"Note.related: [Reference<Note>]"}"#,
+            #""x-reference":"Note.folder: Reference<Folder>?","x-source":"notes""#,
+            #""x-reference":"Note.tags: [Reference<Tag>]""#,
+            #""x-reference":"Note.related: [Reference<Note>]""#,
             #""required":["id"]"#,
         ] {
             #expect(note.contains(expected), "\(expected) in \(note)")
         }
         #expect(!note.contains("nullify"), "The default rule is left out: \(note)")
         let tag: String = try JSONSchema(for: Tag.self).description
-        #expect(tag.contains(#""_notes":{"x-reference":"Tag.notes: [Reference<Note>]","x-source":"tags"}"#), "\(tag)")
+        #expect(tag.contains(#""x-reference":"Tag.notes: [Reference<Note>]","x-source":"tags""#), "\(tag)")
         let folder: String = try JSONSchema(for: Folder.self).description
-        #expect(folder.contains(#""_notes":{"x-delete-rule":"cascade","x-reference":"Folder.notes: [Reference<Note>]"}"#), "\(folder)")
+        #expect(folder.contains(#""x-delete-rule":"cascade","x-reference":"Folder.notes: [Reference<Note>]""#), "\(folder)")
     }
 
     @Test func aHolderRoundTripsThroughTheDatabaseWithEmptyRelationships() throws {

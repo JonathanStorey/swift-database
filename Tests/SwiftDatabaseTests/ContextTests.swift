@@ -61,7 +61,7 @@ struct ContextTests {
         #expect(try context.delete(Note.self, id: "1") == nil, "Unreadable, so nothing to return.")
         #expect(context.hasChanges)
         try context.save()
-        #expect(try context.database.ids().isEmpty)
+        #expect(try context.database.text(#"SELECT value FROM "values""#) == [[nil]], "Removed, and kept as a deletion to send.")
     }
 
     @Test func eachZoneHasItsOwnDrafts() throws {
@@ -168,4 +168,152 @@ struct ContextTests {
         let didChange: Bool = changed.withLock { $0 }
         #expect(didChange)
     }
+}
+
+/// Links made and unmade in a context, from either side, under each kind's rules.
+@MainActor
+struct ContextLinkTests {
+    typealias Note = ReferenceTests.Note
+    typealias Tag = ReferenceTests.Tag
+    typealias Folder = ReferenceTests.Folder
+    typealias Album = RelationshipTests.Album
+    typealias Photo = RelationshipTests.Photo
+    typealias Person = RelationshipTests.Person
+    typealias Passport = RelationshipTests.Passport
+    typealias Contact = RelationshipTests.Contact
+
+    func context(for types: [any Codable.Type]) throws -> LocalDatabase.Context {
+        try LocalDatabase.Context(try LocalDatabase(for: types, file: nil))
+    }
+
+    /// The value of `type` with `id`, decoded, since a type holding relationships has no memberwise initializer.
+    func make<T: Decodable>(_ type: T.Type, _ id: Int) throws -> T {
+        try JSONDecoder().decode(type, from: Data(#"{"id":\#(id)}"#.utf8))
+    }
+
+    /// How many links the database holds.
+    func savedLinks(in context: LocalDatabase.Context) throws -> Int {
+        let count = try context.database.text(#"SELECT count(*) FROM "values" WHERE id ->> '$.type' = 'Reference' AND value IS NOT NULL"#)
+        return Int(count.first?.first.flatMap(\.self) ?? "") ?? -1
+    }
+
+    @Test func linkingFromEitherSideIsOneLink() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.insert(Note(id: "n1"), into: Tag(id: 1), at: \.notes)
+        try context.save()
+        #expect(try savedLinks(in: context) == 1)
+        try context.insert(Note(id: "n1"), into: Tag(id: 1), at: \.notes)
+        #expect(!context.hasChanges, "Linked already.")
+        #expect(try context.fetch(Note.self, id: "n1")?.tags.map(\.id) == [1])
+        #expect(try context.fetch(Tag.self, id: 1)?.notes.map(\.id) == ["n1"])
+    }
+
+    @Test func aNewFolderAndNoteLinkInOneCall() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
+        try context.save()
+        #expect(try context.database.fetch(Folder.self, id: "f1")?.notes.map(\.id) == ["n1"])
+        #expect(try context.database.fetch(Note.self, id: "n1")?.folder?.id == "f1")
+    }
+
+    @Test func aNoteIsInOneFolderFromEitherSide() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.insert(Folder(id: "f1"), into: Note(id: "n1"), at: \.folder)
+        try context.save()
+        try context.insert(Folder(id: "f2"), into: Note(id: "n1"), at: \.folder)
+        #expect(try context.fetch(Note.self, id: "n1")?.folder?.id == "f2")
+        #expect(try context.fetch(Folder.self, id: "f1")?.notes.isEmpty == true, "Setting the one side replaces the old link.")
+        try context.insert(Note(id: "n1"), into: Folder(id: "f3"), at: \.notes)
+        #expect(try context.fetch(Note.self, id: "n1")?.folder?.id == "f3", "So does adding the note to another folder.")
+        #expect(try context.fetch(Folder.self, id: "f2")?.notes.isEmpty == true)
+        try context.save()
+        #expect(try savedLinks(in: context) == 1)
+        #expect(try context.database.fetch(Folder.self, id: "f3")?.notes.map(\.id) == ["n1"])
+    }
+
+    @Test func manyToManyAppendsAndKeepsItsOrder() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        for id in [2, 1, 3] { try context.insert(Tag(id: id), into: Note(id: "n1"), at: \.tags) }
+        try context.save()
+        try context.insert(Tag(id: 2), into: Note(id: "n1"), at: \.tags)
+        try context.insert(Tag(id: 4), into: Note(id: "n1"), at: \.tags)
+        #expect(try context.fetch(Note.self, id: "n1")?.tags.map(\.id) == [2, 1, 3, 4], "A repeat keeps its place.")
+        try context.insert(Note(id: "n2"), into: Tag(id: 2), at: \.notes)
+        #expect(try context.fetch(Tag.self, id: 2)?.notes.map(\.id) == ["n1", "n2"])
+    }
+
+    @Test func removeDeletesOnlyTheLink() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.insert(Folder(id: "f1"), into: Note(id: "n1"), at: \.folder)
+        try context.save()
+        try context.remove(Tag(id: 1), from: Note(id: "n1"), at: \.tags)
+        try context.remove(Note(id: "n1"), from: Folder(id: "f1"), at: \.notes)
+        #expect(try context.fetch(Note.self, id: "n1")?.tags.isEmpty == true)
+        #expect(try context.fetch(Note.self, id: "n1")?.folder == nil, "Removed from the other side.")
+        try context.save()
+        #expect(try savedLinks(in: context) == 0)
+        #expect(try context.database.fetch(Tag.self, id: 1) != nil, "Both values stay.")
+        #expect(try context.database.fetch(Folder.self, id: "f1") != nil)
+    }
+
+    @Test func fetchShowsUnsavedLinksUntilRollback() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.save()
+        try context.remove(Tag(id: 1), from: Note(id: "n1"), at: \.tags)
+        try context.insert(Tag(id: 2), into: Note(id: "n1"), at: \.tags)
+        #expect(try context.fetch(Note.self, id: "n1")?.tags.map(\.id) == [2])
+        #expect(try context.fetch(Tag.self, id: 2)?.notes.map(\.id) == ["n1"])
+        #expect(try context.database.fetch(Note.self, id: "n1")?.tags.map(\.id) == [1], "Nothing is written before save.")
+        context.rollback()
+        #expect(try context.fetch(Note.self, id: "n1")?.tags.map(\.id) == [1])
+        #expect(try context.fetch(Tag.self, id: 2) == nil, "The tag inserted by linking goes too.")
+    }
+
+    @Test func aOneToOneHoldsOneOnEachSide() throws {
+        let context = try context(for: [Person.self, Passport.self])
+        let first = try make(Person.self, 1), second = try make(Person.self, 2), passport = try make(Passport.self, 9)
+        try context.insert(passport, into: first, at: \.passport)
+        try context.insert(second, into: passport, at: \.owner)
+        #expect(try context.fetch(Person.self, id: 1)?.passport == nil)
+        #expect(try context.fetch(Person.self, id: 2)?.passport?.id == 9)
+        #expect(try context.fetch(Passport.self, id: 9)?.owner?.id == 2)
+    }
+
+    @Test func aPointerHoldsOneAndItsTargetKnowsNothing() throws {
+        let context = try context(for: [Album.self, Photo.self])
+        let album = try make(Album.self, 1)
+        try context.insert(Photo(id: 1), into: album, at: \.cover)
+        try context.insert(Photo(id: 2), into: album, at: \.cover)
+        try context.insert(Photo(id: 1), into: album, at: \.photos)
+        try context.save()
+        #expect(try context.fetch(Album.self, id: 1)?.cover?.id == 2)
+        #expect(try context.fetch(Album.self, id: 1)?.photos.map(\.id) == [1])
+        #expect(try savedLinks(in: context) == 2)
+    }
+
+    @Test func aPropertyThatIsItsOwnOtherSideLinksBothEnds() throws {
+        let context = try context(for: [Contact.self])
+        let first = try make(Contact.self, 1), second = try make(Contact.self, 2)
+        try context.insert(second, into: first, at: \.friends)
+        #expect(try context.fetch(Contact.self, id: 2)?.friends.map(\.id) == [1])
+        try context.save()
+        try context.insert(first, into: second, at: \.friends)
+        #expect(!context.hasChanges, "The same link from the other end.")
+        #expect(try context.fetch(Contact.self, id: 1)?.colleagues.isEmpty == true)
+        #expect(throws: DatabaseError.self) { try context.insert(first, into: first, at: \.friends) }
+    }
+
+    @Test func aKeyPathThatIsNotARelationshipThrows() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        #expect(throws: DatabaseError.self) { try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.noTags) }
+        #expect(!context.hasChanges)
+    }
+}
+
+private extension ReferenceTests.Note {
+    /// A computed list of references, which no link can fill.
+    var noTags: [Reference<ReferenceTests.Tag>] { [] }
 }

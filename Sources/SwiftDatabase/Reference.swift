@@ -60,3 +60,12 @@ extension Reference {
 }
 
 extension Reference: Sendable {}
+
+extension Reference: Encodable where Target.ID: Encodable {
+    /// Writes the target's id, so a key path to a relationship finds the ids its placeholder holds, and a predicate on
+    /// `note.tags` reads as a filter on `$._tags`.
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(id)
+    }
+}

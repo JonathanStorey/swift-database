@@ -1,3 +1,4 @@
+import CSQLite
 public import Foundation
 public import Observation
 import Versioning
@@ -22,7 +23,7 @@ extension Database {
         public let database: Database
         /// Each `@Reference` and `@References` property paired with its other side, keyed by path, such as
         /// `"Note.tags"`.
-        let relationships: [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule)]
+        let relationships: [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule, isSource: Bool)]
         /// The draft of each value this context changed since it last saved or rolled back.
         var drafts: [Row.ID: Draft] = [:]
 
@@ -59,11 +60,61 @@ extension Database {
 
         /// The draft of the value of `type` with `id` in `zone`, or else its saved value, decoded as `Database.fetch`
         /// decodes it, or `nil` when it was deleted, there is none, or `type` cannot read it.
+        ///
+        /// Each `@Reference` and `@References` property holds the value's links as this context has them, unsaved links
+        /// included.
         public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) throws(Error) -> T? where T.ID: Codable & Sendable {
             let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
-            guard let draft: Draft = drafts[identifier] else { return try database.fetch(type, id: id, in: zone) }
-            guard let ours: JSONRepresentation = draft.ours else { return nil }
-            return database.decode(type, from: Data(ours.description.utf8), id: identifier, userInfo: try database.linkInfo(for: identifier))
+            let json: Data?
+            if let draft: Draft = drafts[identifier] {
+                json = draft.ours.map { Data($0.description.utf8) }
+            } else {
+                json = try database.rows(where: "id = ?", [identifier.text]).first?.json
+            }
+            guard let json else { return nil }
+            let found: [Relationship.Reference] = try links(of: identifier)
+            return database.decode(type, from: json, id: identifier, userInfo: [.links: found, .holder: identifier.id])
+        }
+
+        /// Links `target` into the relationship at `keyPath` of `holder`, from either side, as setting it in SwiftData
+        /// does.
+        ///
+        /// ```swift
+        /// try context.insert(note, into: folder, at: \.notes)
+        /// try context.insert(tag, into: note, at: \.tags)
+        /// ```
+        ///
+        /// A side holding one value holds only the new one, so adding a note to a folder takes it out of its old
+        /// folder. A link already there keeps its place, so order never shuffles. A holder or target this context has
+        /// no value for is inserted, so a new folder and a new note link in one call.
+        ///
+        /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `keyPath` is not a `@References` property pointing at
+        ///   `Target`, or links a value to itself through one property.
+        public func insert<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, into holder: Holder, at keyPath: KeyPath<Holder, [Reference<Target>]>, in zone: Server.Zone
+        ) throws(Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            try insert(target, into: holder, at: keyPath as PartialKeyPath<Holder>, in: zone)
+        }
+
+        /// Links `target` into the `@Reference` property at `keyPath` of `holder`, replacing what it held.
+        public func insert<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, into holder: Holder, at keyPath: KeyPath<Holder, Reference<Target>?>, in zone: Server.Zone
+        ) throws(Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            try insert(target, into: holder, at: keyPath as PartialKeyPath<Holder>, in: zone)
+        }
+
+        /// Unlinks `target` from the `@References` property at `keyPath` of `holder`. Both values stay.
+        public func remove<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, from holder: Holder, at keyPath: KeyPath<Holder, [Reference<Target>]>, in zone: Server.Zone
+        ) throws(Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            draft(of: Relationship.Reference.self, id: try link(target, holder, at: keyPath, in: zone).link.id, in: zone).ours = nil
+        }
+
+        /// Unlinks `target` from the `@Reference` property at `keyPath` of `holder`. Both values stay.
+        public func remove<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, from holder: Holder, at keyPath: KeyPath<Holder, Reference<Target>?>, in zone: Server.Zone
+        ) throws(Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            draft(of: Relationship.Reference.self, id: try link(target, holder, at: keyPath, in: zone).link.id, in: zone).ours = nil
         }
 
         /// Whether `save()` has anything to write, as `ModelContext.hasChanges`.
@@ -90,6 +141,75 @@ extension Database {
         /// Discards every draft, so reads show the saved values again, as `ModelContext.rollback()`.
         public func rollback() {
             drafts = [:]
+        }
+
+        /// Links `target` into the relationship at `keyPath` of `holder`, as the public overloads describe.
+        private func insert<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, into holder: Holder, at keyPath: PartialKeyPath<Holder>, in zone: Server.Zone
+        ) throws(Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            let found = try link(target, holder, at: keyPath, in: zone)
+            if try fetch(Holder.self, id: holder.id, in: zone) == nil { insert(holder, in: zone) }
+            if try fetch(Target.self, id: target.id, in: zone) == nil { insert(target, in: zone) }
+            let holderLinks: [Relationship.Reference] = try links(of: Row.ID(type: found.holder.type, id: holder.id, zone: zone))
+            // Linked already, so it keeps its timestamp and its place.
+            guard !holderLinks.contains(where: { $0.id == found.link.id }) else { return }
+            // Each side holding one value lets go of the one it held, such as the note's old folder.
+            var replaced: [Relationship.Reference] = []
+            if found.holderHoldsOne {
+                replaced += holderLinks.filter { $0.source == found.holder || $0.target == found.holder }
+            }
+            if found.targetHoldsOne {
+                replaced += try links(of: Row.ID(type: found.target.type, id: target.id, zone: zone)).filter { $0.source == found.target || $0.target == found.target }
+            }
+            for old in replaced {
+                draft(of: Relationship.Reference.self, id: old.id, in: zone).ours = nil
+            }
+            insert(found.link, in: zone)
+        }
+
+        /// The link joining `holder` to `target` through the relationship at `keyPath`, from the side without `from:` to
+        /// the other, each end's path, and whether each side holds one value.
+        ///
+        /// The property is found where `JSONRepresentation.Path(keyPath:)` finds it, such as `$._tags` for
+        /// `\Note.tags`, and its pairing in `relationships`.
+        ///
+        /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `keyPath` is not a relationship to `Target`, or the link
+        ///   would join a value to itself through one property.
+        private func link<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, _ holder: Holder, at keyPath: PartialKeyPath<Holder>, in zone: Server.Zone
+        ) throws(Error) -> (link: Relationship.Reference, holder: Relationship.Reference.Path, target: Relationship.Reference.Path, holderHoldsOne: Bool, targetHoldsOne: Bool)
+        where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            let holderType: String = String(describing: Holder.self), targetType: String = String(describing: Target.self)
+            guard let path = JSONRepresentation.Path(keyPath: keyPath), path.count == 1, case .key(let key)? = path.first, key.hasPrefix("_"),
+                  let relationship = relationships["\(holderType).\(key.dropFirst())"], relationship.target == targetType else {
+                throw Error(code: SQLITE_MISUSE, message: "\(keyPath) is not a @Reference or @References property pointing at \(targetType).")
+            }
+            let near = Relationship.Reference.Path(type: holderType, path: String(key.dropFirst()), id: JSONRepresentation(identifier: holder.id))
+            let far = Relationship.Reference.Path(type: targetType, path: relationship.inverse, id: JSONRepresentation(identifier: target.id))
+            guard near != far else {
+                throw Error(code: SQLITE_MISUSE, message: "\(near.name) cannot link a value to itself.")
+            }
+            let holdsMany: Bool = keyPath is KeyPath<Holder, [Reference<Target>]>
+            return (
+                link: relationship.isSource ? Relationship.Reference(source: near, target: far) : Relationship.Reference(source: far, target: near),
+                holder: near,
+                target: far,
+                holderHoldsOne: !holdsMany,
+                targetHoldsOne: relationship.kind == .oneToOne || (relationship.kind == .oneToMany && holdsMany)
+            )
+        }
+
+        /// Every link touching the value `id`: its saved links as its drafted links change them.
+        func links(of id: Row.ID) throws(Error) -> [Relationship.Reference] {
+            let type: String = String(describing: Relationship.Reference.self)
+            let saved: [Relationship.Reference] = try database.linkInfo(for: id)[.links] as? [Relationship.Reference] ?? []
+            var links: [Relationship.Reference] = saved.filter { drafts[Row.ID(type: type, id: $0.id, zone: id.zone)] == nil }
+            for (key, draft) in drafts where key.type == type && key.zone == id.zone {
+                guard let link = draft.ours.flatMap({ try? $0.decode(Relationship.Reference.self) }),
+                      [link.source, link.target].contains(where: { $0.type == id.type && $0.id == id.id.text }) else { continue }
+                links.append(link)
+            }
+            return links
         }
 
         /// The draft of the value of `type` with `id` in `zone`, opened from its saved value when there is none yet.
@@ -147,5 +267,33 @@ extension Database.Context where Server.Zone: ExpressibleByNilLiteral {
     /// The draft or saved value of `type` with `id` in the default zone.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Database.Error) -> T? where T.ID: Codable & Sendable {
         try fetch(type, id: id, in: nil)
+    }
+
+    /// Links `target` into the relationship at `keyPath` of `holder` in the default zone.
+    public func insert<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
+        _ target: Target, into holder: Holder, at keyPath: KeyPath<Holder, [Reference<Target>]>
+    ) throws(Database.Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+        try insert(target, into: holder, at: keyPath, in: nil)
+    }
+
+    /// Links `target` into the `@Reference` property at `keyPath` of `holder` in the default zone.
+    public func insert<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
+        _ target: Target, into holder: Holder, at keyPath: KeyPath<Holder, Reference<Target>?>
+    ) throws(Database.Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+        try insert(target, into: holder, at: keyPath, in: nil)
+    }
+
+    /// Unlinks `target` from the `@References` property at `keyPath` of `holder` in the default zone.
+    public func remove<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
+        _ target: Target, from holder: Holder, at keyPath: KeyPath<Holder, [Reference<Target>]>
+    ) throws(Database.Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+        try remove(target, from: holder, at: keyPath, in: nil)
+    }
+
+    /// Unlinks `target` from the `@Reference` property at `keyPath` of `holder` in the default zone.
+    public func remove<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
+        _ target: Target, from holder: Holder, at keyPath: KeyPath<Holder, Reference<Target>?>
+    ) throws(Database.Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+        try remove(target, from: holder, at: keyPath, in: nil)
     }
 }

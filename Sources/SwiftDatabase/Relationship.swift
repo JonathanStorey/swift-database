@@ -157,14 +157,28 @@ public struct _RelationshipStorage<Description: _RelationshipDescription>: Hasha
 }
 
 extension _RelationshipStorage: Codable {
-    /// The references the decoder's `userInfo` holds for this property, from the holder's saved links, or none when it
-    /// holds none, as when a schema is recorded. What the JSON holds is never read.
+    /// The references the decoder's `userInfo` holds for this property, from the holder's links.
+    ///
+    /// Without links in `userInfo`, as when a schema or a key path's placeholder is decoded, the JSON may hold the
+    /// targets' ids instead: a list for `@References`, one id for `@Reference`. That lets
+    /// `JSONRepresentation.Path(keyPath: \Note.tags)` find the property at `$._tags`, since a reference encodes as its
+    /// id. Saved JSON never holds them, since the property is never encoded, so a value decoded without links has none.
     public init(from decoder: any Decoder) throws {
+        let holderType: String = String(describing: Description.Holder.self)
         guard let links = decoder.userInfo[.links] as? [Relationship.Reference], let id = decoder.userInfo[.holder] as? JSONRepresentation else {
-            self.init()
+            let container = try? decoder.singleValueContainer()
+            let ids: [Description.Target.ID] = Description.isMany
+                ? (try? container?.decode([Description.Target.ID].self)) ?? []
+                : (try? container?.decode(Description.Target.ID.self)).map { [$0] } ?? []
+            let holder = Relationship.Reference.Path(type: holderType, path: Description.name, id: .null)
+            self.init(ids.compactMap { (id: Description.Target.ID) -> Reference<Description.Target>? in
+                guard let encodable = id as? any Encodable, let json = try? JSONRepresentation(encodable) else { return nil }
+                let target = Relationship.Reference.Path(type: String(describing: Description.Target.self), path: nil, id: json)
+                return try? Reference<Description.Target>(Relationship.Reference(source: holder, target: target), holder: holder)
+            })
             return
         }
-        let holder = Relationship.Reference.Path(type: String(describing: Description.Holder.self), path: Description.name, id: id)
+        let holder = Relationship.Reference.Path(type: holderType, path: Description.name, id: id)
         // A link of this property names the holder at one end. One whose other id is not a `Target.ID` is left out.
         self.init(links.compactMap { (link: Relationship.Reference) -> Reference<Description.Target>? in
             guard link.source == holder || link.target == holder else { return nil }
@@ -234,10 +248,12 @@ extension [String: JSONSchema] {
     /// side answers), one and one is `oneToOne`, and many and many is `manyToMany`. A side answering itself is its own
     /// other side. A reference nothing answers is a pointer, `toOne` or `toMany`, with no inverse.
     ///
+    /// `isSource` says whether a link starts from this side: true unless it answers another property with `from:`.
+    ///
     /// - Throws: `DatabaseError` with `SQLITE_MISUSE` for a reference below a type's top level, which no link can name;
     ///   for a `from:` that is missing, answers another itself, targets another type or is answered twice; for
     ///   `cascade` unless the answer holds one; and for `deny` on a holder of one, unless it is a one-to-one.
-    func relationships() throws(DatabaseError) -> [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule)] {
+    func relationships() throws(DatabaseError) -> [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule, isSource: Bool)] {
         // Every top-level reference, read from its `x-reference`, such as "Note.tags: [Reference<Tag>]", its `x-source`
         // on an answering side, and its `x-delete-rule`.
         var properties: [(holder: String, name: String, target: String, isMany: Bool, source: String?, deleteRule: Relationship.DeleteRule)] = []
@@ -306,7 +322,7 @@ extension [String: JSONSchema] {
             answers[named] = (property.holder, property.name, property.isMany)
         }
 
-        var relationships: [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule)] = [:]
+        var relationships: [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule, isSource: Bool)] = [:]
         for property in properties {
             let path: String = "\(property.holder).\(property.name)"
             // The other side, if any, and whether it holds many.
@@ -340,7 +356,7 @@ extension [String: JSONSchema] {
             default:
                 break
             }
-            relationships[path] = (property.target, other?.name, kind, property.deleteRule)
+            relationships[path] = (property.target, other?.name, kind, property.deleteRule, property.source == nil || property.source == "self")
         }
         return relationships
     }
