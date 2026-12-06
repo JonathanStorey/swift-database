@@ -54,10 +54,9 @@ public final class Database<Server: SyncableServer>: Sendable {
     /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`, and a type named
     /// `AnyReference`, a name the database keeps for the links it registers itself.
     ///
-    /// Relationships are paired here, from the types alone: two types that point at each other with exactly one
-    /// `@Relationship` property each are one relationship's two sides. More than one property on a side throws, since
-    /// nothing tells them apart, and so do a `@Relationship` below a type's top level and a cascade from a holder that
-    /// does not own its targets, as ``Relationship/DeleteRule/cascade`` says.
+    /// Relationships are paired here: each `@Relationship` kind, such as `.oneToMany(inverse: "folder")`, with the
+    /// inverse it names, which must point back, declare the mirror kind, such as `.manyToOne`, and name it in turn.
+    /// Any mismatch throws, and so does a `@Relationship` below a type's top level.
     public init(for types: [any Codable.Type], server: Server, file: URL?) throws(Error) {
         if let reserved = types.first(where: { String(describing: $0) == AnyReference.typeName }) {
             throw DatabaseError(code: SQLITE_MISUSE, message: "\(String(reflecting: reserved)) is named \(AnyReference.typeName), which the database keeps for relationships.")

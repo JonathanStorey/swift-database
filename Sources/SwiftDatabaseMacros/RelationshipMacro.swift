@@ -8,7 +8,7 @@ public import SwiftSyntaxMacros
 /// schema.
 ///
 /// ```swift
-/// @Relationship(deleteRule: .cascade) var notes: [Reference<Note>]
+/// @Relationship(.oneToMany(inverse: "folder", deleteRule: .cascade)) var notes: [Reference<Note>]
 ///
 /// // inside `struct Folder`, expands to
 /// var notes: [Reference<Note>] { get { _notes.references } }
@@ -18,9 +18,13 @@ public import SwiftSyntaxMacros
 ///     typealias Target = Note
 ///     static var name: String { "notes" }
 ///     static var isMany: Bool { true }
-///     static var deleteRule: Relationship.DeleteRule { .cascade }
+///     static var kind: Relationship.Kind? { .oneToMany(inverse: "folder", deleteRule: .cascade) }
 /// }
 /// ```
+///
+/// The kind must fit the property, `.oneToMany` and `.manyToMany` on `[Reference<Target>]`, `.oneToOne` and
+/// `.manyToOne` on `Reference<Target>?`, and name its inverse as a plain property name. Without a kind, the property is
+/// a pointer.
 public struct RelationshipMacro {}
 
 extension RelationshipMacro: AccessorMacro {
@@ -43,13 +47,33 @@ extension RelationshipMacro: PeerMacro {
         let property: (name: String, target: String, isMany: Bool) = try declaration.relationshipProperty()
         let marker: String = "_Relationship_" + property.name
 
-        // The delete rule as written, or the default.
-        var deleteRule: ExprSyntax = ".nullify"
+        // The kind as written, such as `.oneToMany` or `.oneToMany(deleteRule: .cascade)`, which must fit the
+        // property's shape, or none for a pointer.
+        var kind: ExprSyntax = "nil"
         for argument in node.arguments?.as(LabeledExprListSyntax.self) ?? [] {
-            guard argument.label?.text == "deleteRule" else {
-                throw MacroExpansionErrorMessage("@Relationship takes only deleteRule:.")
+            guard argument.label == nil else {
+                throw MacroExpansionErrorMessage("@Relationship takes only a kind, such as .oneToMany.")
             }
-            deleteRule = argument.expression
+            if argument.expression.is(NilLiteralExprSyntax.self) { continue }
+            let call: FunctionCallExprSyntax? = argument.expression.as(FunctionCallExprSyntax.self)
+            guard let name = call?.calledExpression.as(MemberAccessExprSyntax.self)?.declName.baseName.text,
+                  ["oneToOne", "oneToMany", "manyToOne", "manyToMany"].contains(name) else {
+                throw MacroExpansionErrorMessage("@Relationship's kind is .oneToOne, .oneToMany, .manyToOne or .manyToMany, naming its inverse, such as .manyToMany(inverse: \"notes\").")
+            }
+            let holdsMany: Bool = name == "oneToMany" || name == "manyToMany"
+            guard holdsMany == property.isMany else {
+                throw MacroExpansionErrorMessage(holdsMany
+                    ? "@Relationship(.\(name)) holds many, so its property is [Reference<\(property.target)>]."
+                    : "@Relationship(.\(name)) holds one, so its property is Reference<\(property.target)>?.")
+            }
+            // The inverse is a plain property name, written out, so that the schema records exactly what was declared.
+            let inverse: StringLiteralExprSyntax? = call?.arguments.first(where: { $0.label?.text == "inverse" })?.expression.as(StringLiteralExprSyntax.self)
+            let segments = inverse?.segments
+            guard let segments, segments.count == 1, let text = segments.first?.as(StringSegmentSyntax.self)?.content.text,
+                  let first = text.first, first == "_" || first.isLetter, text.allSatisfy({ $0 == "_" || $0.isLetter || $0.isNumber }) else {
+                throw MacroExpansionErrorMessage("@Relationship's inverse is the name of a property on \(property.target), written as a string, such as \"notes\".")
+            }
+            kind = argument.expression.trimmed
         }
 
         // The innermost type around the property holds it.
@@ -68,7 +92,7 @@ extension RelationshipMacro: PeerMacro {
                 typealias Target = \(raw: property.target)
                 static var name: String { "\(raw: property.name)" }
                 static var isMany: Bool { \(raw: property.isMany) }
-                static var deleteRule: Relationship.DeleteRule { \(deleteRule.trimmed) }
+                static var kind: Relationship.Kind? { \(kind) }
             }
             """,
         ]

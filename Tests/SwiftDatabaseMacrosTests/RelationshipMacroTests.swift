@@ -14,34 +14,34 @@ struct RelationshipMacroTests {
         }
     }
 
-    @Test func aToManyWithARule() {
+    @Test func aOneToManyThatCascades() {
         expect(
             """
-            struct Note {
-                @Relationship(deleteRule: .cascade) var tags: [Reference<Tag>]
+            struct Folder {
+                @Relationship(.oneToMany(inverse: "folder", deleteRule: .cascade)) var notes: [Reference<Note>]
             }
             """,
             expands: """
-            struct Note {
-                var tags: [Reference<Tag>] {
+            struct Folder {
+                var notes: [Reference<Note>] {
                     get {
-                        _tags.references
+                        _notes.references
                     }
                 }
 
-                private var _tags = _RelationshipStorage<_Relationship_tags>()
+                private var _notes = _RelationshipStorage<_Relationship_notes>()
 
-                private enum _Relationship_tags: _RelationshipDescription {
-                    typealias Holder = Note
-                    typealias Target = Tag
+                private enum _Relationship_notes: _RelationshipDescription {
+                    typealias Holder = Folder
+                    typealias Target = Note
                     static var name: String {
-                        "tags"
+                        "notes"
                     }
                     static var isMany: Bool {
                         true
                     }
-                    static var deleteRule: Relationship.DeleteRule {
-                        .cascade
+                    static var kind: Relationship.Kind? {
+                        .oneToMany(inverse: "folder", deleteRule: .cascade)
                     }
                 }
             }
@@ -49,12 +49,12 @@ struct RelationshipMacroTests {
         )
     }
 
-    @Test func aToOneInANestedClassWithTheDefaultRule() {
+    @Test func aManyToOneInANestedClass() {
         expect(
             """
             extension Library {
                 final class Note {
-                    @Relationship public var folder: Reference<Folder>?
+                    @Relationship(.manyToOne(inverse: "notes")) public var folder: Reference<Folder>?
                 }
             }
             """,
@@ -78,13 +78,85 @@ struct RelationshipMacroTests {
                         static var isMany: Bool {
                             false
                         }
-                        static var deleteRule: Relationship.DeleteRule {
-                            .nullify
+                        static var kind: Relationship.Kind? {
+                            .manyToOne(inverse: "notes")
                         }
                     }
                 }
             }
             """
+        )
+    }
+
+    @Test func aPointerHasNoKind() {
+        expect(
+            """
+            struct Note {
+                @Relationship var related: [Reference<Note>]
+            }
+            """,
+            expands: """
+            struct Note {
+                var related: [Reference<Note>] {
+                    get {
+                        _related.references
+                    }
+                }
+
+                private var _related = _RelationshipStorage<_Relationship_related>()
+
+                private enum _Relationship_related: _RelationshipDescription {
+                    typealias Holder = Note
+                    typealias Target = Note
+                    static var name: String {
+                        "related"
+                    }
+                    static var isMany: Bool {
+                        true
+                    }
+                    static var kind: Relationship.Kind? {
+                        nil
+                    }
+                }
+            }
+            """
+        )
+    }
+
+    @Test func aKindMustFitTheProperty() {
+        expect(
+            """
+            struct Note {
+                @Relationship(.manyToMany(inverse: "notes")) var folder: Reference<Folder>?
+            }
+            """,
+            expands: """
+            struct Note {
+                var folder: Reference<Folder>? {
+                    get {
+                        _folder.references.first
+                    }
+                }
+            }
+            """,
+            diagnostics: [DiagnosticSpec(message: "@Relationship(.manyToMany) holds many, so its property is [Reference<Folder>].", line: 2, column: 5)]
+        )
+        expect(
+            """
+            struct Note {
+                @Relationship(.manyToOne(inverse: "notes")) var tags: [Reference<Tag>]
+            }
+            """,
+            expands: """
+            struct Note {
+                var tags: [Reference<Tag>] {
+                    get {
+                        _tags.references
+                    }
+                }
+            }
+            """,
+            diagnostics: [DiagnosticSpec(message: "@Relationship(.manyToOne) holds one, so its property is Reference<Tag>?.", line: 2, column: 5)]
         )
     }
 
@@ -122,14 +194,8 @@ struct RelationshipMacroTests {
         )
     }
 
-    @Test func itRefusesAnInverse() {
-        expect(
-            """
-            struct Note {
-                @Relationship(inverse: \\Tag.notes) var tags: [Reference<Tag>]
-            }
-            """,
-            expands: """
+    @Test func itRefusesOtherArguments() {
+        let expanded = """
             struct Note {
                 var tags: [Reference<Tag>] {
                     get {
@@ -137,8 +203,60 @@ struct RelationshipMacroTests {
                     }
                 }
             }
+            """
+        expect(
+            """
+            struct Note {
+                @Relationship(inverse: \\Tag.notes) var tags: [Reference<Tag>]
+            }
             """,
-            diagnostics: [DiagnosticSpec(message: "@Relationship takes only deleteRule:.", line: 2, column: 5)]
+            expands: expanded,
+            diagnostics: [DiagnosticSpec(message: "@Relationship takes only a kind, such as .oneToMany.", line: 2, column: 5)]
+        )
+        expect(
+            """
+            struct Note {
+                @Relationship(kind) var tags: [Reference<Tag>]
+            }
+            """,
+            expands: expanded,
+            diagnostics: [DiagnosticSpec(message: "@Relationship's kind is .oneToOne, .oneToMany, .manyToOne or .manyToMany, naming its inverse, such as .manyToMany(inverse: \"notes\").", line: 2, column: 5)]
+        )
+        expect(
+            """
+            struct Note {
+                @Relationship(.manyToMany) var tags: [Reference<Tag>]
+            }
+            """,
+            expands: expanded,
+            diagnostics: [DiagnosticSpec(message: "@Relationship's kind is .oneToOne, .oneToMany, .manyToOne or .manyToMany, naming its inverse, such as .manyToMany(inverse: \"notes\").", line: 2, column: 5)]
+        )
+        expect(
+            """
+            struct Note {
+                @Relationship(.manyToMany(inverse: "Tag.notes")) var tags: [Reference<Tag>]
+            }
+            """,
+            expands: expanded,
+            diagnostics: [DiagnosticSpec(message: "@Relationship's inverse is the name of a property on Tag, written as a string, such as \"notes\".", line: 2, column: 5)]
+        )
+        expect(
+            """
+            struct Note {
+                @Relationship(.manyToMany(inverse: name)) var tags: [Reference<Tag>]
+            }
+            """,
+            expands: expanded,
+            diagnostics: [DiagnosticSpec(message: "@Relationship's inverse is the name of a property on Tag, written as a string, such as \"notes\".", line: 2, column: 5)]
+        )
+        expect(
+            """
+            struct Note {
+                @Relationship(.manyToMany(inverse: "no\\(tes)")) var tags: [Reference<Tag>]
+            }
+            """,
+            expands: expanded,
+            diagnostics: [DiagnosticSpec(message: "@Relationship's inverse is the name of a property on Tag, written as a string, such as \"notes\".", line: 2, column: 5)]
         )
     }
 

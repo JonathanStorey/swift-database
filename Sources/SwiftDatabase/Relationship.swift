@@ -7,18 +7,19 @@ public import Versioning
 /// ```swift
 /// struct Folder: Codable, Identifiable {
 ///     var id: String
-///     @Relationship(deleteRule: .cascade) var notes: [Reference<Note>]
+///     @Relationship(.oneToMany(inverse: "folder", deleteRule: .cascade)) var notes: [Reference<Note>]
 /// }
 ///
 /// struct Note: Codable, Identifiable {
 ///     var id: String
-///     @Relationship var folder: Reference<Folder>?
-///     @Relationship var tags: [Reference<Tag>]
+///     @Relationship(.manyToOne(inverse: "notes")) var folder: Reference<Folder>?
+///     @Relationship(.manyToMany(inverse: "notes")) var tags: [Reference<Tag>]
+///     @Relationship var related: [Reference<Note>]
 /// }
 ///
 /// struct Tag: Codable, Identifiable {
 ///     var id: Int
-///     @Relationship var notes: [Reference<Note>]
+///     @Relationship(.manyToMany(inverse: "tags")) var notes: [Reference<Note>]
 /// }
 ///
 /// note.tags.map(\.id)  // [Tag.ID], in the order they were linked
@@ -26,39 +27,78 @@ public import Versioning
 /// ```
 ///
 /// The property is `[Reference<Target>]` for many values or `Reference<Target>?` for one, and has no initial value:
-/// it is empty until the database fills it. `deleteRule` says what deleting the holder does to its targets, and only
-/// a holder that owns its targets can cascade, as ``Relationship/DeleteRule/cascade`` says.
+/// it is empty until the database fills it.
 ///
-/// The database pairs relationships itself when it opens, from the types alone. Two types that point at each other
-/// with exactly one property each are the two sides of one relationship, such as `Note.tags` and `Tag.notes`. A
-/// property whose target points nothing back is a one-sided pointer, and a type may hold several of those to one
-/// target. A type with one property pointing at its own type, such as `friends`, is its own inverse. Two properties
-/// on one side of a pair, such as a folder's `parent` and `children`, cannot be told apart, so the database refuses
-/// to open.
+/// `kind` says which relationship the property is one side of and names the property on the target that is the other,
+/// and the compiler checks it against the property: `.oneToMany` and `.manyToMany` hold many, `.oneToOne` and
+/// `.manyToOne` hold one. When the database opens, the named property must point back, declare the mirror kind
+/// (`.oneToMany` with `.manyToOne`, the others with themselves) and name this property in turn, or the database refuses
+/// to open. A property may name itself, such as `@Relationship(.manyToMany(inverse: "friends")) var friends`, whose
+/// links are the same from either end. Without a kind, the property is a pointer its target knows nothing of, such as
+/// `Note.related`.
 ///
-/// The macro stores the property privately as `_tags`, whose type carries the relationship, so it survives decoding
-/// and the holder's schema records it under `_tags`, such as `{"x-relationship": "Note.tags: [Reference<Tag>]"}`, with
-/// `"x-delete-rule": "cascade"` beside it when it cascades. It is never encoded, so the holder's JSON and a server
-/// never see it.
+/// Only `.oneToOne` and `.oneToMany` take a delete rule, since only there each target belongs to one holder.
+///
+/// The macro stores the property privately as `_notes`, whose type carries the relationship, so it survives decoding
+/// and the holder's schema records it under `_notes`, such as `{"x-relationship": "Folder.notes: [Reference<Note>]",
+/// "x-kind": "oneToMany", "x-inverse": "folder", "x-delete-rule": "cascade"}`. It is never encoded, so the holder's
+/// JSON and a server never see it.
 @attached(accessor)
 @attached(peer, names: prefixed(_), prefixed(_Relationship_))
-public macro Relationship(deleteRule: Relationship.DeleteRule = .nullify) =
+public macro Relationship(_ kind: Relationship.Kind? = nil) =
     #externalMacro(module: "SwiftDatabaseMacros", type: "RelationshipMacro")
 
-/// The relationship types `@Relationship` uses, named as SwiftData's `Schema.Relationship` names them.
+/// The relationship types `@Relationship` uses.
 public enum Relationship {
-    /// What deleting a value does to the values its relationship points at.
+    /// What deleting a value does to the values its relationship points at, named as SwiftData names it.
     public enum DeleteRule: String, Hashable, Sendable {
         /// The links are deleted, so the targets simply lose their reference back. The default, and what happens to
         /// every link of a deleted value anyway.
         case nullify
         /// The links and the targets are deleted, and each target's own rules follow.
-        ///
-        /// Only a holder that owns its targets can cascade: a pointer, either side of a `oneToOne`, or the one side
-        /// of a `oneToMany`, such as `Folder.notes`. On a `manyToMany`, such as `Note.tags`, the targets are shared,
-        /// and on the many side of a `oneToMany`, such as `Note.folder`, deleting one note would delete the folder
-        /// and every other note in it, so the database refuses to open.
         case cascade
+    }
+
+    /// Which side of which relationship a property is, and the property on its target that is the other side, as
+    /// `@Relationship(.oneToMany(inverse: "folder"))` declares it.
+    ///
+    /// Only the kinds where each target belongs to one holder, `.oneToOne` and `.oneToMany`, take a delete rule. The
+    /// others have none to take: deleting a `.manyToOne` holder would delete the one it belongs to and every sibling,
+    /// and a `.manyToMany` holder shares its targets.
+    public enum Kind: Hashable, Sendable {
+        /// Each side holds one value, such as `Person.passport` and `Passport.owner`.
+        case oneToOne(inverse: String, deleteRule: DeleteRule = .nullify)
+        /// The holder holds many values, each holding it alone, such as `Folder.notes`.
+        case oneToMany(inverse: String, deleteRule: DeleteRule = .nullify)
+        /// The holder is one of many values held by its target, such as `Note.folder`.
+        case manyToOne(inverse: String)
+        /// Each side holds many values, such as `Note.tags` and `Tag.notes`.
+        case manyToMany(inverse: String)
+
+        /// The kind's name, such as `"oneToMany"`.
+        var name: String {
+            switch self {
+            case .oneToOne: "oneToOne"
+            case .oneToMany: "oneToMany"
+            case .manyToOne: "manyToOne"
+            case .manyToMany: "manyToMany"
+            }
+        }
+
+        /// The property on the target that is the other side, such as `"folder"`.
+        var inverse: String {
+            switch self {
+            case .oneToOne(let inverse, _), .oneToMany(let inverse, _), .manyToOne(let inverse), .manyToMany(let inverse): inverse
+            }
+        }
+
+        /// What deleting the holder does to its targets.
+        var deleteRule: DeleteRule {
+            switch self {
+            case .oneToOne(_, let deleteRule), .oneToMany(_, let deleteRule): deleteRule
+            case .manyToOne, .manyToMany: .nullify
+            }
+        }
     }
 }
 
@@ -74,8 +114,8 @@ public protocol _RelationshipDescription {
     static var name: String { get }
     /// Whether the property holds many values.
     static var isMany: Bool { get }
-    /// What deleting the holder does to its targets.
-    static var deleteRule: Relationship.DeleteRule { get }
+    /// The relationship the property is one side of, or `nil` for a pointer.
+    static var kind: Relationship.Kind? { get }
 }
 
 /// The stored side of a `@Relationship` property: its references, in the order they were linked.
@@ -108,8 +148,8 @@ extension _RelationshipStorage: Codable {
 }
 
 /// The holder's schema records the relationship as `x-relationship`, the property as Swift declares it, such as
-/// `"Note.tags: [Reference<Tag>]"` or `"Note.folder: Reference<Folder>?"`, then `x-delete-rule` when it is not
-/// `nullify`.
+/// `"Note.tags: [Reference<Tag>]"` or `"Note.folder: Reference<Folder>?"`, then `x-kind` and `x-inverse` unless it is
+/// a pointer, and `x-delete-rule` when it is not `nullify`.
 extension _RelationshipStorage: JSONAnnotatable {
     public static var annotations: Set<JSONAnnotation> {
         let reference: String = "Reference<\(String(describing: Description.Target.self))>"
@@ -117,8 +157,12 @@ extension _RelationshipStorage: JSONAnnotatable {
         var annotations: Set<JSONAnnotation> = [
             .keyword("relationship", values: ["\(property): \(Description.isMany ? "[\(reference)]" : reference + "?")"]),
         ]
-        if Description.deleteRule != .nullify {
-            annotations.insert(.keyword("delete-rule", values: [Description.deleteRule.rawValue]))
+        if let kind = Description.kind {
+            annotations.insert(.keyword("kind", values: [kind.name]))
+            annotations.insert(.keyword("inverse", values: [kind.inverse]))
+            if kind.deleteRule != .nullify {
+                annotations.insert(.keyword("delete-rule", values: [kind.deleteRule.rawValue]))
+            }
         }
         return annotations
     }
@@ -138,22 +182,21 @@ extension KeyedEncodingContainer {
 }
 
 extension [String: JSONSchema] {
-    /// Each type's `@Relationship` properties paired from the schemas alone, keyed by path, such as `"Note.tags"`:
-    /// the type it points at, the property there pointing back, such as `"notes"`, and the kind of relationship.
+    /// Each type's `@Relationship` properties paired from the schemas, keyed by path, such as `"Note.tags"`: the type
+    /// it points at, the property there that is its other side, such as `"notes"`, and the kind of relationship its
+    /// links belong to.
     ///
-    /// Two types that point at each other with exactly one property each pair those two, by their shapes: one and one
-    /// is `oneToOne`, one and many is `oneToMany`, and many and many is `manyToMany`. A type with exactly one property
-    /// pointing at its own type pairs it with itself. A property whose target points nothing back is a pointer,
-    /// `toOne` or `toMany`, with no inverse, and a type may hold several of those to one target.
+    /// A property with a kind pairs with the inverse it names, which must point back, declare the mirror kind
+    /// (`.oneToOne` with `.oneToOne`, `.oneToMany` with `.manyToOne`, and `.manyToMany` with `.manyToMany`) and name it
+    /// in turn. A property may name itself, such as `Person.friends`. A property without a kind is a pointer, `toOne` or
+    /// `toMany`, with no inverse.
     ///
     /// - Throws: `DatabaseError` with `SQLITE_MISUSE` for a relationship below a type's top level, which no link can
-    ///   name, for two types, or one type and itself, that point at each other with more than one property on a
-    ///   side, which cannot be told apart, and for a cascade from a holder that does not own its targets: on a
-    ///   `manyToMany` or the many side of a `oneToMany`.
+    ///   name, and for an inverse that is missing, points elsewhere, has another kind or names another property.
     func relationships() throws(DatabaseError) -> [String: (target: String, inverse: String?, relationship: AnyReference.Relationship)] {
-        // Every top-level relationship, read from its `x-relationship`, such as "Note.tags: [Reference<Tag>]", and
-        // whether its `x-delete-rule` cascades.
-        var properties: [(holder: String, name: String, target: String, isMany: Bool, cascades: Bool)] = []
+        // Every top-level relationship, read from its `x-relationship`, such as "Note.tags: [Reference<Tag>]", its
+        // `x-kind`, such as "manyToMany", and its `x-inverse`, such as "notes", which a pointer has neither of.
+        var properties: [(holder: String, name: String, target: String, isMany: Bool, kind: String?, inverse: String?)] = []
         for (type, schema) in self {
             var count: Int = 0
             if case .object(let object, _) = schema {
@@ -165,14 +208,16 @@ extension [String: JSONSchema] {
                         }
                         let name: String = String(parts[0].dropFirst(type.count + 1))
                         let declared: Substring = parts[1]
-                        var cascades: Bool = false
-                        for case .keyword("delete-rule", let rules) in property.annotations {
-                            cascades = rules.contains(Relationship.DeleteRule.cascade.rawValue)
+                        var kind: String?
+                        var inverse: String?
+                        for annotation in property.annotations {
+                            if case .keyword("kind", let kinds) = annotation { kind = kinds.first }
+                            if case .keyword("inverse", let inverses) = annotation { inverse = inverses.first }
                         }
                         if declared.hasPrefix("[Reference<") && declared.hasSuffix(">]") {
-                            properties.append((type, name, String(declared.dropFirst(11).dropLast(2)), true, cascades))
+                            properties.append((type, name, String(declared.dropFirst(11).dropLast(2)), true, kind, inverse))
                         } else if declared.hasPrefix("Reference<") && declared.hasSuffix(">?") {
-                            properties.append((type, name, String(declared.dropFirst(10).dropLast(2)), false, cascades))
+                            properties.append((type, name, String(declared.dropFirst(10).dropLast(2)), false, kind, inverse))
                         } else {
                             throw DatabaseError(code: SQLITE_MISUSE, message: "\(type).\(name) is a relationship of an unknown shape: \(declared).")
                         }
@@ -185,36 +230,40 @@ extension [String: JSONSchema] {
             }
         }
 
+        // In path order, so that of two sides refused for the same mistake, the first is always the one named.
+        properties.sort { ($0.holder, $0.name) < ($1.holder, $1.name) }
         var relationships: [String: (target: String, inverse: String?, relationship: AnyReference.Relationship)] = [:]
         for property in properties {
-            // The properties on each side between the holder and its target. For a type pointing at itself, both
-            // sides are the same properties.
-            let forth = properties.filter { $0.holder == property.holder && $0.target == property.target }
-            let back = properties.filter { $0.holder == property.target && $0.target == property.holder }
             let path: String = "\(property.holder).\(property.name)"
-            if back.isEmpty {
+            guard let kind = property.kind, let inverse = property.inverse else {
                 relationships[path] = (property.target, nil, property.isMany ? .toMany : .toOne)
-            } else if forth.count == 1, back.count == 1, let inverse = back.first {
-                let relationship: AnyReference.Relationship = switch (property.isMany, inverse.isMany) {
-                case (false, false): .oneToOne
-                case (true, true): .manyToMany
-                default: .oneToMany
-                }
-                // Only a holder that owns its targets can cascade.
-                if property.cascades, relationship == .manyToMany {
-                    throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) cascades, but each \(property.target) is shared in a manyToMany, so deleting one \(property.holder) would take it from every other. Only a holder that owns its targets can cascade.")
-                }
-                if property.cascades, relationship == .oneToMany, !property.isMany {
-                    throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) cascades, but \(property.target).\(inverse.name) holds many, so deleting one \(property.holder) would delete its \(property.target) and every other \(property.holder) in it. Only a holder that owns its targets can cascade.")
-                }
-                relationships[path] = (property.target, inverse.name, relationship)
-            } else {
-                let names: [String] = Set((forth + back).map { "\($0.holder).\($0.name)" }).sorted()
-                let between: String = property.holder == property.target
-                    ? "\(property.holder) and itself"
-                    : [property.holder, property.target].sorted().joined(separator: " and ")
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(names.joined(separator: ", ")) all point between \(between). Only one property on each side can, so they cannot be paired.")
+                continue
             }
+            // The side the property names must point back, declare the mirror kind and name it in turn.
+            let named: String = "\(property.target).\(inverse)"
+            let mirror: String = switch kind {
+            case "oneToMany": "manyToOne"
+            case "manyToOne": "oneToMany"
+            default: kind
+            }
+            guard let other = properties.first(where: { $0.holder == property.target && $0.name == inverse }) else {
+                throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) names \(named) as its inverse, but \(property.target) has no such relationship.")
+            }
+            guard other.target == property.holder else {
+                throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) names \(named) as its inverse, but \(named) points at \(other.target), not \(property.holder).")
+            }
+            guard other.kind == mirror else {
+                throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) is \(kind), so its inverse \(named) must be \(mirror), but it is \(other.kind ?? "a pointer").")
+            }
+            guard other.inverse == property.name else {
+                throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) names \(named) as its inverse, but \(named) names \(property.holder).\(other.inverse ?? "") instead.")
+            }
+            let relationship: AnyReference.Relationship = switch kind {
+            case "oneToOne": .oneToOne
+            case "manyToMany": .manyToMany
+            default: .oneToMany
+            }
+            relationships[path] = (property.target, inverse, relationship)
         }
         return relationships
     }
