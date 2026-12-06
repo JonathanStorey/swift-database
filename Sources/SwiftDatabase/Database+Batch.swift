@@ -73,11 +73,14 @@ extension Database {
     /// The value of `type` with `id` in `zone`, or `nil` when there is none, it was removed, or `type` cannot read
     /// it.
     ///
-    /// A key an older version never wrote is filled as `defaults` says.
+    /// A key an older version never wrote, such as a property added since, is filled with `false`, `0`, `""`, `[]` or
+    /// `[:]`. A property type that conforms to `JSONDefaultable`, such as an enum, supplies its own default. A value
+    /// whose missing key nothing fills, such as a `Date`, is fetched as missing.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) throws(Error) -> T? where T.ID: Codable & Sendable {
         let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
         guard let text = try execute(#"SELECT value FROM "values" WHERE id = ?"#, [identifier.text]).first?.first as? String else { return nil }
-        do { return try JSONDecoder().decode(type, from: resolvingAssets(in: Data(text.utf8), type: identifier.type), defaults: defaults) } catch {
+        let json: Data = resolvingAssets(in: Data(text.utf8), type: identifier.type)
+        do { return try JSONDecoder().decode(type, from: json, defaults: [.booleans, .numbers, .strings, .collections]) } catch {
             log("unreadable, fetched as missing", for: identifier)
             return nil
         }

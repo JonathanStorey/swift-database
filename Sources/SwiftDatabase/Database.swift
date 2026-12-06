@@ -34,12 +34,6 @@ public final class Database<Server: SyncableServer>: Sendable {
     let assets: URL
     /// Whether the asset folder goes away with the database, as an in-memory database's does.
     let removesAssets: Bool
-    /// The kinds of property `fetch` fills when a stored value lacks its key, as a value saved by an older version
-    /// does.
-    ///
-    /// A type that conforms to `JSONDefaultable` supplies its own default, even when this is empty. A value that lacks
-    /// a key nothing fills is fetched as missing.
-    public let defaults: JSONDefaults
     /// The server values sync with.
     public let server: Server
     /// The sync running, with the one queued after it.
@@ -56,17 +50,11 @@ public final class Database<Server: SyncableServer>: Sendable {
     /// Asset files live in `<file>.assets` beside it. A type with an `@Asset` below its top level throws, since no
     /// server can send it as a file.
     ///
-    /// Schemas live only in memory. A key an older version never wrote is filled as `defaults` says, and a stored
+    /// Schemas live only in memory. A key an older version never wrote is filled as `fetch` describes, and a stored
     /// value the current type still cannot decode is fetched as missing. A type the server refuses in `schema(for:)`
     /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`.
-    public init(
-        for types: [any Codable.Type],
-        server: Server,
-        file: URL?,
-        defaults: JSONDefaults = [.booleans, .numbers, .strings, .collections]
-    ) throws(Error) {
+    public init(for types: [any Codable.Type], server: Server, file: URL?) throws(Error) {
         self.server = server
-        self.defaults = defaults
         schemas = try types.schemas { type in try JSONSchema(for: type) }
         olderSchemas = schemas.mapValues(\.allowingMissingKeys)
         serverSchemas = try types.schemas(server.schema(for:))

@@ -55,17 +55,14 @@ such as `Library.Item` and `Store.Item`, throw as the database opens.
 ### Older values
 
 A value saved by an older version lacks the keys of properties added since. `fetch` fills each one with an empty
-value of the kinds the init's `defaults` names, `[.booleans, .numbers, .strings, .collections]` unless given:
-`false`, `0`, `""`, `[]` or `[:]`. A type that conforms to `JSONDefaultable` supplies its own default, even when
-`defaults` is empty, which suits an enum or a struct:
+value: `false`, `0`, `""`, `[]` or `[:]`. A property type that conforms to `JSONDefaultable` supplies its own default,
+which suits an enum or a struct:
 
 ```swift
 enum Priority: String, Codable, JSONDefaultable {
     case low, high
     static var defaultValue: Priority { .low }
 }
-
-let database = try Database(for: types, server: server, file: file, defaults: [.booleans, .numbers, .strings, .collections, .dates])   // also Date.distantPast
 ```
 
 A value with a missing key that nothing fills is fetched as missing. Only a missing key is filled: a key holding

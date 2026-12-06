@@ -60,13 +60,6 @@ struct OlderValueTests {
         #expect(try database.fetch(Errand.self, id: "1")?.priority == .low)
     }
 
-    @Test func withoutDefaultsAnOlderValueIsFetchedAsMissing() throws {
-        let database = try LocalDatabase(for: [Chore.self, Errand.self], server: Local(), file: nil, defaults: [])
-        try database.save(server: [server(#"{"id":"1","title":"A"}"#, type: "Chore", tag: tag), server(#"{"id":"1"}"#, type: "Errand", tag: tag)])
-        #expect(try database.fetch(Chore.self, id: "1") == nil)
-        #expect(try database.fetch(Errand.self, id: "1")?.priority == .low, "A type's own default needs no kind.")
-    }
-
     @Test func onlyAMissingKeyIsFilled() throws {
         let database = try LocalDatabase(for: [Chore.self], file: nil)
         try database.save(server: [server(#"{"id":"1","title":"A","isDone":"yes"}"#, type: "Chore", tag: tag)])
