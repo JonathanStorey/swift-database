@@ -298,7 +298,7 @@ struct QueryAgreementTests {
         [],
         [SortDescriptor(\.title)],
         [SortDescriptor(\.title, comparator: .lexical)],
-        [SortDescriptor(\.title, comparator: .localized, order: .reverse)],
+        [SortDescriptor(\.title, comparator: String.StandardComparator([], locale: .current), order: .reverse)],
         [SortDescriptor(\.rank, order: .reverse)],
         [SortDescriptor(\.score), SortDescriptor(\.title, comparator: .lexical)],
         [SortDescriptor(\.due)],

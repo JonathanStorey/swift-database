@@ -54,7 +54,8 @@ extension Connection {
                 let rhs: String = String(decoding: UnsafeRawBufferPointer(start: rhsBytes, count: Int(rhsCount)), as: UTF8.self)
                 let comparator: String.StandardComparator? = switch Int(bitPattern: context) {
                 case 2: .lexical
-                case 3: .localized
+                // `.localized`, which swift-corelibs-foundation lacks: no options, in the user's locale.
+                case 3: String.StandardComparator([], locale: .current)
                 case 4: .localizedStandard
                 default: nil
                 }
