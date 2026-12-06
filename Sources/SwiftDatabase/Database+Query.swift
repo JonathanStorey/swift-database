@@ -1,9 +1,5 @@
 import CSQLite
 public import Foundation
-#if canImport(FoundationInternationalization)
-// Linux's Foundation keeps `.localizedStandard` here, and member import visibility needs it named.
-import FoundationInternationalization
-#endif
 import Versioning
 
 extension Database {
@@ -249,7 +245,7 @@ private extension SortDescriptor where Compared: Decodable {
     /// `UUID` or a `Decimal`.
     ///
     /// Text sorts with the collation of the descriptor's comparator, so `SortDescriptor(\.title)` sorts as Finder
-    /// does. Numbers and dates sort by value. A missing key `fetch` fills reads as its default, and `nil` sorts first,
+    /// does, on Apple platforms. Linux has no localized comparators, so a sort by one runs in Swift there. Numbers and dates sort by value. A missing key `fetch` fills reads as its default, and `nil` sorts first,
     /// as in Swift, and last in reverse.
     func sql(on document: String, schema: JSONSchema?) -> String? {
         guard let keyPath, let path = JSONRepresentation.Path(keyPath: keyPath), let location: String = path.sqlLiteral,
@@ -263,10 +259,18 @@ private extension SortDescriptor where Compared: Decodable {
                 collation = " COLLATE SWIFT"
             } else if comparator == .lexical {
                 collation = " COLLATE LEXICAL"
-            } else if comparator == .localizedStandard {
-                collation = " COLLATE LOCALIZED_STANDARD"
             } else {
+                #if canImport(Darwin)
+                if comparator == .localized {
+                    collation = " COLLATE LOCALIZED"
+                } else if comparator == .localizedStandard {
+                    collation = " COLLATE LOCALIZED_STANDARD"
+                } else {
+                    return nil
+                }
+                #else
                 return nil
+                #endif
             }
         case .integer(let cases, _, _, _) where cases == nil:
             break

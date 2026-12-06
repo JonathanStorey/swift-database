@@ -1,8 +1,4 @@
 import Foundation
-#if canImport(FoundationInternationalization)
-// Linux's Foundation keeps `.localizedStandard` here, and member import visibility needs it named.
-import FoundationInternationalization
-#endif
 @testable import SwiftDatabase
 import Testing
 import Versioning
