@@ -1,3 +1,4 @@
+import CSQLite
 import Foundation
 import Observation
 @testable import SwiftDatabase
@@ -316,4 +317,141 @@ struct ContextLinkTests {
 private extension ReferenceTests.Note {
     /// A computed list of references, which no link can fill.
     var noTags: [Reference<ReferenceTests.Tag>] { [] }
+}
+
+/// Deleting in a context: links go with their value, `.cascade` follows, and `.deny` refuses before anything changes.
+@MainActor
+struct ContextDeleteRuleTests {
+    typealias Note = ReferenceTests.Note
+    typealias Tag = ReferenceTests.Tag
+    typealias Folder = ReferenceTests.Folder
+    typealias Album = RelationshipTests.Album
+    typealias Photo = RelationshipTests.Photo
+    typealias Person = RelationshipTests.Person
+    typealias Passport = RelationshipTests.Passport
+    typealias Contact = RelationshipTests.Contact
+    typealias Playlist = RelationshipTests.Playlist
+    typealias Song = RelationshipTests.Song
+
+    struct Shelf: Codable, Identifiable {
+        var id: Int
+        @References(to: Book.self, deleteRule: .cascade) var books: [Reference<Book>]
+    }
+
+    struct Book: Codable, Identifiable {
+        var id: Int
+        @Reference(from: \Shelf.books) var shelf: Reference<Shelf>?
+        @References(deleteRule: .deny) var pages: [Reference<Page>]
+    }
+
+    struct Page: Codable, Identifiable {
+        var id: Int
+    }
+
+    let links = ContextLinkTests()
+
+    func context(for types: [any Codable.Type]) throws -> LocalDatabase.Context {
+        try links.context(for: types)
+    }
+
+    func make<T: Decodable>(_ type: T.Type, _ id: Int) throws -> T {
+        try links.make(type, id)
+    }
+
+    @Test func deletingANoteDeletesItsLinksAndKeepsItsTags() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.insert(Folder(id: "f1"), into: Note(id: "n1"), at: \.folder)
+        try context.insert(Note(id: "n2"), into: Note(id: "n1"), at: \.related)
+        try context.save()
+        #expect(try context.delete(Note.self, id: "n1")?.tags.map(\.id) == [1], "Returned as it was.")
+        #expect(try context.fetch(Tag.self, id: 1)?.notes.isEmpty == true)
+        #expect(try context.fetch(Folder.self, id: "f1")?.notes.isEmpty == true)
+        try context.save()
+        #expect(try links.savedLinks(in: context) == 0)
+        #expect(try context.database.fetch(Tag.self, id: 1) != nil)
+        #expect(try context.database.fetch(Note.self, id: "n2") != nil, "A pointer's target stays.")
+    }
+
+    @Test func deletingAFolderCascadesToItsNotesAndTheirLinks() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
+        try context.insert(Note(id: "n2"), into: Folder(id: "f1"), at: \.notes)
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.insert(Note(id: "n3"), into: Folder(id: "f2"), at: \.notes)
+        try context.save()
+        try context.delete(Folder(id: "f1"))
+        #expect(try context.fetch(Note.self, id: "n1") == nil)
+        #expect(try context.fetch(Note.self, id: "n2") == nil)
+        #expect(try context.fetch(Tag.self, id: 1)?.notes.isEmpty == true, "The tag stays, without its note.")
+        try context.save()
+        #expect(try links.savedLinks(in: context) == 1, "Only the other folder's link is left.")
+        #expect(try context.database.fetch(Note.self, id: "n3")?.folder?.id == "f2")
+    }
+
+    @Test func aOneToOneCascadeDeletesTheOtherSide() throws {
+        let context = try context(for: [Person.self, Passport.self])
+        try context.insert(try make(Passport.self, 9), into: try make(Person.self, 1), at: \.passport)
+        try context.delete(Person.self, id: 1)
+        #expect(try context.fetch(Passport.self, id: 9) == nil)
+        try context.save()
+        #expect(try context.database.ids().isEmpty, "Never saved, so nothing is left to send.")
+    }
+
+    @Test func denyRefusesAndChangesNothing() throws {
+        let context = try context(for: [Playlist.self, Song.self])
+        try context.insert(Song(id: 1), into: try make(Playlist.self, 1), at: \.songs)
+        try context.save()
+        let error = #expect(throws: DatabaseError.self) { try context.delete(Playlist.self, id: 1) }
+        #expect(error?.code == SQLITE_CONSTRAINT)
+        #expect(!context.hasChanges)
+        try context.delete(Song.self, id: 1)
+        #expect(try context.fetch(Playlist.self, id: 1)?.songs.isEmpty == true)
+        try context.delete(Playlist.self, id: 1)
+        try context.save()
+        #expect(try links.savedLinks(in: context) == 0)
+    }
+
+    @Test func denyRefusesAlongACascade() throws {
+        let context = try context(for: [Shelf.self, Book.self, Page.self])
+        try context.insert(try make(Book.self, 1), into: try make(Shelf.self, 1), at: \.books)
+        try context.insert(Page(id: 1), into: try make(Book.self, 1), at: \.pages)
+        try context.save()
+        let error = #expect(throws: DatabaseError.self) { try context.delete(Shelf.self, id: 1) }
+        #expect(error?.code == SQLITE_CONSTRAINT)
+        #expect(!context.hasChanges)
+        #expect(try context.fetch(Book.self, id: 1)?.shelf?.id == 1)
+    }
+
+    @Test func aDeletedFriendLeavesEveryList() throws {
+        let context = try context(for: [Contact.self])
+        let first = try make(Contact.self, 1)
+        for id in [2, 3] { try context.insert(try make(Contact.self, id), into: first, at: \.friends) }
+        try context.insert(try make(Contact.self, 3), into: try make(Contact.self, 2), at: \.friends)
+        try context.save()
+        try context.delete(Contact.self, id: 2)
+        #expect(try context.fetch(Contact.self, id: 1)?.friends.map(\.id) == [3])
+        #expect(try context.fetch(Contact.self, id: 3)?.friends.map(\.id) == [1])
+    }
+
+    @Test func aDeletedPointerTargetLeavesItsHolder() throws {
+        let context = try context(for: [Album.self, Photo.self])
+        try context.insert(Photo(id: 1), into: try make(Album.self, 1), at: \.cover)
+        try context.save()
+        try context.delete(Photo.self, id: 1)
+        #expect(try context.fetch(Album.self, id: 1)?.cover == nil)
+        try context.save()
+        #expect(try links.savedLinks(in: context) == 0)
+    }
+
+    @Test func rollbackRestoresWhatADeleteReached() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.save()
+        try context.delete(Folder.self, id: "f1")
+        context.rollback()
+        #expect(try context.fetch(Note.self, id: "n1")?.folder?.id == "f1")
+        #expect(try context.fetch(Note.self, id: "n1")?.tags.map(\.id) == [1])
+    }
 }

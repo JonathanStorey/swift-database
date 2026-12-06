@@ -43,12 +43,49 @@ extension Database {
             draft(of: T.self, id: value.id, in: zone).ours = Row(value, zone: zone).json.flatMap(JSONRepresentation.init(data:))
         }
 
-        /// Deletes the value of `type` with `id` from `zone`, and returns it as it was, or `nil` when there was none or
-        /// `type` cannot read it.
+        /// Deletes the value of `type` with `id` from `zone` with every link touching it, follows each `.cascade`, and
+        /// returns the value as it was, or `nil` when there was none or `type` cannot read it.
+        ///
+        /// Every value the deletion reaches is found before anything changes. A link is deleted from either end, which
+        /// is what `.nullify` means, and a `.cascade` property deletes its targets the same way, each by its own rules.
+        ///
+        /// - Throws: `DatabaseError` with `SQLITE_CONSTRAINT`, changing nothing, when a `.deny` property of any value
+        ///   the deletion reaches still holds a target.
         @discardableResult
         public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) throws(Error) -> T? where T.ID: Codable & Sendable {
             let value: T? = try fetch(type, id: id, in: zone)
+            let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
+            // Each value to delete, in the order the cascade reaches it, and every link touching one, by id.
+            var deleted: [Row.ID] = [identifier]
+            var links: [UUID: Relationship.Reference] = [:]
+            var index: Int = 0
+            while index < deleted.count {
+                let current: Row.ID = deleted[index]
+                index += 1
+                for link in try self.links(of: current) {
+                    links[link.id] = link
+                    let isSource: Bool = link.source.type == current.type && link.source.id == current.id.text
+                    let (near, far) = isSource ? (link.source, link.target) : (link.target, link.source)
+                    // A pointer's target has no property, so its end of the link only nullifies.
+                    switch near.path.flatMap({ relationships["\(near.type).\($0)"]?.deleteRule }) ?? .nullify {
+                    case .nullify:
+                        break
+                    case .deny:
+                        throw Error(code: SQLITE_CONSTRAINT, message: "\(near.name) still holds \(far.type) \(far.id), so \(near.type) \(current.id.text) cannot be deleted.")
+                    case .cascade:
+                        guard let id = JSONRepresentation(text: far.id) else { continue }
+                        let target = Row.ID(type: far.type, id: id, zone: zone)
+                        if !deleted.contains(target) { deleted.append(target) }
+                    }
+                }
+            }
             draft(of: type, id: id, in: zone).ours = nil
+            for other in deleted.dropFirst() {
+                draft(for: other).ours = nil
+            }
+            for link in links.values {
+                draft(for: Row.ID(type: String(describing: Relationship.Reference.self), id: link.id, zone: zone)).ours = nil
+            }
             return value
         }
 
@@ -199,10 +236,16 @@ extension Database {
             )
         }
 
-        /// Every link touching the value `id`: its saved links as its drafted links change them.
+        /// Every link touching the value `id`, from its own properties or as a pointer's target: its saved links as its
+        /// drafted links change them.
         func links(of id: Row.ID) throws(Error) -> [Relationship.Reference] {
             let type: String = String(describing: Relationship.Reference.self)
-            let saved: [Relationship.Reference] = try database.linkInfo(for: id)[.links] as? [Relationship.Reference] ?? []
+            var saved: [Relationship.Reference] = try database.linkInfo(for: id)[.links] as? [Relationship.Reference] ?? []
+            // A pointer's target has no property naming the link, so it is found by the target's path alone.
+            let pointed = JSONRepresentation(identifier: Relationship.Reference.Path(type: id.type, path: nil, id: id.id))
+            for row in try database.rows(of: type, where: .comparison(["target"], .equal, pointed), in: id.zone) {
+                if let link = row.json.flatMap({ try? JSONDecoder().decode(Relationship.Reference.self, from: $0) }) { saved.append(link) }
+            }
             var links: [Relationship.Reference] = saved.filter { drafts[Row.ID(type: type, id: $0.id, zone: id.zone)] == nil }
             for (key, draft) in drafts where key.type == type && key.zone == id.zone {
                 guard let link = draft.ours.flatMap({ try? $0.decode(Relationship.Reference.self) }),
@@ -212,17 +255,24 @@ extension Database {
             return links
         }
 
-        /// The draft of the value of `type` with `id` in `zone`, opened from its saved value when there is none yet.
-        ///
-        /// The base is the saved value as `type` decodes and encodes it, so a value inserted unchanged equals it, or the
-        /// saved JSON itself when `type` cannot read it, so deleting it is still a change. A read that fails opens the
-        /// draft with no base, which saves ours merged onto whatever is saved then.
+        /// The draft of the value of `type` with `id` in `zone`, opened from its saved value as `type` decodes and
+        /// encodes it, so a value inserted unchanged equals its base.
         private func draft<T: Codable & Identifiable>(of type: T.Type, id: T.ID, in zone: Server.Zone) -> Draft where T.ID: Codable & Sendable {
             let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
+            return draft(for: identifier) { saved in
+                database.decode(type, from: saved, id: identifier, userInfo: [:]).flatMap { Row($0, zone: zone).json.flatMap(JSONRepresentation.init(data:)) }
+            }
+        }
+
+        /// The draft of the value `identifier`, opened from its saved value when there is none yet.
+        ///
+        /// The base is the saved JSON as `read` gives it, or the saved JSON itself when `read` gives `nil`, as when its
+        /// type cannot read it, so deleting it is still a change. A read that fails opens the draft with no base, which
+        /// saves ours merged onto whatever is saved then.
+        private func draft(for identifier: Row.ID, reading read: (Data) -> JSONRepresentation? = { _ in nil }) -> Draft {
             if let draft: Draft = drafts[identifier] { return draft }
             let saved: Data? = (try? database.rows(where: "id = ?", [identifier.text]))?.first?.json
-            let read: T? = saved.flatMap { database.decode(type, from: $0, id: identifier, userInfo: [:]) }
-            let draft = Draft(base: read.flatMap { Row($0, zone: zone).json.flatMap(JSONRepresentation.init(data:)) } ?? saved.flatMap(JSONRepresentation.init(data:)))
+            let draft = Draft(base: saved.flatMap { read($0) ?? JSONRepresentation(data: $0) })
             drafts[identifier] = draft
             return draft
         }
