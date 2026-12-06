@@ -56,8 +56,8 @@ public final class Database<Server: SyncableServer>: Sendable {
     /// `AnyReference`, a name the database keeps for the links it registers itself.
     ///
     /// Relationships are paired here: each `@Relationship(source:)` with the declaring side it names, which must target
-    /// its type and be answered only once, and each delete rule checked against the two shapes. Any mismatch throws,
-    /// and so does a `@Relationship` below a type's top level.
+    /// its type and be answered exactly once, and each delete rule checked against the two shapes. Any mismatch throws,
+    /// and so does a `@Relationship` or `@Reference` below a type's top level.
     public init(for types: [any Codable.Type], server: Server, file: URL?) throws(Error) {
         if let reserved = types.first(where: { String(describing: $0) == AnyReference.typeName }) {
             throw DatabaseError(code: SQLITE_MISUSE, message: "\(String(reflecting: reserved)) is named \(AnyReference.typeName), which the database keeps for relationships.")

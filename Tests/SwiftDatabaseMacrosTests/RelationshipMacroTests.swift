@@ -4,9 +4,13 @@ import SwiftSyntaxMacroExpansion
 import SwiftSyntaxMacrosGenericTestSupport
 import Testing
 
-/// What `@Relationship` writes, and what it refuses.
+/// What `@Relationship`, `@Reference` and `@References` write, and what they refuse.
 struct RelationshipMacroTests {
-    let macros: [String: MacroSpec] = ["Relationship": MacroSpec(type: RelationshipMacro.self)]
+    let macros: [String: MacroSpec] = [
+        "Relationship": MacroSpec(type: RelationshipMacro.self),
+        "Reference": MacroSpec(type: RelationshipMacro.self),
+        "References": MacroSpec(type: RelationshipMacro.self),
+    ]
 
     func expect(_ source: String, expands expanded: String, diagnostics: [DiagnosticSpec] = [], sourceLocation: Testing.SourceLocation = #_sourceLocation) {
         assertMacroExpansion(source, expandedSource: expanded, diagnostics: diagnostics, macroSpecs: macros, indentationWidth: .spaces(4)) { failure in
@@ -39,6 +43,9 @@ struct RelationshipMacroTests {
                     }
                     static var isMany: Bool {
                         true
+                    }
+                    static var isReference: Bool {
+                        false
                     }
                     static var deleteRule: Relationship.DeleteRule {
                         .cascade
@@ -81,6 +88,9 @@ struct RelationshipMacroTests {
                         static var isMany: Bool {
                             false
                         }
+                        static var isReference: Bool {
+                            false
+                        }
                         static var deleteRule: Relationship.DeleteRule {
                             .nullify
                         }
@@ -120,11 +130,55 @@ struct RelationshipMacroTests {
                     static var isMany: Bool {
                         true
                     }
+                    static var isReference: Bool {
+                        false
+                    }
                     static var deleteRule: Relationship.DeleteRule {
                         .nullify
                     }
                     static var source: String? {
                         "self"
+                    }
+                }
+            }
+            """
+        )
+    }
+
+    @Test func aBareReference() {
+        expect(
+            """
+            struct Album {
+                @Reference var cover: Reference<Photo>?
+            }
+            """,
+            expands: """
+            struct Album {
+                var cover: Reference<Photo>? {
+                    get {
+                        _cover.references.first
+                    }
+                }
+
+                private var _cover = _RelationshipStorage<_Relationship_cover>()
+
+                private enum _Relationship_cover: _RelationshipDescription {
+                    typealias Holder = Album
+                    typealias Target = Photo
+                    static var name: String {
+                        "cover"
+                    }
+                    static var isMany: Bool {
+                        false
+                    }
+                    static var isReference: Bool {
+                        true
+                    }
+                    static var deleteRule: Relationship.DeleteRule {
+                        .nullify
+                    }
+                    static var source: String? {
+                        nil
                     }
                 }
             }
@@ -143,12 +197,14 @@ struct RelationshipMacroTests {
             }
             """
         for (attribute, message) in [
-            ("@Relationship(target: Folder.self)", "@Relationship's target is Tag.self, the type its property points at."),
+            ("@Relationship(target: Folder.self)", "@Relationship points at Tag, so its target: is Tag.self."),
+            ("@References(to: Folder.self)", "@References points at Tag, so its to: is Tag.self."),
             ("@Relationship(target: Tag.self, deleteRule: rule)", "@Relationship's deleteRule is .nullify, .cascade or .deny."),
+            ("@References(deleteRule: .cascade)", "@References cannot cascade, since others may hold the same values. Its deleteRule is .nullify or .deny."),
             ("@Relationship(source: \\Folder.notes)", "@Relationship's source is a key path to a property of Tag, such as \\Tag.items, or \\Tag.self for its own other side."),
             ("@Relationship(source: \\Tag.notes.first)", "@Relationship's source is a key path to a property of Tag, such as \\Tag.items, or \\Tag.self for its own other side."),
-            ("@Relationship(inverse: \\Tag.notes)", "@Relationship takes target: or source:, such as @Relationship(target: Tag.self)."),
-            ("@Relationship", "@Relationship takes target: or source:, such as @Relationship(target: Tag.self)."),
+            ("@Relationship(inverse: \\Tag.notes)", "@Relationship takes no inverse:."),
+            ("@Reference", "@Reference holds one value, as Reference<Tag>?. Use @References for many."),
         ] {
             expect(
                 """

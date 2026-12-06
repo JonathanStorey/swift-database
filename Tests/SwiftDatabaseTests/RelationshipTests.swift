@@ -2,7 +2,8 @@ import CSQLite
 @testable import SwiftDatabase
 import Testing
 
-/// How the database pairs each `@Relationship(source:)` with the side it answers, and checks delete rules, when it opens.
+/// How the database pairs each `@Relationship(source:)` with the side it answers, keeps references unpaired, and checks
+/// delete rules, when it opens.
 struct RelationshipTests {
     typealias Note = ReferenceTests.Note
     typealias Tag = ReferenceTests.Tag
@@ -14,13 +15,13 @@ struct RelationshipTests {
 
     struct Album: Codable, Identifiable {
         var id: Int
-        @Relationship(target: Photo.self) var cover: Reference<Photo>?
-        @Relationship(target: Photo.self) var photos: [Reference<Photo>]
+        @Reference var cover: Reference<Photo>?
+        @References(to: Photo.self) var photos: [Reference<Photo>]
     }
 
     struct Person: Codable, Identifiable {
         var id: Int
-        @Relationship(target: Passport.self, deleteRule: .cascade) var passport: Reference<Passport>?
+        @Relationship(deleteRule: .cascade) var passport: Reference<Passport>?
         @Relationship(source: \Person.self) var friends: [Reference<Person>]
     }
 
@@ -37,7 +38,7 @@ struct RelationshipTests {
 
     struct Employee: Codable, Identifiable {
         var id: Int
-        @Relationship(target: Employee.self) var manager: Reference<Employee>?
+        @Reference(to: Employee.self) var manager: Reference<Employee>?
     }
 
     struct User: Codable, Identifiable {
@@ -54,8 +55,8 @@ struct RelationshipTests {
 
     struct Message: Codable, Identifiable {
         var id: Int
-        @Relationship(target: Member.self) var sender: Reference<Member>?
-        @Relationship(target: Member.self) var recipients: [Reference<Member>]
+        @Reference var sender: Reference<Member>?
+        @Relationship var recipients: [Reference<Member>]
     }
 
     struct Member: Codable, Identifiable {
@@ -87,7 +88,7 @@ struct RelationshipTests {
 
     struct Playlist: Codable, Identifiable {
         var id: Int
-        @Relationship(target: Song.self, deleteRule: .deny) var songs: [Reference<Song>]
+        @References(deleteRule: .deny) var songs: [Reference<Song>]
     }
 
     struct Song: Codable, Identifiable {
@@ -96,7 +97,22 @@ struct RelationshipTests {
 
     struct Record: Codable, Identifiable {
         var id: Int
-        @Relationship(target: Song.self, deleteRule: .deny) var song: Reference<Song>?
+        @Relationship(deleteRule: .deny) var disc: Reference<Disc>?
+    }
+
+    struct Disc: Codable, Identifiable {
+        var id: Int
+        @Relationship(source: \Record.disc) var records: [Reference<Record>]
+    }
+
+    struct Poster: Codable, Identifiable {
+        var id: Int
+        @Reference var frame: Reference<Frame>?
+    }
+
+    struct Frame: Codable, Identifiable {
+        var id: Int
+        @Relationship(source: \Poster.frame) var poster: Reference<Poster>?
     }
 
     struct Lost: Codable, Identifiable {
@@ -143,7 +159,7 @@ struct RelationshipTests {
 
     struct Gallery: Codable, Identifiable {
         var id: Int
-        @Relationship(target: Photo.self, deleteRule: .cascade) var photos: [Reference<Photo>]
+        @Relationship var photos: [Reference<Photo>]
     }
 
     struct Student: Codable, Identifiable {
@@ -168,7 +184,7 @@ struct RelationshipTests {
 
     struct Outer: Codable, Identifiable {
         struct Inner: Codable {
-            @Relationship(target: Photo.self) var photo: Reference<Photo>?
+            @Reference var photo: Reference<Photo>?
         }
 
         var id: Int
@@ -232,10 +248,11 @@ struct RelationshipTests {
         ], "A pointer sits beside a pair to the same target.")
     }
 
-    @Test func aTargetNothingAnswersIsAPointer() throws {
+    @Test func aReferenceIsAPointer() throws {
         #expect(try pairs([Album.self, Photo.self]) == ["Album.cover": "Photo nil toOne", "Album.photos": "Photo nil toMany"])
         #expect(try pairs([Album.self]) == ["Album.cover": "Photo nil toOne", "Album.photos": "Photo nil toMany"], "An unregistered target answers nothing.")
         #expect(try pairs([Employee.self]) == ["Employee.manager": "Employee nil toOne"], "A reference to its own type points one way.")
+        #expect(throws: Never.self, "Nothing need answer a reference.") { try LocalDatabase(for: [Poster.self], file: nil) }
     }
 
     @Test func denyFitsAHolderOfMany() throws {
@@ -257,28 +274,34 @@ struct RelationshipTests {
         let twice = refusal([Fan.self, Band.self])
         #expect(twice?.message == "Band.fans is answered by both Fan.follows and Fan.likes. Only one property can answer it.")
 
+        let reference = refusal([Frame.self, Poster.self])
+        #expect(reference?.message == "Frame.poster answers Poster.frame, but Poster.frame is a reference, which nothing answers. Declare it with @Relationship instead.")
+
         let itself = refusal([Mirror.self, Photo.self])
         #expect(itself?.message == "Mirror.photo answers itself, but it points at Photo, not Mirror.")
     }
 
-    @Test func aDeleteRuleThatDoesNotFitFailsTheOpen() {
-        let pointer = refusal([Gallery.self, Photo.self])
-        #expect(pointer?.code == SQLITE_MISUSE)
-        #expect(pointer?.message == "Gallery.photos cascades, but nothing answers it, so each Photo may belong to others. Only a relationship whose source holds one can cascade.")
+    @Test func aRelationshipNothingAnswersFailsTheOpen() {
+        let unanswered = refusal([Gallery.self, Photo.self])
+        #expect(unanswered?.code == SQLITE_MISUSE)
+        #expect(unanswered?.message == "Gallery.photos is a relationship, but nothing answers it. Answer it on Photo with @Relationship(source: \\Gallery.photos), or make it @References.")
+        #expect(refusal([Message.self])?.message == "Message.recipients is a relationship, but nothing answers it. Answer it on Member with @Relationship(source: \\Message.recipients), or make it @References.", "An unregistered type answers nothing.")
+    }
 
+    @Test func aDeleteRuleThatDoesNotFitFailsTheOpen() {
         let shared = refusal([Student.self, Course.self])
         #expect(shared?.message == "Student.courses cascades, but Course.students holds many, so each Course may belong to others. Only a relationship whose source holds one can cascade.")
 
         let parent = refusal([Page.self, Chapter.self])
         #expect(parent?.message == "Page.chapter cascades, but Chapter.pages holds many, so each Chapter may belong to others. Only a relationship whose source holds one can cascade.")
 
-        let one = refusal([Record.self, Song.self])
-        #expect(one?.message == "Record.song denies, but it holds one Song that others may hold too. Only a relationship holding many, or a one-to-one, can deny.")
+        let one = refusal([Record.self, Disc.self])
+        #expect(one?.message == "Record.disc denies, but it holds one Disc that others may hold too. Only a relationship holding many, or a one-to-one, can deny.")
     }
 
     @Test func aRelationshipBelowTheTopLevelFailsTheOpen() {
         let error = refusal([Outer.self, Photo.self])
         #expect(error?.code == SQLITE_MISUSE)
-        #expect(error?.message == "Outer has a @Relationship below its top level. Only a top-level property can hold one.")
+        #expect(error?.message == "Outer has a @Relationship or @Reference below its top level. Only a top-level property can hold one.")
     }
 }

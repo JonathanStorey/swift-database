@@ -3,9 +3,9 @@ import Foundation
 import Testing
 import Versioning
 
-/// `@Relationship` properties and their references, which read links and leave the JSON as it is.
+/// `@Relationship` and `@References` properties and their references, which read links and leave the JSON as it is.
 struct ReferenceTests {
-    // The database pairs Note.tags with Tag.notes and Note.folder with Folder.notes, and Note.related with itself.
+    // The database pairs Note.tags with Tag.notes and Note.folder with Folder.notes. Note.related is a pointer.
     struct Folder: Codable, Identifiable {
         var id: String
         @Relationship(target: Note.self, deleteRule: .cascade) var notes: [Reference<Note>]
@@ -21,8 +21,8 @@ struct ReferenceTests {
     struct Note: Codable, Hashable, Identifiable {
         var id: String
         @Relationship(source: \Folder.notes) var folder: Reference<Folder>?
-        @Relationship(target: Tag.self) var tags: [Reference<Tag>]
-        @Relationship(target: Note.self) var related: [Reference<Note>]
+        @Relationship var tags: [Reference<Tag>]
+        @References var related: [Reference<Note>]
         init(id: String) { self.id = id }
     }
 
@@ -63,7 +63,7 @@ struct ReferenceTests {
         for expected in [
             #""_folder":{"x-relationship":"Note.folder: Reference<Folder>?","x-source":"notes"}"#,
             #""_tags":{"x-relationship":"Note.tags: [Reference<Tag>]"}"#,
-            #""_related":{"x-relationship":"Note.related: [Reference<Note>]"}"#,
+            #""_related":{"x-reference":"Note.related: [Reference<Note>]"}"#,
             #""required":["id"]"#,
         ] {
             #expect(note.contains(expected), "\(expected) in \(note)")
