@@ -35,9 +35,16 @@ extension Database {
     public func fetch<T: Codable & Identifiable>(
         _ type: T.Type, where predicate: Predicate<T>? = nil, sortBy: [SortDescriptor<T>] = [], offset: Int = 0, limit: Int? = nil, in zone: Server.Zone
     ) throws(Error) -> [T] where T.ID: Codable & Sendable {
+        try fetch(type, where: predicate, sortBy: sortBy, offset: offset, limit: limit, excluding: [], in: zone)
+    }
+
+    /// The values the public `fetch` returns, leaving out each value whose id is in `excluded`, as a context's drafts.
+    func fetch<T: Codable & Identifiable>(
+        _ type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], offset: Int, limit: Int?, excluding excluded: Set<Row.ID>, in zone: Server.Zone
+    ) throws(Error) -> [T] where T.ID: Codable & Sendable {
         let name: String = String(describing: type)
         var arguments: [(any Sendable)?] = []
-        let (condition, isFiltered) = self.condition(of: name, where: predicate, in: zone, arguments: &arguments)
+        let (condition, isFiltered) = self.condition(of: name, where: predicate, excluding: excluded, in: zone, arguments: &arguments)
         // Every term must translate, or Swift sorts it all.
         let terms: [String?] = sortBy.map { $0.sql(on: #""values".value"#, schema: schemas[name]) }
         let isSorted: Bool = !terms.contains(nil)
@@ -62,20 +69,33 @@ extension Database {
 
     /// How many values of `type` in `zone` `predicate` accepts, as `ModelContext.fetchCount(_:)`.
     public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil, in zone: Server.Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
+        try count(type, where: predicate, excluding: [], in: zone)
+    }
+
+    /// The count the public `count` returns, leaving out each value whose id is in `excluded`, as a context's drafts.
+    func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?, excluding excluded: Set<Row.ID>, in zone: Server.Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
         var arguments: [(any Sendable)?] = []
-        let (condition, isFiltered) = self.condition(of: String(describing: type), where: predicate, in: zone, arguments: &arguments)
-        guard isFiltered else { return try fetch(type, where: predicate, in: zone).count }
+        let (condition, isFiltered) = self.condition(of: String(describing: type), where: predicate, excluding: excluded, in: zone, arguments: &arguments)
+        guard isFiltered else {
+            return try fetch(type, where: predicate, sortBy: [], offset: 0, limit: nil, excluding: excluded, in: zone).count
+        }
         return try execute(#"SELECT count(*) FROM "values" WHERE \#(condition)"#, arguments).first?.first.flatMap { ($0 as? String).flatMap(Int.init) } ?? 0
     }
 
-    /// The SQL condition selecting the stored values of type `name` in `zone` that `predicate` accepts, binding its
-    /// constants onto `arguments`, and whether it holds the whole predicate. Without it, it selects every value of the
-    /// type in the zone, and Swift filters them.
-    private func condition<T: Decodable>(of name: String, where predicate: Predicate<T>?, in zone: Server.Zone, arguments: inout [(any Sendable)?]) -> (String, isFiltered: Bool) {
+    /// The SQL condition selecting the stored values of type `name` in `zone`, but not `excluded`, that `predicate`
+    /// accepts, binding its constants onto `arguments`, and whether it holds the whole predicate. Without it, it
+    /// selects every value of the type in the zone, and Swift filters them.
+    private func condition<T: Decodable>(
+        of name: String, where predicate: Predicate<T>?, excluding excluded: Set<Row.ID>, in zone: Server.Zone, arguments: inout [(any Sendable)?]
+    ) -> (String, isFiltered: Bool) {
         let (zoneCondition, zoneArguments) = Self.condition(for: zone)
         arguments += zoneArguments
         // The type is written out, not bound, so a partial index on one type, such as the links' own, applies.
-        let condition: String = "id ->> '$.type' = \(name.sqlLiteral) AND \(zoneCondition) AND value IS NOT NULL"
+        var condition: String = "id ->> '$.type' = \(name.sqlLiteral) AND \(zoneCondition) AND value IS NOT NULL"
+        if !excluded.isEmpty {
+            condition += " AND id NOT IN (SELECT value FROM json_each(?))"
+            arguments.append(JSONRepresentation.array(excluded.map { .string($0.text) }).storedText)
+        }
         guard let predicate else { return (condition, true) }
         var filterArguments: [(any Sendable)?] = []
         guard let filter: String = JSONFilter(predicate)?.sql(on: #""values".value"#, schema: schemas[name], arguments: &filterArguments) else {

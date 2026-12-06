@@ -220,6 +220,18 @@ extension Database where Server.Zone: ExpressibleByNilLiteral {
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
         try fetch(type, id: id, in: nil)
     }
+
+    /// The values of `type` in the default zone that `predicate` accepts, sorted and sliced.
+    public func fetch<T: Codable & Identifiable>(
+        _ type: T.Type, where predicate: Predicate<T>? = nil, sortBy: [SortDescriptor<T>] = [], offset: Int = 0, limit: Int? = nil
+    ) throws(Error) -> [T] where T.ID: Codable & Sendable {
+        try fetch(type, where: predicate, sortBy: sortBy, offset: offset, limit: limit, in: nil)
+    }
+
+    /// How many values of `type` in the default zone `predicate` accepts.
+    public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil) throws(Error) -> Int where T.ID: Codable & Sendable {
+        try count(type, where: predicate, in: nil)
+    }
 }
 
 extension Database.Batch where Server.Zone: ExpressibleByNilLiteral {

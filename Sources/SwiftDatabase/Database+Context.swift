@@ -175,6 +175,33 @@ extension Database {
             draft(of: Relationship.Reference.self, id: try link(target, holder, at: keyPath, in: zone).link.id, in: zone).ours = nil
         }
 
+        /// The values of `type` in `zone` that `predicate` accepts, sorted by `sortBy`, past the first `offset`, and at
+        /// most `limit` of them, as this context has them, as `ModelContext.fetch(_:)`.
+        ///
+        /// The answer is exactly what `Database.fetch` would give if every draft were saved: the database answers for
+        /// every value this context has not touched, and each drafted value, or value with a drafted link, is read from
+        /// the context and tested in Swift.
+        public func fetch<T: Codable & Identifiable>(
+            _ type: T.Type, where predicate: Predicate<T>? = nil, sortBy: [SortDescriptor<T>] = [], offset: Int = 0, limit: Int? = nil, in zone: Server.Zone
+        ) throws(Error) -> [T] where T.ID: Codable & Sendable {
+            let drafted: Set<Row.ID> = draftedIDs(of: String(describing: type), in: zone)
+            var values: [T] = try database.fetch(type, where: predicate, sortBy: sortBy, offset: 0, limit: limit.map { $0 + offset }, excluding: drafted, in: zone)
+            guard !drafted.isEmpty else { return Array(values.dropFirst(offset)) }
+            values += try draftedValues(of: type, at: drafted, where: predicate, in: zone)
+            // In id order first, so values that sort the same keep it, as the database's do.
+            values = values
+                .sorted { Row.ID(type: String(describing: type), id: $0.id, zone: zone).text < Row.ID(type: String(describing: type), id: $1.id, zone: zone).text }
+                .sorted(using: sortBy)
+            return Array(values.dropFirst(offset).prefix(limit ?? .max))
+        }
+
+        /// How many values of `type` in `zone` `predicate` accepts, as this context has them, as
+        /// `ModelContext.fetchCount(_:)`.
+        public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil, in zone: Server.Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
+            let drafted: Set<Row.ID> = draftedIDs(of: String(describing: type), in: zone)
+            return try database.count(type, where: predicate, excluding: drafted, in: zone) + draftedValues(of: type, at: drafted, where: predicate, in: zone).count
+        }
+
         /// Whether `save()` has anything to write, as `ModelContext.hasChanges`.
         ///
         /// A draft put back as it was saved, such as a value inserted unchanged, is not a change.
@@ -237,6 +264,38 @@ extension Database {
             } catch {
                 database.log("links of a deleted value not deleted: \(error)")
             }
+        }
+
+        /// The ids of each value of type `name` in `zone` that this context drafted, or whose links it drafted, so a query
+        /// reads it here rather than in the database. Reading them observes the drafts and the database's revision.
+        private func draftedIDs(of name: String, in zone: Server.Zone) -> Set<Row.ID> {
+            _ = revision
+            let linkType: String = String(describing: Relationship.Reference.self)
+            var ids: Set<Row.ID> = []
+            for (id, draft) in drafts where id.zone == zone {
+                if id.type == name {
+                    ids.insert(id)
+                } else if id.type == linkType, let link = (draft.ours ?? draft.base).flatMap({ try? $0.decode(Relationship.Reference.self) }) {
+                    for end in [link.source, link.target] where end.type == name {
+                        if let value = JSONRepresentation(text: end.id) { ids.insert(Row.ID(type: name, id: value, zone: zone)) }
+                    }
+                }
+            }
+            return ids
+        }
+
+        /// The values at `ids` as this context has them that `predicate` accepts, leaving out deleted ones.
+        private func draftedValues<T: Codable & Identifiable>(of type: T.Type, at ids: Set<Row.ID>, where predicate: Predicate<T>?, in zone: Server.Zone) throws(Error) -> [T] where T.ID: Codable & Sendable {
+            var values: [T] = []
+            for id in ids {
+                guard let key: T.ID = try? id.id.decode(T.ID.self), let value: T = try fetch(type, id: key, in: zone) else { continue }
+                do {
+                    if try predicate?.evaluate(value) ?? true { values.append(value) }
+                } catch {
+                    throw Error(code: SQLITE_ERROR, message: "\(String(describing: predicate)) failed: \(error)")
+                }
+            }
+            return values
         }
 
         /// Links `target` into the relationship at `keyPath` of `holder`, as the public overloads describe.
@@ -376,6 +435,18 @@ extension Database.Context where Server.Zone: ExpressibleByNilLiteral {
     /// The draft or saved value of `type` with `id` in the default zone.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Database.Error) -> T? where T.ID: Codable & Sendable {
         try fetch(type, id: id, in: nil)
+    }
+
+    /// The values of `type` in the default zone that `predicate` accepts, sorted and sliced, as this context has them.
+    public func fetch<T: Codable & Identifiable>(
+        _ type: T.Type, where predicate: Predicate<T>? = nil, sortBy: [SortDescriptor<T>] = [], offset: Int = 0, limit: Int? = nil
+    ) throws(Database.Error) -> [T] where T.ID: Codable & Sendable {
+        try fetch(type, where: predicate, sortBy: sortBy, offset: offset, limit: limit, in: nil)
+    }
+
+    /// How many values of `type` in the default zone `predicate` accepts, as this context has them.
+    public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil) throws(Database.Error) -> Int where T.ID: Codable & Sendable {
+        try count(type, where: predicate, in: nil)
     }
 
     /// Links `target` into the relationship at `keyPath` of `holder` in the default zone.

@@ -553,3 +553,70 @@ struct ContextFollowTests {
         database.waitForObservers()
     }
 }
+
+/// Queries in a context: the database's answer with the drafts laid over it, exactly as if they were saved.
+@MainActor
+struct ContextQueryTests {
+    func context() throws -> LocalDatabase.Context {
+        let context = try LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
+        try context.database.transaction { batch in
+            for (id, title) in zip(1...9, ["e", "b", "h", "a", "i", "c", "g", "d", "f"]) { batch.insert(Note(id: "\(id)", title: title)) }
+        }
+        return context
+    }
+
+    @Test func draftsShowInQueries() throws {
+        let context = try context()
+        context.insert(Note(id: "10", title: "bb"))
+        context.insert(Note(id: "4", title: "z"))
+        try context.delete(Note.self, id: "2")
+        let sort = [SortDescriptor(\Note.title, comparator: .lexical)]
+        #expect(try context.fetch(Note.self, sortBy: sort).map(\.title) == ["bb", "c", "d", "e", "f", "g", "h", "i", "z"])
+        #expect(try context.fetch(Note.self, where: #Predicate { $0.title < "d" }, sortBy: sort).map(\.title) == ["bb", "c"])
+        #expect(try context.count(Note.self) == 9)
+        #expect(try context.count(Note.self, where: #Predicate { $0.title > "g" }) == 3)
+        #expect(try context.database.count(Note.self) == 9, "The database itself is unchanged.")
+    }
+
+    @Test func pagingMatchesSwiftOverTheDraftedValues() throws {
+        let context = try context()
+        context.insert(Note(id: "10", title: "a"))
+        context.insert(Note(id: "5", title: "a"))
+        try context.delete(Note.self, id: "8")
+        let all: [Note] = try (1...10).compactMap { try context.fetch(Note.self, id: "\($0)") }
+            .sorted { LocalDatabase.Row.ID(type: "Note", id: $0.id, zone: nil).text < LocalDatabase.Row.ID(type: "Note", id: $1.id, zone: nil).text }
+        for sort in [[], [SortDescriptor(\Note.title)], [SortDescriptor(\Note.title, order: .reverse)]] {
+            for offset in 0..<6 {
+                let expected: [String] = Array(all.sorted(using: sort).dropFirst(offset).prefix(3)).map(\.id)
+                #expect(try context.fetch(Note.self, sortBy: sort, offset: offset, limit: 3).map(\.id) == expected, "\(sort.map(\.order)) from \(offset)")
+            }
+        }
+    }
+
+    @Test func aDraftedLinkChangesARelationshipQuery() throws {
+        typealias Note = ReferenceTests.Note
+        typealias Tag = ReferenceTests.Tag
+        let context = try LocalDatabase.Context(try LocalDatabase(for: [Note.self, Tag.self, ReferenceTests.Folder.self], file: nil))
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.save()
+        let one = 1, two = 2
+        try context.insert(Tag(id: 2), into: Note(id: "n2"), at: \.tags)
+        try context.remove(Tag(id: 1), from: Note(id: "n1"), at: \.tags)
+        #expect(try context.fetch(Note.self, where: #Predicate { $0.tags.contains { tag in tag.id == two } }).map(\.id) == ["n2"])
+        #expect(try context.fetch(Note.self, where: #Predicate { $0.tags.contains { tag in tag.id == one } }).isEmpty)
+        #expect(try context.database.fetch(Note.self, where: #Predicate { $0.tags.contains { tag in tag.id == one } }).map(\.id) == ["n1"])
+    }
+
+    @Test func aQueryIsObserved() throws {
+        let context = try context()
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = try? context.fetch(Note.self, where: #Predicate { $0.title < "c" })
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        context.insert(Note(id: "4", title: "y"))
+        let didChange: Bool = changed.withLock { $0 }
+        #expect(didChange)
+    }
+}
