@@ -117,19 +117,9 @@ extension Database {
                     var json: Data? = row.json
                     // Merged under the lock, so nothing saved between the read and this write is lost.
                     if let data = row.json, let ours = JSONRepresentation(object: data),
-                       let current = try connection.stored(row.id.text)?.current, current != .null, current != base {
-                        let type: String = row.id.type
-                        var strategy = merges[type] ?? DefaultMerge<JSONRepresentation>(using: nil)
-                        strategy.favoring = .ours
-                        // Assets merge by their files, as a server's merge does, and `store` adopts the merged files.
-                        let resolved = (ours: resolvingAssets(in: ours, type: type), theirs: resolvingAssets(in: current, type: type))
-                        let merged: JSONRepresentation?
-                        if let base {
-                            merged = try? strategy.merge(base: resolvingAssets(in: base, type: type), ours: resolved.ours, theirs: resolved.theirs)
-                        } else {
-                            merged = try? strategy.merge(ours: resolved.ours, theirs: resolved.theirs)
-                        }
-                        if let text = merged?.storedText { json = Data(text.utf8) }
+                       let current = try connection.stored(row.id.text)?.current, current != .null, current != base,
+                       let text = merging(ours, from: base, onto: current, type: row.id.type)?.storedText {
+                        json = Data(text.utf8)
                     }
                     let edited = Row(id: row.id, json: json, tag: nil)
                     if let json {
@@ -148,6 +138,19 @@ extension Database {
                 }
             }
         }
+    }
+
+    /// `ours`, a value of `type` edited from `base`, merged onto `theirs`, what was saved since: ours wins where both
+    /// changed a key, theirs is kept elsewhere, and `Mergeable` values merge. Without a base, every key either holds
+    /// is merged. `nil` when they cannot merge.
+    ///
+    /// Assets merge by their files, as a server's merge does, and a save adopts the merged files.
+    func merging(_ ours: JSONRepresentation, from base: JSONRepresentation?, onto theirs: JSONRepresentation, type: String) -> JSONRepresentation? {
+        var strategy = merges[type] ?? DefaultMerge<JSONRepresentation>(using: nil)
+        strategy.favoring = .ours
+        let resolved = (ours: resolvingAssets(in: ours, type: type), theirs: resolvingAssets(in: theirs, type: type))
+        guard let base else { return try? strategy.merge(ours: resolved.ours, theirs: resolved.theirs) }
+        return try? strategy.merge(base: resolvingAssets(in: base, type: type), ours: resolved.ours, theirs: resolved.theirs)
     }
 
     /// Stores an app value, pending against the last synced value, and keeps the tag.

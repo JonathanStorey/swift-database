@@ -455,3 +455,101 @@ struct ContextDeleteRuleTests {
         #expect(try context.fetch(Note.self, id: "n1")?.tags.map(\.id) == [1])
     }
 }
+
+/// A context following what others save: drafts rebased, links left by deletions cleaned up, reads refreshed.
+@MainActor
+struct ContextFollowTests {
+    typealias Card = EditMergeTests.Card
+    typealias Folder = ReferenceTests.Folder
+    typealias Tag = ReferenceTests.Tag
+
+    /// Returns once `context` has followed a transaction past `revision`, which every test's save gives it.
+    func caughtUp(_ context: LocalDatabase.Context, past revision: Int) async {
+        context.database.waitForObservers()
+        for _ in 0..<10_000 where context.revision <= revision {
+            await Task.yield()
+        }
+    }
+
+    @Test func anUntouchedDraftTakesTheSavedValue() async throws {
+        let context = try LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
+        try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: Data([1]))])
+        context.insert(Note(id: "1", title: "A"))
+        let revision = context.revision
+        try context.database.save(server: [server(#"{"id":"1","title":"B"}"#, tag: Data([2]))])
+        await caughtUp(context, past: revision)
+        #expect(try context.fetch(Note.self, id: "1")?.title == "B")
+        #expect(!context.hasChanges)
+    }
+
+    @Test func aSaveBetweenAnEditAndItsSaveIsMerged() async throws {
+        let context = try LocalDatabase.Context(try LocalDatabase(for: [Card.self], file: nil))
+        try context.database.save(server: [server(#"{"id":"c1","title":"A","body":"B"}"#, type: "Card", tag: Data([1]))])
+        context.insert(Card(id: "c1", title: "Ours", body: "B"))
+        let revision = context.revision
+        try context.database.save(server: [server(#"{"id":"c1","title":"A","body":"Theirs"}"#, type: "Card", tag: Data([2]))])
+        await caughtUp(context, past: revision)
+        #expect(try context.fetch(Card.self, id: "c1") == Card(id: "c1", title: "Ours", body: "Theirs"), "Rebased while editing.")
+        #expect(context.hasChanges)
+        try context.save()
+        #expect(try context.database.fetch(Card.self, id: "c1") == Card(id: "c1", title: "Ours", body: "Theirs"))
+    }
+
+    @Test func anEditOfAValueDeletedElsewhereIsKept() async throws {
+        let context = try LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
+        try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: Data([1]))])
+        context.insert(Note(id: "1", title: "Edited"))
+        let revision = context.revision
+        try context.database.save(server: [removal("1")])
+        await caughtUp(context, past: revision)
+        #expect(try context.fetch(Note.self, id: "1")?.title == "Edited")
+        try context.save()
+        #expect(try context.database.fetch(Note.self, id: "1")?.title == "Edited", "Saved again as new.")
+    }
+
+    @Test func aValueDeletedElsewhereLeavesNoLinks() async throws {
+        let context = try LocalDatabase.Context(try LocalDatabase(for: [ReferenceTests.Note.self, Tag.self, Folder.self], file: nil))
+        try context.database.save(server: [server(#"{"id":"n1"}"#, tag: Data([1]))])
+        try context.insert(Tag(id: 1), into: ReferenceTests.Note(id: "n1"), at: \.tags)
+        try context.save()
+        let revision = context.revision
+        try context.database.save(server: [removal("n1")])
+        await caughtUp(context, past: revision)
+        context.database.waitForObservers()
+        #expect(try ContextLinkTests().savedLinks(in: context) == 0)
+        #expect(try context.fetch(Tag.self, id: 1)?.notes.isEmpty == true)
+        #expect(try context.database.fetch(Tag.self, id: 1) != nil, "A sync never cascades.")
+    }
+
+    @Test func aReadIsRefreshedWhenTheDatabaseChanges() async throws {
+        let context = try LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = try? context.fetch(Note.self, id: "1")
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        let revision = context.revision
+        try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: Data([1]))])
+        await caughtUp(context, past: revision)
+        let didChange: Bool = changed.withLock { $0 }
+        #expect(didChange)
+        #expect(try context.fetch(Note.self, id: "1")?.title == "A")
+    }
+
+    @Test func aReleasedContextStopsFollowing() async throws {
+        let database = try LocalDatabase(for: [Note.self], file: nil)
+        weak var released: LocalDatabase.Context?
+        do {
+            let context = try LocalDatabase.Context(database)
+            released = context
+            context.insert(Note(id: "1", title: "A"))
+            try context.save()
+        }
+        for _ in 0..<100 { await Task.yield() }
+        #expect(released == nil)
+        #expect(database.observers.withLock { $0.handlers.isEmpty })
+        try database.transaction { $0.insert(Note(id: "2", title: "B")) }
+        database.waitForObservers()
+    }
+}

@@ -26,14 +26,34 @@ extension Database {
         let relationships: [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule, isSource: Bool)]
         /// The draft of each value this context changed since it last saved or rolled back.
         var drafts: [Row.ID: Draft] = [:]
+        /// How many transactions the database has committed since this context began following it. Every read of a
+        /// saved value reads it, so a view showing one refreshes when the database changes.
+        var revision: Int = 0
+        /// Hands each committed transaction to the task following the database, until this context is released.
+        private let transactions: AsyncStream<Transaction>.Continuation
+        /// Keeps the database's handler that yields to `transactions`.
+        private let observer: Observer
 
-        /// A context on `database`.
+        /// A context on `database`, following each transaction it commits from then on.
         ///
         /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when a registered type's relationships do not pair, such as a
         ///   `from:` naming a property that does not point back.
         public init(_ database: Database) throws(Error) {
             relationships = try database.schemas.relationships()
             self.database = database
+            let (stream, transactions) = AsyncStream<Transaction>.makeStream()
+            self.transactions = transactions
+            observer = database.observe { transactions.yield($0) }
+            // Started on the main actor, in order, and ended by `deinit`, which finishes the stream.
+            Task { [weak self] in
+                for await transaction in stream {
+                    self?.follow(transaction)
+                }
+            }
+        }
+
+        deinit {
+            transactions.finish()
         }
 
         /// Opens or replaces the draft of `value` in `zone`, which `save()` writes as `Batch.insert` does.
@@ -102,6 +122,7 @@ extension Database {
         /// included.
         public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) throws(Error) -> T? where T.ID: Codable & Sendable {
             let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
+            _ = revision
             let json: Data?
             if let draft: Draft = drafts[identifier] {
                 json = draft.ours.map { Data($0.description.utf8) }
@@ -178,6 +199,44 @@ extension Database {
         /// Discards every draft, so reads show the saved values again, as `ModelContext.rollback()`.
         public func rollback() {
             drafts = [:]
+        }
+
+        /// Brings this context up to date with `transaction`, which the database committed.
+        ///
+        /// Each draft of a changed value is rebased onto what is saved now: an untouched draft takes the saved value,
+        /// an edit is merged onto it as `save()` would merge it, and an edit of a value deleted elsewhere is kept, to be
+        /// saved as new. A value deleted by anyone leaves its links behind, since a sync never cascades, so this
+        /// context deletes them, as its own change to send, and drops any draft of them.
+        func follow(_ transaction: Transaction) {
+            revision += 1
+            let linkType: String = String(describing: Relationship.Reference.self)
+            var dangling: [(link: Relationship.Reference, zone: Server.Zone)] = []
+            for id in transaction.ids {
+                guard let rows: [Row] = try? database.rows(where: "id = ?", [id.text]) else { continue }
+                let saved: JSONRepresentation? = rows.first?.json.flatMap(JSONRepresentation.init(data:))
+                if let draft: Draft = drafts[id], draft.base != saved {
+                    if draft.ours == draft.base {
+                        draft.ours = saved
+                    } else if let ours: JSONRepresentation = draft.ours, let saved {
+                        draft.ours = database.merging(ours, from: draft.base, onto: saved, type: id.type) ?? ours
+                    }
+                    draft.base = saved
+                }
+                if saved == nil, id.type != linkType, let links: [Relationship.Reference] = try? self.links(of: id) {
+                    dangling += links.map { (link: $0, zone: id.zone) }
+                }
+            }
+            guard !dangling.isEmpty else { return }
+            for (link, zone) in dangling {
+                drafts[Row.ID(type: linkType, id: link.id, zone: zone)] = nil
+            }
+            do {
+                try database.transaction { batch in
+                    for (link, zone) in dangling { batch.delete(link, in: zone) }
+                }
+            } catch {
+                database.log("links of a deleted value not deleted: \(error)")
+            }
         }
 
         /// Links `target` into the relationship at `keyPath` of `holder`, as the public overloads describe.
