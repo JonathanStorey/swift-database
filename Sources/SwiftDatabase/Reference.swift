@@ -1,7 +1,7 @@
 import Foundation
 
-/// A read-only link to one value of `Target`, held by an ``AnyReference`` row rather than inside its holder's JSON: the
-/// element of a `@Relationship`, `@Reference` or `@References` property.
+/// A read-only link to one value of `Target`, held by a ``Relationship/Reference`` row rather than inside its holder's
+/// JSON: the element of a `@Relationship`, `@Reference` or `@References` property.
 ///
 /// ```swift
 /// note.folder?.id     // Folder.ID
@@ -12,16 +12,16 @@ import Foundation
 /// made.
 public struct Reference<Target: Identifiable>: Identifiable, Hashable, Comparable where Target.ID: Decodable {
     /// The link this reference reads, so removing the reference deletes that row.
-    let anyReference: AnyReference
+    let link: Relationship.Reference
     /// The link's path that is not the holder's: the target's.
-    private let other: AnyReference.Path
+    private let other: Relationship.Reference.Path
 
     /// The reference from `holder` along `reference`, to its other path.
     ///
     /// - Throws: `DecodingError` when `holder` is not one of the link's paths, or the other path's id is not a
     ///   `Target.ID`.
-    init(_ reference: AnyReference, holder: AnyReference.Path) throws {
-        let other: AnyReference.Path
+    init(_ reference: Relationship.Reference, holder: Relationship.Reference.Path) throws {
+        let other: Relationship.Reference.Path
         if holder == reference.source {
             other = reference.target
         } else if holder == reference.target {
@@ -30,7 +30,7 @@ public struct Reference<Target: Identifiable>: Identifiable, Hashable, Comparabl
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "\(holder.name) is not a path in this link."))
         }
         _ = try JSONDecoder().decode(Target.ID.self, from: Data(other.id.utf8))
-        anyReference = reference
+        link = reference
         self.other = other
     }
 
@@ -54,7 +54,7 @@ extension Reference {
 
     /// The order the links were made in, then the targets' ids.
     public static func < (lhs: Self, rhs: Self) -> Bool {
-        let (left, right) = (lhs.anyReference.timestamp, rhs.anyReference.timestamp)
+        let (left, right) = (lhs.link.timestamp, rhs.link.timestamp)
         return left != right ? left < right : lhs.other.id < rhs.other.id
     }
 }

@@ -1,7 +1,7 @@
 import CSQLite
 public import Versioning
 
-/// Makes a property a read-only relationship to values of `target`, each link held by an ``AnyReference`` row rather
+/// Makes a property a read-only relationship to values of `target`, each link held by an ``Relationship/Reference`` row rather
 /// than inside the holder's JSON.
 ///
 /// ```swift
