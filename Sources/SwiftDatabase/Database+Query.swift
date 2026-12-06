@@ -259,8 +259,6 @@ private extension SortDescriptor where Compared: Decodable {
                 collation = " COLLATE SWIFT"
             } else if comparator == .lexical {
                 collation = " COLLATE LEXICAL"
-            } else if comparator == String.StandardComparator([], locale: .current) {
-                collation = " COLLATE LOCALIZED"
             } else if comparator == .localizedStandard {
                 collation = " COLLATE LOCALIZED_STANDARD"
             } else {
