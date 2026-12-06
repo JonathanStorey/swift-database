@@ -14,11 +14,11 @@ struct RelationshipMacroTests {
         }
     }
 
-    @Test func aToManyWithAnInverseAndARule() {
+    @Test func aToManyWithARule() {
         expect(
             """
             struct Note {
-                @Relationship(deleteRule: .cascade, inverse: \\Tag.notes) var tags: [Reference<Tag>]
+                @Relationship(deleteRule: .cascade) var tags: [Reference<Tag>]
             }
             """,
             expands: """
@@ -32,6 +32,7 @@ struct RelationshipMacroTests {
                 private var _tags = _RelationshipStorage<_Relationship_tags>()
 
                 private enum _Relationship_tags: _RelationshipDescription {
+                    typealias Holder = Note
                     typealias Target = Tag
                     static var name: String {
                         "tags"
@@ -39,14 +40,8 @@ struct RelationshipMacroTests {
                     static var isMany: Bool {
                         true
                     }
-                    static var inverse: String? {
-                        "notes"
-                    }
                     static var deleteRule: Relationship.DeleteRule {
                         .cascade
-                    }
-                    static func _checkInverse() {
-                        _relationshipInverse(\\Tag.notes, of: Note.self)
                     }
                 }
             }
@@ -54,18 +49,18 @@ struct RelationshipMacroTests {
         )
     }
 
-    @Test func aToOnePointerWithTheDefaultRule() {
+    @Test func aToOneInANestedClassWithTheDefaultRule() {
         expect(
             """
             extension Library {
-                struct Note {
+                final class Note {
                     @Relationship public var folder: Reference<Folder>?
                 }
             }
             """,
             expands: """
             extension Library {
-                struct Note {
+                final class Note {
                     public var folder: Reference<Folder>? {
                         get {
                             _folder.references.first
@@ -75,15 +70,13 @@ struct RelationshipMacroTests {
                     private var _folder = _RelationshipStorage<_Relationship_folder>()
 
                     private enum _Relationship_folder: _RelationshipDescription {
+                        typealias Holder = Note
                         typealias Target = Folder
                         static var name: String {
                             "folder"
                         }
                         static var isMany: Bool {
                             false
-                        }
-                        static var inverse: String? {
-                            nil
                         }
                         static var deleteRule: Relationship.DeleteRule {
                             .nullify
@@ -129,11 +122,11 @@ struct RelationshipMacroTests {
         )
     }
 
-    @Test func itRefusesAnInverseWithoutItsType() {
+    @Test func itRefusesAnInverse() {
         expect(
             """
             struct Note {
-                @Relationship(inverse: \\.notes) var tags: [Reference<Tag>]
+                @Relationship(inverse: \\Tag.notes) var tags: [Reference<Tag>]
             }
             """,
             expands: """
@@ -145,7 +138,23 @@ struct RelationshipMacroTests {
                 }
             }
             """,
-            diagnostics: [DiagnosticSpec(message: "@Relationship's inverse must name a type and one of its properties, such as \\Tag.notes.", line: 2, column: 5)]
+            diagnostics: [DiagnosticSpec(message: "@Relationship takes only deleteRule:.", line: 2, column: 5)]
+        )
+    }
+
+    @Test func itRefusesAPropertyOutsideAType() {
+        expect(
+            """
+            @Relationship var tags: [Reference<Tag>]
+            """,
+            expands: """
+            var tags: [Reference<Tag>] {
+                get {
+                    _tags.references
+                }
+            }
+            """,
+            diagnostics: [DiagnosticSpec(message: "@Relationship must be on a property of a struct, class or actor.", line: 1, column: 1)]
         )
     }
 }

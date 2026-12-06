@@ -5,7 +5,7 @@ import Versioning
 
 /// `@Relationship` properties and their references, which read links and leave the JSON as it is.
 struct ReferenceTests {
-    // Like SwiftData, only one side names the inverse: naming it on both makes each macro wait on the other.
+    // The database pairs Note.tags with Tag.notes and Note.folder with Folder.notes, and Note.related with itself.
     struct Folder: Codable, Identifiable {
         var id: String
         @Relationship var notes: [Reference<Note>]
@@ -20,16 +20,9 @@ struct ReferenceTests {
 
     struct Note: Codable, Hashable, Identifiable {
         var id: String
-        @Relationship(inverse: \Folder.notes) var folder: Reference<Folder>?
-        @Relationship(deleteRule: .cascade, inverse: \Tag.notes) var tags: [Reference<Tag>]
+        @Relationship var folder: Reference<Folder>?
+        @Relationship(deleteRule: .cascade) var tags: [Reference<Tag>]
         @Relationship var related: [Reference<Note>]
-        init(id: String) { self.id = id }
-    }
-
-    struct Person: Codable, Identifiable {
-        var id: String
-        @Relationship(inverse: \Person.mentees) var mentor: Reference<Person>?
-        @Relationship var mentees: [Reference<Person>]
         init(id: String) { self.id = id }
     }
 
@@ -65,28 +58,19 @@ struct ReferenceTests {
         #expect(decoded.tags.isEmpty)
     }
 
-    @Test func theSchemaRecordsEachRelationship() throws {
+    @Test func theSchemaRecordsEachRelationshipAsDeclared() throws {
         let note: String = try JSONSchema(for: Note.self).description
         for expected in [
-            #""_folder":{"x-inverse":"notes","x-reference":"Folder"}"#,
-            #""_tags":{"x-delete-rule":"cascade","x-inverse":"notes","x-references":"Tag"}"#,
-            #""_related":{"x-references":"Note"}"#,
+            #""_folder":{"x-relationship":"Note.folder: Reference<Folder>?"}"#,
+            #""_tags":{"x-delete-rule":"cascade","x-relationship":"Note.tags: [Reference<Tag>]"}"#,
+            #""_related":{"x-relationship":"Note.related: [Reference<Note>]"}"#,
             #""required":["id"]"#,
         ] {
             #expect(note.contains(expected), "\(expected) in \(note)")
         }
         #expect(!note.contains("nullify"), "The default rule is left out: \(note)")
-        #expect(try JSONSchema(for: Tag.self).description.contains(#""_notes":{"x-references":"Note"}"#), "The other side names nothing.")
-    }
-
-    @Test func aRelationshipToItsOwnTypePairsTwoProperties() throws {
-        let person: String = try JSONSchema(for: Person.self).description
-        for expected in [
-            #""_mentor":{"x-inverse":"mentees","x-reference":"Person"}"#,
-            #""_mentees":{"x-references":"Person"}"#,
-        ] {
-            #expect(person.contains(expected), "\(expected) in \(person)")
-        }
+        let tag: String = try JSONSchema(for: Tag.self).description
+        #expect(tag.contains(#""_notes":{"x-relationship":"Tag.notes: [Reference<Note>]"}"#), "\(tag)")
     }
 
     @Test func aHolderRoundTripsThroughTheDatabaseWithEmptyRelationships() throws {
