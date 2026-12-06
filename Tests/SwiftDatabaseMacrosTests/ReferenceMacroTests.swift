@@ -4,12 +4,11 @@ import SwiftSyntaxMacroExpansion
 import SwiftSyntaxMacrosGenericTestSupport
 import Testing
 
-/// What `@Relationship`, `@Reference` and `@References` write, and what they refuse.
-struct RelationshipMacroTests {
+/// What `@Reference` and `@References` write, and what they refuse.
+struct ReferenceMacroTests {
     let macros: [String: MacroSpec] = [
-        "Relationship": MacroSpec(type: RelationshipMacro.self),
-        "Reference": MacroSpec(type: RelationshipMacro.self),
-        "References": MacroSpec(type: RelationshipMacro.self),
+        "Reference": MacroSpec(type: ReferenceMacro.self),
+        "References": MacroSpec(type: ReferenceMacro.self),
     ]
 
     func expect(_ source: String, expands expanded: String, diagnostics: [DiagnosticSpec] = [], applying fixIts: [String]? = nil, fixed: String? = nil, sourceLocation: Testing.SourceLocation = #_sourceLocation) {
@@ -22,7 +21,7 @@ struct RelationshipMacroTests {
         expect(
             """
             struct Folder {
-                @Relationship(target: Note.self, deleteRule: .cascade) var notes: [Reference<Note>]
+                @References(to: Note.self, deleteRule: .cascade) var notes: [Reference<Note>]
             }
             """,
             expands: """
@@ -44,9 +43,6 @@ struct RelationshipMacroTests {
                     static var isMany: Bool {
                         true
                     }
-                    static var isReference: Bool {
-                        false
-                    }
                     static var deleteRule: Relationship.DeleteRule {
                         .cascade
                     }
@@ -64,7 +60,7 @@ struct RelationshipMacroTests {
             """
             extension Library {
                 final class Note {
-                    @Relationship(source: \\Folder.notes) public var folder: Reference<Folder>?
+                    @Reference(from: \\Folder.notes) public var folder: Reference<Folder>?
                 }
             }
             """,
@@ -88,9 +84,6 @@ struct RelationshipMacroTests {
                         static var isMany: Bool {
                             false
                         }
-                        static var isReference: Bool {
-                            false
-                        }
                         static var deleteRule: Relationship.DeleteRule {
                             .nullify
                         }
@@ -108,7 +101,7 @@ struct RelationshipMacroTests {
         expect(
             """
             struct Contact {
-                @Relationship(source: \\Contact.self) var friends: [Reference<Contact>]
+                @References(from: \\Contact.self) var friends: [Reference<Contact>]
             }
             """,
             expands: """
@@ -129,9 +122,6 @@ struct RelationshipMacroTests {
                     }
                     static var isMany: Bool {
                         true
-                    }
-                    static var isReference: Bool {
-                        false
                     }
                     static var deleteRule: Relationship.DeleteRule {
                         .nullify
@@ -171,9 +161,6 @@ struct RelationshipMacroTests {
                     static var isMany: Bool {
                         false
                     }
-                    static var isReference: Bool {
-                        true
-                    }
                     static var deleteRule: Relationship.DeleteRule {
                         .nullify
                     }
@@ -197,13 +184,11 @@ struct RelationshipMacroTests {
             }
             """
         for (attribute, message) in [
-            ("@Relationship(target: Folder.self)", "@Relationship points at Tag, so its target: is Tag.self."),
             ("@References(to: Folder.self)", "@References points at Tag, so its to: is Tag.self."),
-            ("@Relationship(target: Tag.self, deleteRule: rule)", "@Relationship's deleteRule is .nullify, .cascade or .deny."),
-            ("@References(deleteRule: .cascade)", "@References cannot cascade, since others may hold the same values. Its deleteRule is .nullify or .deny."),
-            ("@Relationship(source: \\Folder.notes)", "@Relationship's source is a key path to a property of Tag, such as \\Tag.items, or \\Tag.self for its own other side."),
-            ("@Relationship(source: \\Tag.notes.first)", "@Relationship's source is a key path to a property of Tag, such as \\Tag.items, or \\Tag.self for its own other side."),
-            ("@Relationship(inverse: \\Tag.notes)", "@Relationship takes no inverse:."),
+            ("@References(to: Tag.self, deleteRule: rule)", "@References's deleteRule is .nullify, .cascade or .deny."),
+            ("@References(from: \\Folder.notes)", "@References's from: is a key path to a property of Tag, such as \\Tag.items, or \\Tag.self for its own other side."),
+            ("@References(from: \\Tag.notes.first)", "@References's from: is a key path to a property of Tag, such as \\Tag.items, or \\Tag.self for its own other side."),
+            ("@References(inverse: \\Tag.notes)", "@References takes no inverse:."),
             ("@Reference", "@Reference holds one value, as Reference<Tag>?. Use @References for many."),
         ] {
             expect(
@@ -221,9 +206,9 @@ struct RelationshipMacroTests {
     @Test func itOffersTheReferenceTypeForAPropertyWithoutIt() {
         // The attribute, the property as written, the message, the Fix-Its offered, and the property once the first is applied.
         for (attribute, property, message, fixIts, fixed) in [
-            ("@Relationship", "var tags: [Tag.ID]", "@Relationship's property is [Reference<Tag>], not [Tag.ID].", ["Use [Reference<Tag>]"], "var tags: [Reference<Tag>]"),
-            ("@Relationship(source: \\Folder.notes)", "var folder: Folder?", "@Relationship's property is Reference<Folder>?, not Folder?.", ["Use Reference<Folder>?"], "var folder: Reference<Folder>?"),
-            ("@Relationship(target: Note.self)", "var notes", "@Relationship's property needs its type, [Reference<Note>] or Reference<Note>?.", ["Add the type [Reference<Note>]", "Add the type Reference<Note>?"], "var notes: [Reference<Note>]"),
+            ("@References", "var tags: [Tag.ID]", "@References's property is [Reference<Tag>], not [Tag.ID].", ["Use [Reference<Tag>]"], "var tags: [Reference<Tag>]"),
+            ("@Reference(from: \\Folder.notes)", "var folder: Folder?", "@Reference's property is Reference<Folder>?, not Folder?.", ["Use Reference<Folder>?"], "var folder: Reference<Folder>?"),
+            ("@References(from: \\Folder.notes)", "var notes", "@References's property needs its type, [Reference<Folder>].", ["Add the type [Reference<Folder>]"], "var notes: [Reference<Folder>]"),
             ("@Reference(to: Photo.self)", "var cover", "@Reference's property needs its type, Reference<Photo>?.", ["Add the type Reference<Photo>?"], "var cover: Reference<Photo>?"),
             ("@Reference", "var cover: Photo", "@Reference's property is Reference<Photo>?, not Photo.", ["Use Reference<Photo>?"], "var cover: Reference<Photo>?"),
             ("@References(to: Photo.self)", "var photos // in order", "@References's property needs its type, [Reference<Photo>].", ["Add the type [Reference<Photo>]"], "var photos: [Reference<Photo>] // in order"),
@@ -253,11 +238,11 @@ struct RelationshipMacroTests {
     }
 
     @Test func itRefusesAnInitialValue() {
-        let message = "@Relationship's property has no initial value or accessors: the database fills it."
+        let message = "@References's property has no initial value or accessors: the database fills it."
         expect(
             """
             struct Note {
-                @Relationship var tags: [Reference<Tag>] = []
+                @References var tags: [Reference<Tag>] = []
             }
             """,
             expands: """
@@ -272,7 +257,7 @@ struct RelationshipMacroTests {
     @Test func itRefusesAPropertyOutsideAType() {
         expect(
             """
-            @Relationship(target: Tag.self) var tags: [Reference<Tag>]
+            @References(to: Tag.self) var tags: [Reference<Tag>]
             """,
             expands: """
             var tags: [Reference<Tag>] {
@@ -281,7 +266,7 @@ struct RelationshipMacroTests {
                 }
             }
             """,
-            diagnostics: [DiagnosticSpec(message: "@Relationship must be on a property of a struct, class or actor.", line: 1, column: 1)]
+            diagnostics: [DiagnosticSpec(message: "@References must be on a property of a struct, class or actor.", line: 1, column: 1)]
         )
     }
 }

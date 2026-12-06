@@ -1,7 +1,7 @@
 import Foundation
 
 /// A read-only link to one value of `Target`, held by a ``Relationship/Reference`` row rather than inside its holder's
-/// JSON: the element of a `@Relationship`, `@Reference` or `@References` property.
+/// JSON: the element of a `@Reference` or `@References` property.
 ///
 /// ```swift
 /// note.folder?.id     // Folder.ID
