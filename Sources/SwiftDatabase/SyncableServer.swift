@@ -25,6 +25,12 @@ public protocol SyncableServer: Sendable {
     /// `JSONSchema`, the default, is the type's schema as the database records it.
     associatedtype Schema: Sendable = JSONSchema
 
+    /// The side kept wherever a value the server sent and an unsent local change both changed a key differently.
+    ///
+    /// It applies to every type. A type or property that conforms to `Mergeable` settles its own conflicts first.
+    /// `.ours`, the default, keeps the local change, which the next sync sends.
+    var mergeStrategy: KeepMerge<JSONRepresentation> { get }
+
     /// Describes `type` in the server's own terms, once for each registered type, as the database opens.
     ///
     /// The database keeps each schema while it is open and hands them to the server as `session.schemas`, keyed by
@@ -56,6 +62,9 @@ public protocol SyncableServer: Sendable {
 }
 
 extension SyncableServer {
+    /// Each conflict keeps the local change.
+    public var mergeStrategy: KeepMerge<JSONRepresentation> { .ours }
+
     /// Nothing to start: the server works only when the database syncs.
     public func start(session: Database<Self>.Session) async throws {}
 }

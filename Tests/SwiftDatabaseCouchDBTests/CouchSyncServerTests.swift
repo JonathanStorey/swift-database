@@ -173,7 +173,7 @@ private extension Database {
     func titles() throws -> [String: String] {
         var titles: [String: String] = [:]
         for row in try execute(#"SELECT id ->> '$.id', value FROM "values" WHERE value IS NOT NULL AND id ->> '$.type' = 'Note'"#) {
-            guard let key = row[0], let text = row[1], let note = try? JSONDecoder().decode(Note.self, from: Data(text.utf8)) else { continue }
+            guard let key = row[0] as? String, let text = row[1] as? String, let note = try? JSONDecoder().decode(Note.self, from: Data(text.utf8)) else { continue }
             titles[key] = note.title
         }
         return titles
@@ -182,12 +182,12 @@ private extension Database {
     /// The stored value whose id is `key`, decoded as `type`, or `nil` when it is missing or cannot be decoded.
     func value<T: Decodable>(_ type: T.Type, _ key: String) throws -> T? {
         try execute(#"SELECT value FROM "values" WHERE id ->> '$.id' = ? AND value IS NOT NULL"#, [key]).first?[0]
-            .flatMap { try? JSONDecoder().decode(type, from: Data($0.utf8)) }
+            .flatMap { ($0 as? String).flatMap { try? JSONDecoder().decode(type, from: Data($0.utf8)) } }
     }
 
     /// The stored JSON object whose id is `key`, whatever its shape.
     func object(_ key: String) throws -> [String: Any]? {
-        guard let text = try execute(#"SELECT value FROM "values" WHERE id ->> '$.id' = ?"#, [key]).first?[0] ?? nil else { return nil }
+        guard let text = try execute(#"SELECT value FROM "values" WHERE id ->> '$.id' = ?"#, [key]).first?[0] as? String else { return nil }
         return try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
     }
 }

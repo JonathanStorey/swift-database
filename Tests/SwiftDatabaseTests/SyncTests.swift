@@ -127,7 +127,7 @@ struct SyncTests {
         let server = PagedServer([[note("1")], [note("2"), note("3")]])
         let database = try Database(for: [], server: server, file: nil)
         try await database.sync()
-        #expect(try database.execute(#"SELECT id ->> '$.id' FROM "values" ORDER BY 1"#).map { $0[0] } == ["1", "2", "3"])
+        #expect(try database.text(#"SELECT id ->> '$.id' FROM "values" ORDER BY 1"#).map { $0[0] } == ["1", "2", "3"])
         #expect(try database.token() == 2)
         #expect(server.tokens.withLock { $0 } == [nil])
     }
@@ -184,7 +184,7 @@ struct SyncTests {
         let server = PagedServer([[note("1"), note("2")], []], removals: [1: [PagedServer.Row.ID(type: "Note", id: "1", zone: nil)]])
         let database = try Database(for: [], server: server, file: nil)
         try await database.sync()
-        #expect(try database.execute(#"SELECT id ->> '$.id' FROM "values""#).map { $0[0] } == ["2"])
+        #expect(try database.text(#"SELECT id ->> '$.id' FROM "values""#).map { $0[0] } == ["2"])
     }
 
     @Test func aZoneRemovedOnTheServerIsRemovedHere() async throws {

@@ -157,12 +157,12 @@ private struct Gallery: Codable, Identifiable {
     @Test func theSameBytesComingBackFromTheServerAreAnEcho() throws {
         let database = try open()
         try database.transaction { $0.insert(Photo(id: "1", image: bytes)) }
-        #expect(try database.row("1").revert != nil)
+        #expect(try database.row("1").patch != nil)
         // The server hands back its own copy of the file, at another path.
         let copy = try outside(bytes)
         let text = #"{"id":"1","image":"\#(copy.absoluteString)"}"#
         _ = try database.apply([.rebase(serverRow("1", type: "Photo", json: Data(text.utf8), tag: Data([1])))])
-        #expect(try database.row("1").revert == nil, "Same bytes, same name, so the value is in sync.")
+        #expect(try database.row("1").patch == nil, "Same bytes, same name, so the value is in sync.")
         #expect(files() == [bytes.assetName])
     }
 
@@ -186,7 +186,7 @@ private struct Gallery: Codable, Identifiable {
             let sent = try #require(try database.pending().first)
             _ = try database.apply([.rebase(sent)])
             try database.transaction { $0.insert(Photo(id: "1", image: other)) }
-            #expect(try database.row("1").revert?.contains(bytes.assetName) == true)
+            #expect(try database.row("1").patch?.contains(bytes.assetName) == true)
         }
         _ = try open()
         #expect(files() == [bytes.assetName, other.assetName], "The base keeps its file for a 3-way merge.")

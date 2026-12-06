@@ -56,9 +56,9 @@ such as `Library.Item` and `Store.Item`, throw as the database opens.
 ### Older values
 
 A value saved by an older version lacks the keys of properties added since. `fetch` fills each one with an empty
-value of the kinds `defaults` names, which starts as `[.booleans, .numbers, .strings, .collections]`: `false`, `0`,
-`""`, `[]` or `[:]`. A type that conforms to `JSONDefaultable` supplies its own default, even when `defaults` is empty,
-which suits an enum or a struct:
+value of the kinds the init's `defaults` names, `[.booleans, .numbers, .strings, .collections]` unless given:
+`false`, `0`, `""`, `[]` or `[:]`. A type that conforms to `JSONDefaultable` supplies its own default, even when
+`defaults` is empty, which suits an enum or a struct:
 
 ```swift
 enum Priority: String, Codable, JSONDefaultable {
@@ -66,7 +66,7 @@ enum Priority: String, Codable, JSONDefaultable {
     static var defaultValue: Priority { .low }
 }
 
-database.defaults = [.booleans, .numbers, .strings, .collections, .dates]   // also Date.distantPast
+let database = try Database(for: types, server: server, file: file, defaults: [.booleans, .numbers, .strings, .collections, .dates])   // also Date.distantPast
 ```
 
 A value with a missing key that nothing fills is fetched as missing. Only a missing key is filled: a key holding
@@ -78,12 +78,13 @@ Every value has a `zone`, a group of values a server keeps, shares and removes t
 decides how an app names one, and anything else the server needs in an address, such as a CloudKit zone's owner, goes
 inside it:
 
-- `DefaultZone`, an enum whose only case is `.default`, means a server without zones. It is stored as absent.
+- `DefaultZone`, an enum whose only case is `.default`, means a server without zones. It is stored as absent, and `nil`
+  spells it, as it does an optional zone's default.
 - An optional zone, such as `String?`, has a default zone, `nil`. `Local` and `CouchSyncServer` use `String?`.
 - Any other zone, such as `String`, must always be named.
 
-Every call takes `in zone:`, and a database whose zone is `DefaultZone` or optional also has each call without it, for
-the default zone:
+Every call takes `in zone:`, and a database whose zone is `ExpressibleByNilLiteral`, as `DefaultZone` and every
+optional are, also has each call without it, for the default zone:
 
 ```swift
 try database.transaction { $0.insert(note, in: "work") }
@@ -98,7 +99,8 @@ everything it stored.
 ### Merging
 
 When a server value meets unsynced local changes, the two merge: a registered type, and each of its properties that
-conforms to `Mergeable`, settles conflicts by its own rules, and anything left keeps the `mergeStrategy` side.
+conforms to `Mergeable`, settles conflicts by its own rules, and anything left keeps the server's `mergeStrategy` side,
+`.ours` unless the server says otherwise. A `LocalDatabase` never merges, since nothing arrives from a server.
 
 Only SQLite errors throw. Everything else is handled and logged:
 
@@ -125,6 +127,7 @@ public protocol SyncableServer: Sendable {
     associatedtype Token: Codable & Sendable = Never
     associatedtype Schema: Sendable = JSONSchema
 
+    var mergeStrategy: KeepMerge<JSONRepresentation> { get }           // default: .ours
     func schema(for type: any Codable.Type) throws -> Schema           // default: the type's JSONSchema
     func start(session: Database<Self>.Session) async throws          // default: does nothing
     func fetchChanges(into session: Database<Self>.Session) async throws
@@ -138,10 +141,10 @@ try await database.sync()
 A `Session` is what a server sees of the database. The app never gets one. It reads with `token(for:)`, `tokens()`,
 `pending()`, `fetch(pending:)` and `fetch(id:)`, and writes only through `transaction { batch in }`, which applies
 every operation in one SQLite transaction. Each operation is named for the columns of a stored row: `value` (the
-current JSON), `revert` (the difference back to the base, the last synced JSON) and `tag` (the server's version of
+current JSON), `patch` (the difference back to the base, the last synced JSON) and `tag` (the server's version of
 that base).
 
-| Operation | `value` | `revert` | `tag` | Used for |
+| Operation | `value` | `patch` | `tag` | Used for |
 |---|---|---|---|---|
 | `merge(row:)` | merged | recomputed | row's | A row the server sent. Local edits merge on top. |
 | `rebase(row:)` | kept | recomputed | row's | A row the server accepted, as it was sent. |
@@ -155,7 +158,7 @@ that base).
 | `save(token:for:)` | | | | A token under a key, or none with `nil`. |
 
 A page and its token go in one transaction, so a sync that stops partway resumes where it left off. A row whose
-`json` is `nil` is a removal. A row the database hands a server carries its `revert`, read-only, whose paths name
+`json` is `nil` is a removal. A row the database hands a server carries its `patch`, read-only, whose paths name
 what changed since the last sync. `rebase(row:)` onto a row with neither JSON nor tag sends the value again as new. A
 transaction returns the rows it could not rebase, which stay pending. A server with one token leaves out the key.
 Any write but `save(error:for:)` clears a row's `error`, so a server can skip a refused row, which it reads in

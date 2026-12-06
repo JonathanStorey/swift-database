@@ -175,18 +175,6 @@ struct SessionTests {
         #expect(try session.fetch(id: id("1"))?.error == nil)
     }
 
-    @Test func aFileWithoutTheErrorColumnGainsIt() throws {
-        let file = URL.temporaryDirectory.appending(components: UUID().uuidString, "Database.sqlite")
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        do {
-            let old = try Connection(path: file.path(percentEncoded: false))
-            try old.execute(#"CREATE TABLE "values" (id TEXT PRIMARY KEY, value TEXT, revert TEXT, tag BLOB) STRICT, WITHOUT ROWID"#)
-        }
-        let database = try Database(for: [Note.self], server: KeyedServer(), file: file)
-        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
-        #expect(try database.pending().map(\.error) == [nil])
-    }
-
     @Test func deleteAllDeletesEveryRowAndToken() throws {
         try session.transaction { batch in
             batch.merge(row: row("1", "A", tag: 1, in: "work"))

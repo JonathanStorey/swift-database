@@ -1,0 +1,441 @@
+public import Foundation
+import Versioning
+
+extension Database {
+    /// What a server sees of the database while it syncs. The app never gets one.
+    ///
+    /// Each method is the database's own, under the same name. A server may keep its session, such as to save
+    /// changes a sync engine delivers between syncs. It does not keep the database alive: once the database is
+    /// released, each method throws `DatabaseError.closed`.
+    public struct Session: Sendable {
+        weak var database: Database?
+
+        /// The schema of each registered type as `schema(for:)` described it, keyed by type name, such as `"Note"`, or
+        /// none once closed.
+        public var schemas: [String: Server.Schema] { database?.serverSchemas ?? [:] }
+
+        /// The token saved under `key`, or `nil` to fetch everything. A server with one token leaves out `key`.
+        public func token(for key: String = "") throws(Error) -> Server.Token? {
+            try open().token(for: key)
+        }
+
+        /// Every saved token, by key, such as to find a zone the server no longer lists.
+        public func tokens() throws(Error) -> [String: Server.Token] {
+            try open().tokens()
+        }
+
+        /// Every row with a `patch`, as it is sent: a row with the JSON of each pending value, and one without JSON
+        /// for each local removal, each with its `tag`.
+        public func pending() throws(Error) -> [Row] {
+            try open().pending()
+        }
+
+        /// The pending row for each of `ids`, leaving out those with no `patch`.
+        public func fetch(pending ids: some Collection<Row.ID>) throws(Error) -> [Row] {
+            try open().fetch(pending: ids)
+        }
+
+        /// The stored row for `id`, or `nil` when there is none. Its `json` is `nil` for a local removal.
+        public func fetch(id: Row.ID) throws(Error) -> Row? {
+            try open().fetch(id: id)
+        }
+
+        /// Runs `body`, then applies every operation it made, in order, in one SQLite transaction, and returns each
+        /// row `rebase(row:)` could not move the base to, which stays pending, such as one whose JSON is not an
+        /// object. Send those again only after they change.
+        ///
+        /// When `body` throws, nothing is written.
+        @discardableResult
+        public func transaction(_ body: (inout Batch) throws(Error) -> Void) throws(Error) -> [Row] {
+            var batch = Batch()
+            try body(&batch)
+            let database = try open()
+            let unrebased = try database.apply(batch.operations)
+            if batch.operations.contains(where: \.deletesValues) { try database.removeUnusedAssets() }
+            return unrebased
+        }
+
+        /// Calls `handler` with each committed transaction, in the order they committed, until the returned observer
+        /// is released, such as to hear the app's own changes, whose `author` is `nil`.
+        public func observe(_ handler: @escaping @Sendable (Transaction) -> Void) throws(Error) -> Observer {
+            try open().observe(handler)
+        }
+
+        /// The database, or `DatabaseError.closed` once it was released.
+        private func open() throws(Error) -> Database {
+            guard let database else { throw .closed }
+            return database
+        }
+    }
+
+    /// The token saved under `key`, or `nil` when there is none or it cannot be decoded.
+    func token(for key: String = "") throws(Error) -> Server.Token? {
+        guard let text = try execute("SELECT value FROM sync WHERE name = ?", [key]).first?.first as? String else { return nil }
+        guard let token = try? JSONDecoder().decode(Server.Token.self, from: Data(text.utf8)) else {
+            log("unreadable token \(key), fetching everything")
+            return nil
+        }
+        return token
+    }
+
+    /// Every token that can be decoded, by key.
+    func tokens() throws(Error) -> [String: Server.Token] {
+        var tokens: [String: Server.Token] = [:]
+        for columns in try execute("SELECT name, value FROM sync") {
+            guard let key = columns[0] as? String, let text = columns[1] as? String else { continue }
+            guard let token = try? JSONDecoder().decode(Server.Token.self, from: Data(text.utf8)) else {
+                log("unreadable token \(key), fetching everything")
+                continue
+            }
+            tokens[key] = token
+        }
+        return tokens
+    }
+
+    /// Applies a server's operations, in order, in one transaction, and returns each row it could not rebase.
+    func apply(_ operations: [Session.Operation]) throws(Error) -> [Row] {
+        guard !operations.isEmpty else { return [] }
+        return try write(by: serverAuthor) { (connection, ids) throws(Error) in
+            var unrebased: [Row] = []
+            for operation in operations {
+                switch operation {
+                case .merge(let row):
+                    if let json = row.json {
+                        try merge(row, json: json, in: connection)
+                    } else {
+                        try removeFromServer(row.id, in: connection)
+                    }
+                    ids.insert(row.id)
+                case .rebase(let row):
+                    if try !rebase(row, in: connection, changing: &ids) { unrebased.append(row) }
+                case .revert(let id):
+                    if try revert(id, in: connection) { ids.insert(id) }
+                case .delete(let id):
+                    try removeFromServer(id, in: connection)
+                    ids.insert(id)
+                case .rebaseZone(let zone):
+                    let (condition, arguments) = Self.condition(for: zone)
+                    try rebase(where: condition, arguments, in: connection, changing: &ids)
+                case .deleteZone(let zone):
+                    let (condition, arguments) = Self.condition(for: zone)
+                    try delete(where: condition, arguments, in: connection, changing: &ids)
+                case .rebaseAll:
+                    try rebase(where: "1", [], in: connection, changing: &ids)
+                case .deleteAll:
+                    try delete(where: "1", [], in: connection, changing: &ids)
+                    try connection.execute("DELETE FROM sync")
+                case .error(let error, let id):
+                    try connection.update(id.text, error: error)
+                case .token(let token, let key):
+                    guard let token else {
+                        try connection.execute("DELETE FROM sync WHERE name = ?", [key])
+                        continue
+                    }
+                    guard let text = try? JSONRepresentation(token).text else {
+                        log("token \(key) cannot be encoded, not saved")
+                        continue
+                    }
+                    try connection.execute("INSERT OR REPLACE INTO sync (name, value) VALUES (?, ?)", [key, text])
+                }
+            }
+            return unrebased
+        }
+    }
+
+    /// Merges a server value with any unsynced local changes and stores the server's tag.
+    ///
+    /// A declared key this app cannot read, such as another version's change of type or a case this app does not know,
+    /// keeps the server's value, so this app never uploads its own shape over it, and the rest still merges. A
+    /// missing declared key is an older version's, and a key the type does not declare is a newer version's
+    /// addition, so both merge as usual.
+    private func merge(_ row: Row, json: Data, in connection: borrowing Connection) throws(Error) {
+        let key = row.id.text
+        guard let theirs = JSONRepresentation(object: json).map({ adoptingAssets(in: $0, type: row.id.type) }) else {
+            // The tag still matters: without the server's latest one, our next upload of this value would conflict
+            // forever. A row with only a tag reads as missing.
+            log("not a JSON object, kept only its tag", for: row.id)
+            return try connection.update(key, tag: row.tag)
+        }
+        var incompatible: Set<String> = []
+        if let schema = olderSchemas[row.id.type] {
+            incompatible = schema.incompatibleKeys(in: theirs)
+            if !incompatible.isEmpty { log("kept \(incompatible.sorted()) as the server sent them, since this app cannot read them", for: row.id) }
+        } else {
+            log("unregistered item saved", for: row.id)
+        }
+
+        var value = theirs, patch: JSONDifference? = nil
+        if let stored = try connection.stored(key), stored.patch != nil {
+            if stored.value == nil {
+                // A local removal stands, and still reverts to the server's latest value.
+                value = .null
+                patch = theirs.difference(from: .null)
+            } else if stored.current == theirs {
+                // The server already has our value, usually our own upload coming back. Merging it would apply our
+                // changes twice, such as a sum counting our increment again.
+            } else if var ours = stored.current, var base = stored.synced {
+                // The server's keys this app cannot read are the same on every side, so they stay as it sent them.
+                ours = ours.replacing(incompatible, from: theirs)
+                base = base.replacing(incompatible, from: theirs)
+                var strategy = merges[row.id.type] ?? DefaultMerge<JSONRepresentation>(using: nil)
+                strategy.favoring = server.mergeStrategy
+                // A value created locally and never synced has no common ancestor.
+                // With a side, the strategy settles every conflict, so keeping ours is only a guard.
+                // Assets merge by their files, so each side names its file by URL, and a merged file is adopted.
+                let type = row.id.type
+                let resolved = (ours: resolvingAssets(in: ours, type: type), theirs: resolvingAssets(in: theirs, type: type))
+                let merged = (try? base == .null
+                    ? strategy.merge(ours: resolved.ours, theirs: resolved.theirs)
+                    : strategy.merge(base: resolvingAssets(in: base, type: type), ours: resolved.ours, theirs: resolved.theirs))
+                    .map { adoptingAssets(in: $0, type: type) } ?? ours
+                value = merged
+                patch = theirs.difference(from: merged)
+            } else {
+                log("unreadable local changes, kept server", for: row.id)
+            }
+        }
+        try connection.replace(key, tag: row.tag, value: value.storedText, patch: patch?.text)
+    }
+
+    /// Every change the server has not confirmed, as it is sent: a row with the JSON of each pending value, and
+    /// one without JSON for each local removal, with its stored tag.
+    func pending() throws(Error) -> [Row] {
+        try rows(where: "patch IS NOT NULL")
+    }
+
+    /// The change for each of `ids` the server has not confirmed, leaving out those with none.
+    func fetch(pending ids: some Collection<Row.ID>) throws(Error) -> [Row] {
+        guard !ids.isEmpty else { return [] }
+        return try rows(where: "patch IS NOT NULL AND id IN (SELECT value FROM json_each(?))", [Self.list(ids)])
+    }
+
+    /// The stored row for `id`, or `nil` when there is none.
+    func fetch(id: Row.ID) throws(Error) -> Row? {
+        try rows(where: "id = ?", [id.text]).first
+    }
+
+    /// Each stored row matching `condition`, in identifier order, with its stored tag and patch.
+    private func rows(where condition: String, _ arguments: [(any Sendable)?] = []) throws(Error) -> [Row] {
+        let rows = try execute(#"SELECT id, value, tag, error, patch FROM "values" WHERE \#(condition) ORDER BY id"#, arguments)
+        return rows.compactMap { columns -> Row? in
+            guard let key = columns[0] as? String else { return nil }
+            guard let id = Row.ID(text: key) else {
+                log("\(key) unreadable identifier, left out")
+                return nil
+            }
+            let json: Data? = (columns[1] as? String).map { resolvingAssets(in: Data($0.utf8), type: id.type) }
+            var row = Row(id: id, json: json, tag: columns[2] as? Data, error: columns[3] as? Data)
+            row.patch = (columns[4] as? String).flatMap(JSONDifference.init(text:))
+            return row
+        }
+    }
+
+    /// Moves the base of `row`'s value to its JSON, or to nothing without JSON, and its tag to `row`'s, leaving the
+    /// value as it is, and returns whether it could. A value that changes, such as an unreadable one replaced, is
+    /// added to `ids`.
+    ///
+    /// Whatever the value holds beyond the new base, such as an edit the app made while the upload was in flight,
+    /// stays pending against it, so it is sent next and never merged twice.
+    private func rebase(_ row: Row, in connection: borrowing Connection, changing ids: inout Set<Row.ID>) throws(Error) -> Bool {
+        let key = row.id.text
+        // The new base: the JSON, or nothing.
+        let base: JSONRepresentation
+        if let json = row.json {
+            guard let value = JSONRepresentation(object: json) else {
+                log("JSON is not an object, not rebased", for: row.id)
+                return false
+            }
+            base = adoptingAssets(in: value, type: row.id.type)
+        } else {
+            base = .null
+        }
+        guard let stored = try connection.stored(key) else {
+            // A value removed here before the server had it: the server's copy must be removed next.
+            if base != .null { try connection.replace(key, tag: row.tag, value: nil, patch: base.difference(from: .null).text) }
+            return true
+        }
+        guard let current = stored.current else {
+            log("unreadable stored value replaced by the new base", for: row.id)
+            if base == .null {
+                try connection.delete(key)
+            } else {
+                try connection.replace(key, tag: row.tag, value: base.storedText, patch: nil)
+            }
+            ids.insert(row.id)
+            return true
+        }
+        if current == base {
+            // In sync: a removal on both sides leaves nothing behind.
+            if base == .null {
+                try connection.delete(key)
+            } else {
+                try connection.replace(key, tag: row.tag, value: stored.value, patch: nil)
+            }
+            return true
+        }
+        // Pending against the new base. With no base, the server has no record, so no tag applies.
+        try connection.replace(key, tag: base == .null ? nil : row.tag, value: stored.value, patch: base.difference(from: current).text)
+        return true
+    }
+
+    /// Moves the base of each row matching `condition` to nothing: its tag is dropped and its value is pending as
+    /// new, and each local removal or unreadable value among them is deleted, since the server has nothing left for
+    /// it, adding those to `ids`.
+    private func rebase(where condition: String, _ arguments: [(any Sendable)?], in connection: borrowing Connection, changing ids: inout Set<Row.ID>) throws(Error) {
+        for columns in try connection.execute(#"SELECT id, value FROM "values" WHERE "# + condition, arguments) {
+            guard let key = columns[0] as? String else { continue }
+            let value = columns[1] as? String
+            guard let current = Stored(value: value, patch: nil).current, current != .null else {
+                if value != nil { log("\(key) unreadable value removed") }
+                try connection.delete(key)
+                if let id = Row.ID(text: key) { ids.insert(id) }
+                continue
+            }
+            try connection.replace(key, tag: nil, value: value, patch: JSONRepresentation.null.difference(from: current).text)
+        }
+    }
+
+    /// Deletes each row matching `condition`, adding them to `ids`.
+    private func delete(where condition: String, _ arguments: [(any Sendable)?], in connection: borrowing Connection, changing ids: inout Set<Row.ID>) throws(Error) {
+        ids.formUnion(try connection.execute(#"SELECT id FROM "values" WHERE "# + condition, arguments).compactMap { ($0[0] as? String).flatMap(Row.ID.init(text:)) })
+        try connection.execute(#"DELETE FROM "values" WHERE "# + condition, arguments)
+    }
+
+    /// Sets the value of `id` back to its base, or deletes it when it never synced, and returns whether it changed.
+    private func revert(_ id: Row.ID, in connection: borrowing Connection) throws(Error) -> Bool {
+        let key = id.text
+        guard let stored = try connection.stored(key), stored.patch != nil else { return false }
+        guard let synced = stored.synced else {
+            log("unreadable local changes, not reverted", for: id)
+            return false
+        }
+        if synced == .null {
+            try connection.delete(key)
+        } else {
+            try connection.update(key, value: synced.storedText, patch: nil)
+        }
+        return true
+    }
+
+    /// Removes a value the server removed, even one with unsynced changes, unless the server never had it: a value
+    /// created locally since, such as after our own removal came back, has nothing on the server to remove.
+    private func removeFromServer(_ id: Row.ID, in connection: borrowing Connection) throws(Error) {
+        let key = id.text
+        if let stored = try connection.stored(key), stored.value != nil, stored.patch != nil, stored.synced == .null { return }
+        try connection.delete(key)
+    }
+
+    /// `ids` as one JSON array of their stored text, for SQLite's `json_each`.
+    private static func list(_ ids: some Collection<Row.ID>) -> String {
+        JSONRepresentation(identifier: ids.map(\.text)).text
+    }
+}
+
+extension Database.Session {
+    /// The writes a server makes together, applied by the session's `transaction(_:)` in one SQLite transaction, in
+    /// the order they were made.
+    ///
+    /// Each operation is named for the columns it writes. A stored row keeps the current JSON in `value`, the
+    /// difference back to the last synced JSON, its base, in `patch`, and the server's version of that base in `tag`.
+    /// A row with a `patch` is pending.
+    public struct Batch: Sendable {
+        var operations: [Operation] = []
+
+        /// Merges `row`, which the server sent: its JSON becomes the base and its tag the `tag`, and any local changes
+        /// are merged on top, which may change `value`. A row without JSON is a removal, as `delete(id:)`.
+        ///
+        /// Each type and property that conforms to `Mergeable` settles its own conflicts, and every remaining conflict
+        /// keeps the server's `mergeStrategy` side. A local removal stands against a server edit. JSON equal to
+        /// `value`, such as our own upload coming back, ends the pending change without merging. A key the registered
+        /// type cannot read, such as another version's change of type, keeps the server's value, and the rest merges.
+        /// JSON that is not an object is dropped, but its tag is kept.
+        public mutating func merge(row: Database.Row) {
+            operations.append(.merge(row))
+        }
+
+        /// Moves the base to `row`'s JSON and the `tag` to its tag, leaving `value` as it is, such as when the server
+        /// accepted `row` as it was sent. Whatever `value` holds beyond the new base, such as an edit made during the
+        /// upload, stays pending.
+        ///
+        /// A row without JSON or tag moves the base to nothing, so `value` is sent again as new, such as after the
+        /// server lost it, and a local removal is dropped, since there is nothing left to remove.
+        public mutating func rebase(row: Database.Row) {
+            operations.append(.rebase(row))
+        }
+
+        /// Sets `value` back to the base and `patch` to `NULL`, keeping the `tag`, such as after the server refused
+        /// the change for good. A row that never synced is deleted.
+        public mutating func revert(id: Database.Row.ID) {
+            operations.append(.revert(id))
+        }
+
+        /// Deletes the row the server removed, even one with pending changes, unless the server never had it, such as
+        /// one created here since our own removal was sent.
+        public mutating func delete(id: Database.Row.ID) {
+            operations.append(.delete(id))
+        }
+
+        /// Moves the base of every row in `zone` to nothing, as `rebase(row:)` does with an empty row, such as after
+        /// the server lost the zone.
+        public mutating func rebase(zone: Server.Zone) {
+            operations.append(.rebaseZone(zone))
+        }
+
+        /// Deletes every row in `zone`, pending or not, such as after the server removed the zone.
+        public mutating func delete(zone: Server.Zone) {
+            operations.append(.deleteZone(zone))
+        }
+
+        /// Moves the base of every row to nothing, as `rebase(zone:)` does for one zone, such as after the server lost
+        /// everything. Tokens are left as they are, for the server to save or delete.
+        public mutating func rebaseAll() {
+            operations.append(.rebaseAll)
+        }
+
+        /// Deletes every row and every token, such as after the user signed out.
+        public mutating func deleteAll() {
+            operations.append(.deleteAll)
+        }
+
+        /// Saves `error` in the row for `id`, or clears it when `error` is `nil`, leaving every other column as it is,
+        /// such as after the server refused the row for a reason that retrying will not fix. Nothing is saved when
+        /// there is no row.
+        ///
+        /// The bytes are the server's own, such as an error code. Any other write to the row clears them, such as the
+        /// app saving the value again, so a server can skip a row with an error until it changes.
+        public mutating func save(error: Data?, for id: Database.Row.ID) {
+            operations.append(.error(error, id: id))
+        }
+
+        /// Saves `token` under `key`, or deletes it when `token` is `nil`. A server with one token leaves out `key`.
+        ///
+        /// Save a page's token with the page's rows, so a fetch that stops partway resumes after the last page saved.
+        public mutating func save(token: Server.Token?, for key: String = "") {
+            operations.append(.token(token, key: key))
+        }
+    }
+
+    /// One write in a `Batch`.
+    enum Operation: Sendable {
+        case merge(Database.Row)
+        case rebase(Database.Row)
+        case revert(Database.Row.ID)
+        case delete(Database.Row.ID)
+        case rebaseZone(Server.Zone)
+        case deleteZone(Server.Zone)
+        case rebaseAll
+        case deleteAll
+        case error(Data?, id: Database.Row.ID)
+        case token(Server.Token?, key: String)
+    }
+}
+
+private extension Database.Session.Operation {
+    /// Whether this deletes a zone or everything, after which asset files no value names are removed.
+    var deletesValues: Bool {
+        switch self {
+        case .deleteZone, .deleteAll: true
+        default: false
+        }
+    }
+}

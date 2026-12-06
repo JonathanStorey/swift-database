@@ -61,8 +61,7 @@ struct OlderValueTests {
     }
 
     @Test func withoutDefaultsAnOlderValueIsFetchedAsMissing() throws {
-        let database = try LocalDatabase(for: [Chore.self, Errand.self], file: nil)
-        database.defaults = []
+        let database = try LocalDatabase(for: [Chore.self, Errand.self], server: Local(), file: nil, defaults: [])
         try database.save(server: [server(#"{"id":"1","title":"A"}"#, type: "Chore", tag: tag), server(#"{"id":"1"}"#, type: "Errand", tag: tag)])
         #expect(try database.fetch(Chore.self, id: "1") == nil)
         #expect(try database.fetch(Errand.self, id: "1")?.priority == .low, "A type's own default needs no kind.")
@@ -93,7 +92,7 @@ struct OlderValueTests {
         try database.save(server: [server(#"{"id":"1","title":"B"}"#, type: "Chore", tag: tag)])
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B","isDone":true,"minutes":0,"tags":[]}"#))
-        #expect(row.revert != nil)
+        #expect(row.patch != nil)
         #expect(row.tag == "010203")
     }
 

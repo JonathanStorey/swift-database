@@ -115,7 +115,7 @@ private func makeDevice(_ cloud: FakeCloud) throws -> Database<FakeCloud> {
 private extension Database {
     /// The stored value whose id is `key`, or `nil` when there is no value.
     func value(_ key: String) throws -> JSONRepresentation? {
-        try execute(#"SELECT value FROM "values" WHERE id ->> '$.id' = ?"#, [key]).first?[0].flatMap(JSONRepresentation.init(text:))
+        try text(#"SELECT value FROM "values" WHERE id ->> '$.id' = ?"#, [key]).first?[0].flatMap(JSONRepresentation.init(text:))
     }
 }
 

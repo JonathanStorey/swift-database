@@ -27,16 +27,16 @@ public import Versioning
 /// ```
 ///
 /// The property is `[Reference<Target>]` for many values or `Reference<Target>?` for one, and has no initial value:
-/// it is empty until the database fills it.
+/// it is empty until it is filled from its links.
 ///
 /// A relationship is declared on one side, with or without its `target` spelled out, and answered on the other with
 /// ``Relationship(source:)``. Their two shapes decide its kind: many answered by one is one-to-many, one by one is
 /// one-to-one, and many by many is many-to-many. A declared relationship must be answered, so that a missing or
-/// mistyped other side fails the open. A pointer its target knows nothing of is a ``Reference()`` or ``References()``.
+/// mistyped other side fails the pairing. A pointer its target knows nothing of is a ``Reference()`` or ``References()``.
 ///
-/// `deleteRule` says what deleting the holder does, and only the declaring side has one. The database checks it when it
-/// opens: `.cascade` needs a source that holds one, so that each target belongs to this holder alone, and `.deny` needs
-/// a holder that holds many, or a one-to-one.
+/// `deleteRule` says what deleting the holder does, and only the declaring side has one. The pairing checks it:
+/// `.cascade` needs a source that holds one, so that each target belongs to this holder alone, and `.deny` needs a
+/// holder that holds many, or a one-to-one.
 ///
 /// The macro stores the property privately as `_notes`, whose type carries the relationship, so it survives decoding
 /// and the holder's schema records it under `_notes`, such as `{"x-relationship": "Folder.notes: [Reference<Note>]",
