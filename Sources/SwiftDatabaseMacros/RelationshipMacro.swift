@@ -8,7 +8,7 @@ public import SwiftSyntaxMacros
 /// schema.
 ///
 /// ```swift
-/// @Relationship(.oneToMany(inverse: "folder", deleteRule: .cascade)) var notes: [Reference<Note>]
+/// @Relationship(target: Note.self, deleteRule: .cascade) var notes: [Reference<Note>]
 ///
 /// // inside `struct Folder`, expands to
 /// var notes: [Reference<Note>] { get { _notes.references } }
@@ -18,13 +18,14 @@ public import SwiftSyntaxMacros
 ///     typealias Target = Note
 ///     static var name: String { "notes" }
 ///     static var isMany: Bool { true }
-///     static var kind: Relationship.Kind? { .oneToMany(inverse: "folder", deleteRule: .cascade) }
+///     static var deleteRule: Relationship.DeleteRule { .cascade }
+///     static var source: String? { nil }
 /// }
 /// ```
 ///
-/// The kind must fit the property, `.oneToMany` and `.manyToMany` on `[Reference<Target>]`, `.oneToOne` and
-/// `.manyToOne` on `Reference<Target>?`, and name its inverse as a plain property name. Without a kind, the property is
-/// a pointer.
+/// `target` must be the type in the property's `Reference`, and `deleteRule` is written as `.nullify`, `.cascade` or
+/// `.deny`. `source` is a key path to a property of that type, such as `\Folder.notes`, or `\Contact.self` for a
+/// property that is its own other side.
 public struct RelationshipMacro {}
 
 extension RelationshipMacro: AccessorMacro {
@@ -47,33 +48,37 @@ extension RelationshipMacro: PeerMacro {
         let property: (name: String, target: String, isMany: Bool) = try declaration.relationshipProperty()
         let marker: String = "_Relationship_" + property.name
 
-        // The kind as written, such as `.oneToMany` or `.oneToMany(deleteRule: .cascade)`, which must fit the
-        // property's shape, or none for a pointer.
-        var kind: ExprSyntax = "nil"
-        for argument in node.arguments?.as(LabeledExprListSyntax.self) ?? [] {
-            guard argument.label == nil else {
-                throw MacroExpansionErrorMessage("@Relationship takes only a kind, such as .oneToMany.")
+        // The arguments as written: `target: Note.self` with an optional `deleteRule: .cascade`, or `source:` with a
+        // key path to a property of the target, such as `\Folder.notes`, or `\Contact.self`.
+        var deleteRule: String = "nullify"
+        var source: String?
+        let arguments: LabeledExprListSyntax = node.arguments?.as(LabeledExprListSyntax.self) ?? []
+        for argument in arguments {
+            switch argument.label?.text {
+            case "target":
+                guard let type = argument.expression.as(MemberAccessExprSyntax.self), type.declName.baseName.text == "self",
+                      type.base?.trimmedDescription == property.target else {
+                    throw MacroExpansionErrorMessage("@Relationship's target is \(property.target).self, the type its property points at.")
+                }
+            case "deleteRule":
+                guard let rule = argument.expression.as(MemberAccessExprSyntax.self)?.declName.baseName.text,
+                      ["nullify", "cascade", "deny"].contains(rule) else {
+                    throw MacroExpansionErrorMessage("@Relationship's deleteRule is .nullify, .cascade or .deny.")
+                }
+                deleteRule = rule
+            case "source":
+                guard let path = argument.expression.as(KeyPathExprSyntax.self), path.root?.trimmedDescription == property.target,
+                      path.components.count == 1,
+                      let name = path.components.first?.component.as(KeyPathPropertyComponentSyntax.self)?.declName.baseName.text else {
+                    throw MacroExpansionErrorMessage("@Relationship's source is a key path to a property of \(property.target), such as \\\(property.target).items, or \\\(property.target).self for its own other side.")
+                }
+                source = name
+            default:
+                throw MacroExpansionErrorMessage("@Relationship takes target: or source:, such as @Relationship(target: \(property.target).self).")
             }
-            if argument.expression.is(NilLiteralExprSyntax.self) { continue }
-            let call: FunctionCallExprSyntax? = argument.expression.as(FunctionCallExprSyntax.self)
-            guard let name = call?.calledExpression.as(MemberAccessExprSyntax.self)?.declName.baseName.text,
-                  ["oneToOne", "oneToMany", "manyToOne", "manyToMany"].contains(name) else {
-                throw MacroExpansionErrorMessage("@Relationship's kind is .oneToOne, .oneToMany, .manyToOne or .manyToMany, naming its inverse, such as .manyToMany(inverse: \"notes\").")
-            }
-            let holdsMany: Bool = name == "oneToMany" || name == "manyToMany"
-            guard holdsMany == property.isMany else {
-                throw MacroExpansionErrorMessage(holdsMany
-                    ? "@Relationship(.\(name)) holds many, so its property is [Reference<\(property.target)>]."
-                    : "@Relationship(.\(name)) holds one, so its property is Reference<\(property.target)>?.")
-            }
-            // The inverse is a plain property name, written out, so that the schema records exactly what was declared.
-            let inverse: StringLiteralExprSyntax? = call?.arguments.first(where: { $0.label?.text == "inverse" })?.expression.as(StringLiteralExprSyntax.self)
-            let segments = inverse?.segments
-            guard let segments, segments.count == 1, let text = segments.first?.as(StringSegmentSyntax.self)?.content.text,
-                  let first = text.first, first == "_" || first.isLetter, text.allSatisfy({ $0 == "_" || $0.isLetter || $0.isNumber }) else {
-                throw MacroExpansionErrorMessage("@Relationship's inverse is the name of a property on \(property.target), written as a string, such as \"notes\".")
-            }
-            kind = argument.expression.trimmed
+        }
+        guard arguments.contains(where: { $0.label?.text == "target" || $0.label?.text == "source" }) else {
+            throw MacroExpansionErrorMessage("@Relationship takes target: or source:, such as @Relationship(target: \(property.target).self).")
         }
 
         // The innermost type around the property holds it.
@@ -92,7 +97,8 @@ extension RelationshipMacro: PeerMacro {
                 typealias Target = \(raw: property.target)
                 static var name: String { "\(raw: property.name)" }
                 static var isMany: Bool { \(raw: property.isMany) }
-                static var kind: Relationship.Kind? { \(kind) }
+                static var deleteRule: Relationship.DeleteRule { .\(raw: deleteRule) }
+                static var source: String? { \(raw: source.map { "\"\($0)\"" } ?? "nil") }
             }
             """,
         ]

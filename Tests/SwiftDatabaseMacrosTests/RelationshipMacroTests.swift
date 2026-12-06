@@ -14,11 +14,11 @@ struct RelationshipMacroTests {
         }
     }
 
-    @Test func aOneToManyThatCascades() {
+    @Test func aTargetThatCascades() {
         expect(
             """
             struct Folder {
-                @Relationship(.oneToMany(inverse: "folder", deleteRule: .cascade)) var notes: [Reference<Note>]
+                @Relationship(target: Note.self, deleteRule: .cascade) var notes: [Reference<Note>]
             }
             """,
             expands: """
@@ -40,8 +40,11 @@ struct RelationshipMacroTests {
                     static var isMany: Bool {
                         true
                     }
-                    static var kind: Relationship.Kind? {
-                        .oneToMany(inverse: "folder", deleteRule: .cascade)
+                    static var deleteRule: Relationship.DeleteRule {
+                        .cascade
+                    }
+                    static var source: String? {
+                        nil
                     }
                 }
             }
@@ -49,12 +52,12 @@ struct RelationshipMacroTests {
         )
     }
 
-    @Test func aManyToOneInANestedClass() {
+    @Test func aSourceInANestedClass() {
         expect(
             """
             extension Library {
                 final class Note {
-                    @Relationship(.manyToOne(inverse: "notes")) public var folder: Reference<Folder>?
+                    @Relationship(source: \\Folder.notes) public var folder: Reference<Folder>?
                 }
             }
             """,
@@ -78,8 +81,11 @@ struct RelationshipMacroTests {
                         static var isMany: Bool {
                             false
                         }
-                        static var kind: Relationship.Kind? {
-                            .manyToOne(inverse: "notes")
+                        static var deleteRule: Relationship.DeleteRule {
+                            .nullify
+                        }
+                        static var source: String? {
+                            "notes"
                         }
                     }
                 }
@@ -88,34 +94,37 @@ struct RelationshipMacroTests {
         )
     }
 
-    @Test func aPointerHasNoKind() {
+    @Test func aSourceOfItselfIsItsOwnOtherSide() {
         expect(
             """
-            struct Note {
-                @Relationship var related: [Reference<Note>]
+            struct Contact {
+                @Relationship(source: \\Contact.self) var friends: [Reference<Contact>]
             }
             """,
             expands: """
-            struct Note {
-                var related: [Reference<Note>] {
+            struct Contact {
+                var friends: [Reference<Contact>] {
                     get {
-                        _related.references
+                        _friends.references
                     }
                 }
 
-                private var _related = _RelationshipStorage<_Relationship_related>()
+                private var _friends = _RelationshipStorage<_Relationship_friends>()
 
-                private enum _Relationship_related: _RelationshipDescription {
-                    typealias Holder = Note
-                    typealias Target = Note
+                private enum _Relationship_friends: _RelationshipDescription {
+                    typealias Holder = Contact
+                    typealias Target = Contact
                     static var name: String {
-                        "related"
+                        "friends"
                     }
                     static var isMany: Bool {
                         true
                     }
-                    static var kind: Relationship.Kind? {
-                        nil
+                    static var deleteRule: Relationship.DeleteRule {
+                        .nullify
+                    }
+                    static var source: String? {
+                        "self"
                     }
                 }
             }
@@ -123,31 +132,8 @@ struct RelationshipMacroTests {
         )
     }
 
-    @Test func aKindMustFitTheProperty() {
-        expect(
-            """
-            struct Note {
-                @Relationship(.manyToMany(inverse: "notes")) var folder: Reference<Folder>?
-            }
-            """,
-            expands: """
-            struct Note {
-                var folder: Reference<Folder>? {
-                    get {
-                        _folder.references.first
-                    }
-                }
-            }
-            """,
-            diagnostics: [DiagnosticSpec(message: "@Relationship(.manyToMany) holds many, so its property is [Reference<Folder>].", line: 2, column: 5)]
-        )
-        expect(
-            """
-            struct Note {
-                @Relationship(.manyToOne(inverse: "notes")) var tags: [Reference<Tag>]
-            }
-            """,
-            expands: """
+    @Test func itRefusesArgumentsThatDoNotFit() {
+        let expanded = """
             struct Note {
                 var tags: [Reference<Tag>] {
                     get {
@@ -155,9 +141,25 @@ struct RelationshipMacroTests {
                     }
                 }
             }
-            """,
-            diagnostics: [DiagnosticSpec(message: "@Relationship(.manyToOne) holds one, so its property is Reference<Tag>?.", line: 2, column: 5)]
-        )
+            """
+        for (attribute, message) in [
+            ("@Relationship(target: Folder.self)", "@Relationship's target is Tag.self, the type its property points at."),
+            ("@Relationship(target: Tag.self, deleteRule: rule)", "@Relationship's deleteRule is .nullify, .cascade or .deny."),
+            ("@Relationship(source: \\Folder.notes)", "@Relationship's source is a key path to a property of Tag, such as \\Tag.items, or \\Tag.self for its own other side."),
+            ("@Relationship(source: \\Tag.notes.first)", "@Relationship's source is a key path to a property of Tag, such as \\Tag.items, or \\Tag.self for its own other side."),
+            ("@Relationship(inverse: \\Tag.notes)", "@Relationship takes target: or source:, such as @Relationship(target: Tag.self)."),
+            ("@Relationship", "@Relationship takes target: or source:, such as @Relationship(target: Tag.self)."),
+        ] {
+            expect(
+                """
+                struct Note {
+                    \(attribute) var tags: [Reference<Tag>]
+                }
+                """,
+                expands: expanded,
+                diagnostics: [DiagnosticSpec(message: message, line: 2, column: 5)]
+            )
+        }
     }
 
     @Test func itRefusesOtherProperties() {
@@ -194,76 +196,10 @@ struct RelationshipMacroTests {
         )
     }
 
-    @Test func itRefusesOtherArguments() {
-        let expanded = """
-            struct Note {
-                var tags: [Reference<Tag>] {
-                    get {
-                        _tags.references
-                    }
-                }
-            }
-            """
-        expect(
-            """
-            struct Note {
-                @Relationship(inverse: \\Tag.notes) var tags: [Reference<Tag>]
-            }
-            """,
-            expands: expanded,
-            diagnostics: [DiagnosticSpec(message: "@Relationship takes only a kind, such as .oneToMany.", line: 2, column: 5)]
-        )
-        expect(
-            """
-            struct Note {
-                @Relationship(kind) var tags: [Reference<Tag>]
-            }
-            """,
-            expands: expanded,
-            diagnostics: [DiagnosticSpec(message: "@Relationship's kind is .oneToOne, .oneToMany, .manyToOne or .manyToMany, naming its inverse, such as .manyToMany(inverse: \"notes\").", line: 2, column: 5)]
-        )
-        expect(
-            """
-            struct Note {
-                @Relationship(.manyToMany) var tags: [Reference<Tag>]
-            }
-            """,
-            expands: expanded,
-            diagnostics: [DiagnosticSpec(message: "@Relationship's kind is .oneToOne, .oneToMany, .manyToOne or .manyToMany, naming its inverse, such as .manyToMany(inverse: \"notes\").", line: 2, column: 5)]
-        )
-        expect(
-            """
-            struct Note {
-                @Relationship(.manyToMany(inverse: "Tag.notes")) var tags: [Reference<Tag>]
-            }
-            """,
-            expands: expanded,
-            diagnostics: [DiagnosticSpec(message: "@Relationship's inverse is the name of a property on Tag, written as a string, such as \"notes\".", line: 2, column: 5)]
-        )
-        expect(
-            """
-            struct Note {
-                @Relationship(.manyToMany(inverse: name)) var tags: [Reference<Tag>]
-            }
-            """,
-            expands: expanded,
-            diagnostics: [DiagnosticSpec(message: "@Relationship's inverse is the name of a property on Tag, written as a string, such as \"notes\".", line: 2, column: 5)]
-        )
-        expect(
-            """
-            struct Note {
-                @Relationship(.manyToMany(inverse: "no\\(tes)")) var tags: [Reference<Tag>]
-            }
-            """,
-            expands: expanded,
-            diagnostics: [DiagnosticSpec(message: "@Relationship's inverse is the name of a property on Tag, written as a string, such as \"notes\".", line: 2, column: 5)]
-        )
-    }
-
     @Test func itRefusesAPropertyOutsideAType() {
         expect(
             """
-            @Relationship var tags: [Reference<Tag>]
+            @Relationship(target: Tag.self) var tags: [Reference<Tag>]
             """,
             expands: """
             var tags: [Reference<Tag>] {

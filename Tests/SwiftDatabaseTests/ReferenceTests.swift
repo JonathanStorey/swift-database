@@ -8,21 +8,21 @@ struct ReferenceTests {
     // The database pairs Note.tags with Tag.notes and Note.folder with Folder.notes, and Note.related with itself.
     struct Folder: Codable, Identifiable {
         var id: String
-        @Relationship(.oneToMany(inverse: "folder", deleteRule: .cascade)) var notes: [Reference<Note>]
+        @Relationship(target: Note.self, deleteRule: .cascade) var notes: [Reference<Note>]
         init(id: String) { self.id = id }
     }
 
     struct Tag: Codable, Identifiable {
         var id: Int
-        @Relationship(.manyToMany(inverse: "tags")) var notes: [Reference<Note>]
+        @Relationship(source: \Note.tags) var notes: [Reference<Note>]
         init(id: Int) { self.id = id }
     }
 
     struct Note: Codable, Hashable, Identifiable {
         var id: String
-        @Relationship(.manyToOne(inverse: "notes")) var folder: Reference<Folder>?
-        @Relationship(.manyToMany(inverse: "notes")) var tags: [Reference<Tag>]
-        @Relationship var related: [Reference<Note>]
+        @Relationship(source: \Folder.notes) var folder: Reference<Folder>?
+        @Relationship(target: Tag.self) var tags: [Reference<Tag>]
+        @Relationship(target: Note.self) var related: [Reference<Note>]
         init(id: String) { self.id = id }
     }
 
@@ -61,8 +61,8 @@ struct ReferenceTests {
     @Test func theSchemaRecordsEachRelationshipAsDeclared() throws {
         let note: String = try JSONSchema(for: Note.self).description
         for expected in [
-            #""_folder":{"x-inverse":"notes","x-kind":"manyToOne","x-relationship":"Note.folder: Reference<Folder>?"}"#,
-            #""_tags":{"x-inverse":"notes","x-kind":"manyToMany","x-relationship":"Note.tags: [Reference<Tag>]"}"#,
+            #""_folder":{"x-relationship":"Note.folder: Reference<Folder>?","x-source":"notes"}"#,
+            #""_tags":{"x-relationship":"Note.tags: [Reference<Tag>]"}"#,
             #""_related":{"x-relationship":"Note.related: [Reference<Note>]"}"#,
             #""required":["id"]"#,
         ] {
@@ -70,9 +70,9 @@ struct ReferenceTests {
         }
         #expect(!note.contains("nullify"), "The default rule is left out: \(note)")
         let tag: String = try JSONSchema(for: Tag.self).description
-        #expect(tag.contains(#""_notes":{"x-inverse":"tags","x-kind":"manyToMany","x-relationship":"Tag.notes: [Reference<Note>]"}"#), "\(tag)")
+        #expect(tag.contains(#""_notes":{"x-relationship":"Tag.notes: [Reference<Note>]","x-source":"tags"}"#), "\(tag)")
         let folder: String = try JSONSchema(for: Folder.self).description
-        #expect(folder.contains(#""_notes":{"x-delete-rule":"cascade","x-inverse":"folder","x-kind":"oneToMany","x-relationship":"Folder.notes: [Reference<Note>]"}"#), "\(folder)")
+        #expect(folder.contains(#""_notes":{"x-delete-rule":"cascade","x-relationship":"Folder.notes: [Reference<Note>]"}"#), "\(folder)")
     }
 
     @Test func aHolderRoundTripsThroughTheDatabaseWithEmptyRelationships() throws {

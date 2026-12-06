@@ -25,8 +25,9 @@ public final class Database<Server: SyncableServer>: Sendable {
     /// The properties that hold an `@Asset` of each type that has any, keyed by type name.
     let assetKeys: [String: Set<String>]
     /// Each `@Relationship` property, keyed by path, such as `"Note.tags"`: the type it points at, the property there
-    /// pointing back, or `nil` for a pointer, and the kind of relationship its links belong to.
-    let relationships: [String: (target: String, inverse: String?, relationship: AnyReference.Relationship)]
+    /// that is its other side, or `nil` for a pointer, the kind of relationship its links belong to, and what deleting
+    /// the holder does.
+    let relationships: [String: (target: String, inverse: String?, relationship: AnyReference.Relationship, deleteRule: Relationship.DeleteRule)]
     /// The folder of asset files: `<file>.assets` beside the database file, or a temporary folder in memory.
     let assets: URL
     /// Whether the asset folder goes away with the database, as an in-memory database's does.
@@ -54,9 +55,9 @@ public final class Database<Server: SyncableServer>: Sendable {
     /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`, and a type named
     /// `AnyReference`, a name the database keeps for the links it registers itself.
     ///
-    /// Relationships are paired here: each `@Relationship` kind, such as `.oneToMany(inverse: "folder")`, with the
-    /// inverse it names, which must point back, declare the mirror kind, such as `.manyToOne`, and name it in turn.
-    /// Any mismatch throws, and so does a `@Relationship` below a type's top level.
+    /// Relationships are paired here: each `@Relationship(source:)` with the declaring side it names, which must target
+    /// its type and be answered only once, and each delete rule checked against the two shapes. Any mismatch throws,
+    /// and so does a `@Relationship` below a type's top level.
     public init(for types: [any Codable.Type], server: Server, file: URL?) throws(Error) {
         if let reserved = types.first(where: { String(describing: $0) == AnyReference.typeName }) {
             throw DatabaseError(code: SQLITE_MISUSE, message: "\(String(reflecting: reserved)) is named \(AnyReference.typeName), which the database keeps for relationships.")

@@ -2,7 +2,7 @@ import CSQLite
 @testable import SwiftDatabase
 import Testing
 
-/// How the database pairs `@Relationship` properties by the inverses they name when it opens.
+/// How the database pairs each `@Relationship(source:)` with the side it answers, and checks delete rules, when it opens.
 struct RelationshipTests {
     typealias Note = ReferenceTests.Note
     typealias Tag = ReferenceTests.Tag
@@ -14,125 +14,173 @@ struct RelationshipTests {
 
     struct Album: Codable, Identifiable {
         var id: Int
-        @Relationship var cover: Reference<Photo>?
-        @Relationship var photos: [Reference<Photo>]
+        @Relationship(target: Photo.self) var cover: Reference<Photo>?
+        @Relationship(target: Photo.self) var photos: [Reference<Photo>]
     }
 
     struct Person: Codable, Identifiable {
         var id: Int
-        @Relationship(.oneToOne(inverse: "owner", deleteRule: .cascade)) var passport: Reference<Passport>?
-        @Relationship(.manyToMany(inverse: "friends")) var friends: [Reference<Person>]
+        @Relationship(target: Passport.self, deleteRule: .cascade) var passport: Reference<Passport>?
+        @Relationship(source: \Person.self) var friends: [Reference<Person>]
     }
 
     struct Passport: Codable, Identifiable {
         var id: Int
-        @Relationship(.oneToOne(inverse: "passport")) var owner: Reference<Person>?
+        @Relationship(source: \Person.passport) var owner: Reference<Person>?
     }
 
     struct Directory: Codable, Identifiable {
         var id: Int
-        @Relationship(.manyToOne(inverse: "children")) var parent: Reference<Directory>?
-        @Relationship(.oneToMany(inverse: "parent", deleteRule: .cascade)) var children: [Reference<Directory>]
+        @Relationship(source: \Directory.children) var parent: Reference<Directory>?
+        @Relationship(target: Directory.self, deleteRule: .cascade) var children: [Reference<Directory>]
     }
 
     struct Employee: Codable, Identifiable {
         var id: Int
-        @Relationship var manager: Reference<Employee>?
+        @Relationship(target: Employee.self) var manager: Reference<Employee>?
     }
 
     struct User: Codable, Identifiable {
         var id: Int
-        @Relationship(.manyToMany(inverse: "followers")) var following: [Reference<User>]
-        @Relationship(.manyToMany(inverse: "following")) var followers: [Reference<User>]
+        @Relationship(target: User.self) var following: [Reference<User>]
+        @Relationship(source: \User.following) var followers: [Reference<User>]
     }
 
     struct Contact: Codable, Identifiable {
         var id: Int
-        @Relationship(.manyToMany(inverse: "friends")) var friends: [Reference<Contact>]
-        @Relationship(.manyToMany(inverse: "colleagues")) var colleagues: [Reference<Contact>]
+        @Relationship(source: \Contact.self) var friends: [Reference<Contact>]
+        @Relationship(source: \Contact.self) var colleagues: [Reference<Contact>]
     }
 
     struct Message: Codable, Identifiable {
         var id: Int
-        @Relationship var sender: Reference<Member>?
-        @Relationship(.manyToMany(inverse: "messages")) var recipients: [Reference<Member>]
+        @Relationship(target: Member.self) var sender: Reference<Member>?
+        @Relationship(target: Member.self) var recipients: [Reference<Member>]
     }
 
     struct Member: Codable, Identifiable {
         var id: Int
-        @Relationship(.manyToMany(inverse: "recipients")) var messages: [Reference<Message>]
+        @Relationship(source: \Message.recipients) var messages: [Reference<Message>]
     }
 
     struct Flight: Codable, Identifiable {
         var id: Int
-        @Relationship(.manyToOne(inverse: "departures")) var origin: Reference<Airport>?
-        @Relationship(.manyToOne(inverse: "arrivals")) var destination: Reference<Airport>?
+        @Relationship(source: \Airport.departures) var origin: Reference<Airport>?
+        @Relationship(source: \Airport.arrivals) var destination: Reference<Airport>?
     }
 
     struct Airport: Codable, Identifiable {
         var id: String
-        @Relationship(.oneToMany(inverse: "origin")) var departures: [Reference<Flight>]
-        @Relationship(.oneToMany(inverse: "destination")) var arrivals: [Reference<Flight>]
+        @Relationship(target: Flight.self) var departures: [Reference<Flight>]
+        @Relationship(target: Flight.self) var arrivals: [Reference<Flight>]
+    }
+
+    struct Label: Codable, Identifiable {
+        var id: Int
+        @Relationship(target: Memo.self, deleteRule: .deny) var memos: [Reference<Memo>]
+    }
+
+    struct Memo: Codable, Identifiable {
+        var id: Int
+        @Relationship(source: \Label.memos) var labels: [Reference<Label>]
+    }
+
+    struct Playlist: Codable, Identifiable {
+        var id: Int
+        @Relationship(target: Song.self, deleteRule: .deny) var songs: [Reference<Song>]
+    }
+
+    struct Song: Codable, Identifiable {
+        var id: Int
+    }
+
+    struct Record: Codable, Identifiable {
+        var id: Int
+        @Relationship(target: Song.self, deleteRule: .deny) var song: Reference<Song>?
     }
 
     struct Lost: Codable, Identifiable {
         var id: Int
-        @Relationship(.manyToOne(inverse: "lost")) var photo: Reference<Photo>?
+        @Relationship(source: \Photo.id) var photo: Reference<Photo>?
+    }
+
+    struct Hub: Codable, Identifiable {
+        var id: Int
+        @Relationship(target: Spoke.self) var spokes: [Reference<Spoke>]
+        @Relationship(source: \Spoke.hub) var extra: [Reference<Spoke>]
+    }
+
+    struct Spoke: Codable, Identifiable {
+        var id: Int
+        @Relationship(source: \Hub.spokes) var hub: Reference<Hub>?
     }
 
     struct Deck: Codable, Identifiable {
         var id: Int
-        @Relationship var slides: [Reference<Photo>]
+        @Relationship(target: Photo.self) var slides: [Reference<Photo>]
     }
 
     struct Slide: Codable, Identifiable {
         var id: Int
-        @Relationship(.manyToOne(inverse: "slides")) var deck: Reference<Deck>?
-    }
-
-    struct Page: Codable, Identifiable {
-        var id: Int
-        @Relationship(.manyToOne(inverse: "pages")) var chapter: Reference<Chapter>?
-    }
-
-    struct Chapter: Codable, Identifiable {
-        var id: Int
-        @Relationship var pages: [Reference<Page>]
-    }
-
-    struct Item: Codable, Identifiable {
-        var id: Int
-        @Relationship(.manyToOne(inverse: "items")) var bin: Reference<Bin>?
-    }
-
-    struct Bin: Codable, Identifiable {
-        var id: Int
-        @Relationship(.manyToMany(inverse: "bin")) var items: [Reference<Item>]
+        @Relationship(source: \Deck.slides) var deck: Reference<Deck>?
     }
 
     struct Fan: Codable, Identifiable {
         var id: Int
-        @Relationship(.manyToMany(inverse: "fans")) var likes: [Reference<Band>]
-        @Relationship(.manyToMany(inverse: "fans")) var follows: [Reference<Band>]
+        @Relationship(source: \Band.fans) var likes: [Reference<Band>]
+        @Relationship(source: \Band.fans) var follows: [Reference<Band>]
     }
 
     struct Band: Codable, Identifiable {
         var id: Int
-        @Relationship(.manyToMany(inverse: "likes")) var fans: [Reference<Fan>]
+        @Relationship(target: Fan.self) var fans: [Reference<Fan>]
+    }
+
+    struct Mirror: Codable, Identifiable {
+        var id: Int
+        @Relationship(source: \Photo.self) var photo: Reference<Photo>?
+    }
+
+    struct Gallery: Codable, Identifiable {
+        var id: Int
+        @Relationship(target: Photo.self, deleteRule: .cascade) var photos: [Reference<Photo>]
+    }
+
+    struct Student: Codable, Identifiable {
+        var id: Int
+        @Relationship(target: Course.self, deleteRule: .cascade) var courses: [Reference<Course>]
+    }
+
+    struct Course: Codable, Identifiable {
+        var id: Int
+        @Relationship(source: \Student.courses) var students: [Reference<Student>]
+    }
+
+    struct Page: Codable, Identifiable {
+        var id: Int
+        @Relationship(target: Chapter.self, deleteRule: .cascade) var chapter: Reference<Chapter>?
+    }
+
+    struct Chapter: Codable, Identifiable {
+        var id: Int
+        @Relationship(source: \Page.chapter) var pages: [Reference<Page>]
     }
 
     struct Outer: Codable, Identifiable {
         struct Inner: Codable {
-            @Relationship var photo: Reference<Photo>?
+            @Relationship(target: Photo.self) var photo: Reference<Photo>?
         }
 
         var id: Int
         var inner: Inner
     }
 
-    /// Each relationship the database pairs for `types`, as "target inverse kind", such as "Tag notes manyToMany".
+    /// Each relationship the database pairs for `types`, as "target inverse kind", such as "Tag notes manyToMany",
+    /// followed by its delete rule unless it is `nullify`.
     func pairs(_ types: [any Codable.Type]) throws -> [String: String] {
-        try LocalDatabase(for: types, file: nil).relationships.mapValues { [$0.target, $0.inverse ?? "nil", $0.relationship.rawValue].joined(separator: " ") }
+        try LocalDatabase(for: types, file: nil).relationships.mapValues {
+            ([$0.target, $0.inverse ?? "nil", $0.relationship.rawValue] + ($0.deleteRule == .nullify ? [] : [$0.deleteRule.rawValue])).joined(separator: " ")
+        }
     }
 
     /// The error opening a database of `types` throws.
@@ -140,25 +188,25 @@ struct RelationshipTests {
         #expect(throws: DatabaseError.self) { try LocalDatabase(for: types, file: nil) }
     }
 
-    @Test func eachSidePairsWithTheInverseItNames() throws {
+    @Test func eachSourcePairsWithTheTargetItAnswers() throws {
         #expect(try pairs([Note.self, Tag.self, Folder.self]) == [
             "Note.tags": "Tag notes manyToMany",
             "Tag.notes": "Note tags manyToMany",
+            "Folder.notes": "Note folder oneToMany cascade",
             "Note.folder": "Folder notes oneToMany",
-            "Folder.notes": "Note folder oneToMany",
             "Note.related": "Note nil toMany",
         ])
         #expect(try pairs([Person.self, Passport.self]) == [
-            "Person.passport": "Passport owner oneToOne",
+            "Person.passport": "Passport owner oneToOne cascade",
             "Passport.owner": "Person passport oneToOne",
             "Person.friends": "Person friends manyToMany",
-        ], "A property naming itself is its own inverse.")
+        ], "A source of itself is its own other side.")
     }
 
     @Test func aTypeMayRelateToItselfInSeveralWays() throws {
         #expect(try pairs([Directory.self]) == [
+            "Directory.children": "Directory parent oneToMany cascade",
             "Directory.parent": "Directory children oneToMany",
-            "Directory.children": "Directory parent oneToMany",
         ])
         #expect(try pairs([User.self]) == [
             "User.following": "User followers manyToMany",
@@ -172,10 +220,10 @@ struct RelationshipTests {
 
     @Test func twoTypesMayRelateInSeveralRoles() throws {
         #expect(try pairs([Flight.self, Airport.self]) == [
-            "Flight.origin": "Airport departures oneToMany",
             "Airport.departures": "Flight origin oneToMany",
-            "Flight.destination": "Airport arrivals oneToMany",
+            "Flight.origin": "Airport departures oneToMany",
             "Airport.arrivals": "Flight destination oneToMany",
+            "Flight.destination": "Airport arrivals oneToMany",
         ])
         #expect(try pairs([Message.self, Member.self]) == [
             "Message.sender": "Member nil toOne",
@@ -184,28 +232,48 @@ struct RelationshipTests {
         ], "A pointer sits beside a pair to the same target.")
     }
 
-    @Test func aPropertyWithoutAKindIsAPointer() throws {
+    @Test func aTargetNothingAnswersIsAPointer() throws {
         #expect(try pairs([Album.self, Photo.self]) == ["Album.cover": "Photo nil toOne", "Album.photos": "Photo nil toMany"])
-        #expect(try pairs([Album.self]) == ["Album.cover": "Photo nil toOne", "Album.photos": "Photo nil toMany"], "An unregistered target points nothing back.")
+        #expect(try pairs([Album.self]) == ["Album.cover": "Photo nil toOne", "Album.photos": "Photo nil toMany"], "An unregistered target answers nothing.")
         #expect(try pairs([Employee.self]) == ["Employee.manager": "Employee nil toOne"], "A reference to its own type points one way.")
     }
 
-    @Test func anInverseThatDoesNotAnswerFailsTheOpen() {
+    @Test func denyFitsAHolderOfMany() throws {
+        #expect(try pairs([Label.self, Memo.self])["Label.memos"] == "Memo labels manyToMany deny")
+        #expect(try pairs([Playlist.self, Song.self])["Playlist.songs"] == "Song nil toMany deny", "Even a pointer.")
+    }
+
+    @Test func aSourceThatDoesNotAnswerFailsTheOpen() {
         let missing = refusal([Lost.self, Photo.self])
         #expect(missing?.code == SQLITE_MISUSE)
-        #expect(missing?.message == "Lost.photo names Photo.lost as its inverse, but Photo has no such relationship.")
+        #expect(missing?.message == "Lost.photo answers Photo.id, but Photo has no such relationship.")
+
+        let answering = refusal([Hub.self, Spoke.self])
+        #expect(answering?.message == "Hub.extra answers Spoke.hub, but Spoke.hub answers another relationship itself. Only a declaring side can be answered.")
 
         let elsewhere = refusal([Deck.self, Slide.self, Photo.self])
-        #expect(elsewhere?.message == "Slide.deck names Deck.slides as its inverse, but Deck.slides points at Photo, not Slide.")
+        #expect(elsewhere?.message == "Slide.deck answers Deck.slides, but Deck.slides targets Photo, not Slide.")
 
-        let pointer = refusal([Page.self, Chapter.self])
-        #expect(pointer?.message == "Page.chapter is manyToOne, so its inverse Chapter.pages must be oneToMany, but it is a pointer.")
+        let twice = refusal([Fan.self, Band.self])
+        #expect(twice?.message == "Band.fans is answered by both Fan.follows and Fan.likes. Only one property can answer it.")
 
-        let kind = refusal([Item.self, Bin.self])
-        #expect(kind?.message == "Bin.items is manyToMany, so its inverse Item.bin must be manyToMany, but it is manyToOne.")
+        let itself = refusal([Mirror.self, Photo.self])
+        #expect(itself?.message == "Mirror.photo answers itself, but it points at Photo, not Mirror.")
+    }
 
-        let taken = refusal([Fan.self, Band.self])
-        #expect(taken?.message == "Fan.follows names Band.fans as its inverse, but Band.fans names Fan.likes instead.")
+    @Test func aDeleteRuleThatDoesNotFitFailsTheOpen() {
+        let pointer = refusal([Gallery.self, Photo.self])
+        #expect(pointer?.code == SQLITE_MISUSE)
+        #expect(pointer?.message == "Gallery.photos cascades, but nothing answers it, so each Photo may belong to others. Only a relationship whose source holds one can cascade.")
+
+        let shared = refusal([Student.self, Course.self])
+        #expect(shared?.message == "Student.courses cascades, but Course.students holds many, so each Course may belong to others. Only a relationship whose source holds one can cascade.")
+
+        let parent = refusal([Page.self, Chapter.self])
+        #expect(parent?.message == "Page.chapter cascades, but Chapter.pages holds many, so each Chapter may belong to others. Only a relationship whose source holds one can cascade.")
+
+        let one = refusal([Record.self, Song.self])
+        #expect(one?.message == "Record.song denies, but it holds one Song that others may hold too. Only a relationship holding many, or a one-to-one, can deny.")
     }
 
     @Test func aRelationshipBelowTheTopLevelFailsTheOpen() {
