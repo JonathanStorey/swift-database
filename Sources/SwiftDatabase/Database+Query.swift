@@ -1,5 +1,9 @@
 import CSQLite
 public import Foundation
+#if canImport(FoundationInternationalization)
+// Linux's Foundation keeps the localized comparators here, and member import visibility needs it named.
+import FoundationInternationalization
+#endif
 import Versioning
 
 extension Database {
@@ -259,6 +263,8 @@ private extension SortDescriptor where Compared: Decodable {
                 collation = " COLLATE SWIFT"
             } else if comparator == .lexical {
                 collation = " COLLATE LEXICAL"
+            } else if comparator == .localized {
+                collation = " COLLATE LOCALIZED"
             } else if comparator == .localizedStandard {
                 collation = " COLLATE LOCALIZED_STANDARD"
             } else {
