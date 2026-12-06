@@ -8,23 +8,19 @@ public import SwiftSyntaxMacros
 /// schema.
 ///
 /// ```swift
-/// @Relationship(deleteRule: .cascade, inverse: \Tag.notes) var tags: [Reference<Tag>]
+/// @Relationship(deleteRule: .cascade) var tags: [Reference<Tag>]
 ///
-/// // expands to
+/// // inside `struct Note`, expands to
 /// var tags: [Reference<Tag>] { get { _tags.references } }
 /// private var _tags = _RelationshipStorage<_Relationship_tags>()
 /// private enum _Relationship_tags: _RelationshipDescription {
+///     typealias Holder = Note
 ///     typealias Target = Tag
 ///     static var name: String { "tags" }
 ///     static var isMany: Bool { true }
-///     static var inverse: String? { "notes" }
 ///     static var deleteRule: Relationship.DeleteRule { .cascade }
-///     static func _checkInverse() { _relationshipInverse(\Tag.notes, of: Note.self) }
 /// }
 /// ```
-///
-/// The inverse check makes the compiler confirm that `\Tag.notes` exists and points back at the holder, as
-/// `[Reference<Note>]` or `Reference<Note>?`.
 public struct RelationshipMacro {}
 
 extension RelationshipMacro: AccessorMacro {
@@ -47,53 +43,32 @@ extension RelationshipMacro: PeerMacro {
         let property: (name: String, target: String, isMany: Bool) = try declaration.relationshipProperty()
         let marker: String = "_Relationship_" + property.name
 
-        // The arguments, as written. A missing delete rule is the default, and a missing or `nil` inverse makes a
-        // one-sided pointer.
+        // The delete rule as written, or the default.
         var deleteRule: ExprSyntax = ".nullify"
-        var inverse: (keyPath: KeyPathExprSyntax, name: String)?
         for argument in node.arguments?.as(LabeledExprListSyntax.self) ?? [] {
-            switch argument.label?.text {
-            case "deleteRule":
-                deleteRule = argument.expression
-            case "inverse":
-                if argument.expression.is(NilLiteralExprSyntax.self) { continue }
-                guard let keyPath = argument.expression.as(KeyPathExprSyntax.self) else {
-                    throw MacroExpansionErrorMessage("@Relationship's inverse must be a key path such as \\Tag.notes.")
-                }
-                guard keyPath.root != nil, keyPath.components.count == 1,
-                      let component = keyPath.components.first?.component.as(KeyPathPropertyComponentSyntax.self) else {
-                    throw MacroExpansionErrorMessage("@Relationship's inverse must name a type and one of its properties, such as \\Tag.notes.")
-                }
-                inverse = (keyPath, component.declName.baseName.text)
-            default:
-                throw MacroExpansionErrorMessage("@Relationship takes only deleteRule: and inverse:.")
+            guard argument.label?.text == "deleteRule" else {
+                throw MacroExpansionErrorMessage("@Relationship takes only deleteRule:.")
             }
+            deleteRule = argument.expression
         }
 
-        // The inverse's property name, such as "notes", and the check that it points back at the holder: the
-        // innermost type around the property.
-        var inverseName: String = "nil"
-        var inverseCheck: String = ""
-        if let inverse {
-            let holder: String? = context.lexicalContext.lazy.compactMap { (scope: Syntax) -> String? in
-                scope.as(StructDeclSyntax.self)?.name.text ?? scope.as(ClassDeclSyntax.self)?.name.text ?? scope.as(ActorDeclSyntax.self)?.name.text
-            }.first
-            guard let holder else {
-                throw MacroExpansionErrorMessage("@Relationship must be on a property of a struct, class or actor.")
-            }
-            inverseName = "\"\(inverse.name)\""
-            inverseCheck = "\nstatic func _checkInverse() { _relationshipInverse(\(inverse.keyPath.trimmedDescription), of: \(holder).self) }"
+        // The innermost type around the property holds it.
+        let holder: String? = context.lexicalContext.lazy.compactMap { (scope: Syntax) -> String? in
+            scope.as(StructDeclSyntax.self)?.name.text ?? scope.as(ClassDeclSyntax.self)?.name.text ?? scope.as(ActorDeclSyntax.self)?.name.text
+        }.first
+        guard let holder else {
+            throw MacroExpansionErrorMessage("@Relationship must be on a property of a struct, class or actor.")
         }
 
         return [
             "private var _\(raw: property.name) = _RelationshipStorage<\(raw: marker)>()",
             """
             private enum \(raw: marker): _RelationshipDescription {
+                typealias Holder = \(raw: holder)
                 typealias Target = \(raw: property.target)
                 static var name: String { "\(raw: property.name)" }
                 static var isMany: Bool { \(raw: property.isMany) }
-                static var inverse: String? { \(raw: inverseName) }
-                static var deleteRule: Relationship.DeleteRule { \(deleteRule.trimmed) }\(raw: inverseCheck)
+                static var deleteRule: Relationship.DeleteRule { \(deleteRule.trimmed) }
             }
             """,
         ]

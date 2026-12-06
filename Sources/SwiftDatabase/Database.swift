@@ -24,6 +24,9 @@ public final class Database<Server: SyncableServer>: Sendable {
     let merges: [String: DefaultMerge<JSONRepresentation>]
     /// The properties that hold an `@Asset` of each type that has any, keyed by type name.
     let assetKeys: [String: Set<String>]
+    /// Each `@Relationship` property, keyed by path, such as `"Note.tags"`: the type it points at, the property there
+    /// pointing back, or `nil` for a pointer, and the kind of relationship its links belong to.
+    let relationships: [String: (target: String, inverse: String?, relationship: AnyReference.Relationship)]
     /// The folder of asset files: `<file>.assets` beside the database file, or a temporary folder in memory.
     let assets: URL
     /// Whether the asset folder goes away with the database, as an in-memory database's does.
@@ -50,6 +53,10 @@ public final class Database<Server: SyncableServer>: Sendable {
     /// value the current type still cannot decode is fetched as missing. A type the server refuses in `schema(for:)`
     /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`, and a type named
     /// `AnyReference`, a name the database keeps for the links it registers itself.
+    ///
+    /// Relationships are paired here, from the types alone: two types that point at each other with exactly one
+    /// `@Relationship` property each are one relationship's two sides. More than one property on a side throws, since
+    /// nothing tells them apart, and so does a `@Relationship` below a type's top level.
     public init(for types: [any Codable.Type], server: Server, file: URL?) throws(Error) {
         if let reserved = types.first(where: { String(describing: $0) == AnyReference.typeName }) {
             throw DatabaseError(code: SQLITE_MISUSE, message: "\(String(reflecting: reserved)) is named \(AnyReference.typeName), which the database keeps for relationships.")
@@ -61,6 +68,7 @@ public final class Database<Server: SyncableServer>: Sendable {
         serverSchemas = try types.schemas(server.schema(for:))
         merges = types.merges()
         assetKeys = try schemas.assetKeys()
+        relationships = try schemas.relationships()
         assets = file.map { $0.deletingLastPathComponent().appending(path: $0.lastPathComponent + ".assets", directoryHint: .isDirectory) }
             ?? URL.temporaryDirectory.appending(path: UUID().uuidString + ".assets", directoryHint: .isDirectory)
         removesAssets = file == nil

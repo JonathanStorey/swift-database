@@ -131,7 +131,7 @@ extension [String: JSONSchema] {
     }
 }
 
-private extension JSONRepresentation {
+extension JSONRepresentation {
     /// How many times `key` appears as an object's key, at any depth.
     func count(of key: String) -> Int {
         switch self {
