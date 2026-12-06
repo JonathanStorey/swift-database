@@ -4,6 +4,9 @@ import Testing
 import Versioning
 
 private struct Item: Codable, Identifiable {
+    /// Computed, so no query can read it in SQL.
+    var titleLength: Int { title.count }
+
     enum Priority: String, Codable, CaseIterable {
         case low, high
     }
@@ -33,7 +36,7 @@ private struct Item: Codable, Identifiable {
 struct FilterSQLTests {
     /// Values at the edges: missing optionals, zero and negatives, integers past `Double`'s precision, empty,
     /// non-ASCII and decomposed text, the earliest and latest dates, and empty and full lists.
-    private static let items: [Item] = {
+    fileprivate static let items: [Item] = {
         let start = Date(timeIntervalSinceReferenceDate: 0)
         let titles = ["", "A", "B", "a", "b", "\u{E9}", "e\u{301}", "Zebra", "\u{1F600}"]
         let ranks = [Int.min, -1, 0, 1, 2, 3, 42, Int.max]
@@ -60,7 +63,7 @@ struct FilterSQLTests {
 
     /// Every operator in both orders, logic nested three deep, `nil` checks, constant and stored lists, conditions on
     /// elements, optional chaining, and text that only canonical equivalence calls equal.
-    private static let predicates: [Predicate<Item>] = {
+    fileprivate static let predicates: [Predicate<Item>] = {
         let high = Item.Priority.high
         let cutoff = Date(timeIntervalSinceReferenceDate: 0)
         let edge: Int64 = 9_007_199_254_740_992
@@ -285,5 +288,66 @@ struct EditMergeTests {
         try database.transaction { $0.insert(base) }
         try database.transaction { $0.delete(base) }
         #expect(try save(Card(id: "c1", title: "Ours", body: "B"), from: base, in: database) == Card(id: "c1", title: "Ours", body: "B"))
+    }
+}
+
+/// Public queries give exactly what Swift gives by decoding every value, then filtering, sorting and slicing.
+struct QueryAgreementTests {
+    /// Text under each comparator and in reverse, numbers, dates, an optional, two terms, and a computed property.
+    private static let sorts: [[SortDescriptor<Item>]] = [
+        [],
+        [SortDescriptor(\.title)],
+        [SortDescriptor(\.title, comparator: .lexical)],
+        [SortDescriptor(\.title, comparator: .localized, order: .reverse)],
+        [SortDescriptor(\.rank, order: .reverse)],
+        [SortDescriptor(\.score), SortDescriptor(\.title, comparator: .lexical)],
+        [SortDescriptor(\.due)],
+        [SortDescriptor(\.subtitle)],
+        [SortDescriptor(\.big, order: .reverse)],
+        [SortDescriptor(\.titleLength)],
+    ]
+
+    @Test func everyQueryMatchesSwift() throws {
+        let database = try LocalDatabase(for: [Item.self], file: nil)
+        try database.transaction { $0.insert(FilterSQLTests.items) }
+        let predicates: [Predicate<Item>?] = [nil, #Predicate { $0.titleLength > 1 }] + FilterSQLTests.predicates
+        for predicate in predicates {
+            let filtered: [Item] = try FilterSQLTests.items.filter { try predicate?.evaluate($0) ?? true }
+            #expect(try database.count(Item.self, where: predicate, in: nil) == filtered.count)
+            for sort in Self.sorts {
+                for (offset, limit) in [(0, nil), (2, 3)] as [(Int, Int?)] {
+                    let expected: [UUID] = Array(filtered.sorted(using: sort).dropFirst(offset).prefix(limit ?? .max)).map(\.id)
+                    let found: [UUID] = try database.fetch(Item.self, where: predicate, sortBy: sort, offset: offset, limit: limit, in: nil).map(\.id)
+                    #expect(found == expected, "\(predicate.flatMap(JSONFilter.init).map(String.init(describing:)) ?? "all") sorted by \(sort.map(\.keyPath)) from \(offset)")
+                }
+            }
+        }
+    }
+
+    @Test func aRelationshipPredicateReadsTheLinks() throws {
+        typealias Note = ReferenceTests.Note
+        typealias Tag = ReferenceTests.Tag
+        let database = try LinkReadTests().database()
+        let two = 2, three = 3, one = 1
+        let first = "f1", other = "n2", note = "n1"
+        let predicates: [Predicate<Note>] = [
+            #Predicate { $0.tags.contains { tag in tag.id == two } },
+            #Predicate { $0.tags.contains { tag in tag.id == three } },
+            #Predicate { !$0.tags.contains { tag in tag.id == one } },
+            #Predicate { $0.tags.contains { tag in tag.id > one } },
+            #Predicate { $0.folder?.id == first },
+            #Predicate { $0.folder?.id != first },
+            #Predicate { $0.folder == nil },
+            #Predicate { $0.folder != nil },
+            #Predicate { $0.related.contains { related in related.id == other } },
+        ]
+        let notes: [Note] = try ["n1", "n2"].compactMap { try database.fetch(Note.self, id: $0) }
+        for predicate in predicates {
+            let filter = try #require(JSONFilter(predicate), "Every one runs in SQL.")
+            let expected: [String] = try notes.filter { try predicate.evaluate($0) }.map(\.id)
+            #expect(try database.fetch(Note.self, where: predicate, in: nil).map(\.id) == expected, "\(filter)")
+        }
+        let tagged = #Predicate<Tag> { $0.notes.contains { tagged in tagged.id == note } }
+        #expect(try database.fetch(Tag.self, where: tagged, in: nil).map(\.id) == [1, 2], "From the answering side.")
     }
 }
