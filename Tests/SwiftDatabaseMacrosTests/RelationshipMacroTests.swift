@@ -12,8 +12,8 @@ struct RelationshipMacroTests {
         "References": MacroSpec(type: RelationshipMacro.self),
     ]
 
-    func expect(_ source: String, expands expanded: String, diagnostics: [DiagnosticSpec] = [], sourceLocation: Testing.SourceLocation = #_sourceLocation) {
-        assertMacroExpansion(source, expandedSource: expanded, diagnostics: diagnostics, macroSpecs: macros, indentationWidth: .spaces(4)) { failure in
+    func expect(_ source: String, expands expanded: String, diagnostics: [DiagnosticSpec] = [], applying fixIts: [String]? = nil, fixed: String? = nil, sourceLocation: Testing.SourceLocation = #_sourceLocation) {
+        assertMacroExpansion(source, expandedSource: expanded, diagnostics: diagnostics, macroSpecs: macros, applyFixIts: fixIts, fixedSource: fixed, indentationWidth: .spaces(4)) { failure in
             Issue.record(Comment(rawValue: failure.message), sourceLocation: sourceLocation)
         }
     }
@@ -218,21 +218,38 @@ struct RelationshipMacroTests {
         }
     }
 
-    @Test func itRefusesOtherProperties() {
-        let message = "@Relationship's property is [Reference<Target>] or Reference<Target>?."
-        expect(
-            """
-            struct Note {
-                @Relationship var tags: [Tag.ID]
-            }
-            """,
-            expands: """
-            struct Note {
-                var tags: [Tag.ID]
-            }
-            """,
-            diagnostics: [DiagnosticSpec(message: message, line: 2, column: 5), DiagnosticSpec(message: message, line: 2, column: 5)]
-        )
+    @Test func itOffersTheReferenceTypeForAPropertyWithoutIt() {
+        // The attribute, the property as written, the message, the Fix-Its offered, and the property once the first is applied.
+        for (attribute, property, message, fixIts, fixed) in [
+            ("@Relationship", "var tags: [Tag.ID]", "@Relationship's property is [Reference<Tag>], not [Tag.ID].", ["Use [Reference<Tag>]"], "var tags: [Reference<Tag>]"),
+            ("@Relationship(source: \\Folder.notes)", "var folder: Folder?", "@Relationship's property is Reference<Folder>?, not Folder?.", ["Use Reference<Folder>?"], "var folder: Reference<Folder>?"),
+            ("@Relationship(target: Note.self)", "var notes", "@Relationship's property needs its type, [Reference<Note>] or Reference<Note>?.", ["Add the type [Reference<Note>]", "Add the type Reference<Note>?"], "var notes: [Reference<Note>]"),
+            ("@Reference(to: Photo.self)", "var cover", "@Reference's property needs its type, Reference<Photo>?.", ["Add the type Reference<Photo>?"], "var cover: Reference<Photo>?"),
+            ("@Reference", "var cover: Photo", "@Reference's property is Reference<Photo>?, not Photo.", ["Use Reference<Photo>?"], "var cover: Reference<Photo>?"),
+            ("@References(to: Photo.self)", "var photos // in order", "@References's property needs its type, [Reference<Photo>].", ["Add the type [Reference<Photo>]"], "var photos: [Reference<Photo>] // in order"),
+            ("@References", "var photos: [Photo.ID]?", "@References's property is [Reference<Photo>], not [Photo.ID]?.", ["Use [Reference<Photo>]"], "var photos: [Reference<Photo>]"),
+            ("@Reference", "var cover", "@Reference's property needs its type, Reference<Target>?, where Target is the type it points at.", [], "var cover"),
+        ] {
+            expect(
+                """
+                struct Album {
+                    \(attribute) \(property)
+                }
+                """,
+                expands: """
+                struct Album {
+                    \(property)
+                }
+                """,
+                diagnostics: [DiagnosticSpec(message: message, line: 2, column: 5, fixIts: fixIts.map { FixItSpec(message: $0) })],
+                applying: Array(fixIts.prefix(1)),
+                fixed: """
+                struct Album {
+                    \(attribute) \(fixed)
+                }
+                """
+            )
+        }
     }
 
     @Test func itRefusesAnInitialValue() {
@@ -248,7 +265,7 @@ struct RelationshipMacroTests {
                 var tags: [Reference<Tag>] = []
             }
             """,
-            diagnostics: [DiagnosticSpec(message: message, line: 2, column: 5), DiagnosticSpec(message: message, line: 2, column: 5)]
+            diagnostics: [DiagnosticSpec(message: message, line: 2, column: 5)]
         )
     }
 

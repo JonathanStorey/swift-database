@@ -1,4 +1,5 @@
 import SwiftCompilerPlugin
+import SwiftDiagnostics
 public import SwiftSyntax
 import SwiftSyntaxBuilder
 public import SwiftSyntaxMacros
@@ -36,8 +37,10 @@ extension RelationshipMacro: AccessorMacro {
         providingAccessorsOf declaration: some DeclSyntaxProtocol,
         in context: some MacroExpansionContext
     ) throws -> [AccessorDeclSyntax] {
-        let attribute: String = "@" + (node.attributeName.trimmedDescription.split(separator: ".").last ?? "")
-        let property: (name: String, target: String, isMany: Bool) = try declaration.relationshipProperty(attribute)
+        // The peer expansion reports a property that does not fit, once, with its Fix-Its.
+        guard let property: (name: String, target: String, isMany: Bool) = try? declaration.relationshipProperty(node) else {
+            return []
+        }
         return [property.isMany ? "get { _\(raw: property.name).references }" : "get { _\(raw: property.name).references.first }"]
     }
 }
@@ -51,7 +54,7 @@ extension RelationshipMacro: PeerMacro {
         // The attribute as written, such as "@References", even when qualified as `@SwiftDatabase.References`.
         let attribute: String = "@" + (node.attributeName.trimmedDescription.split(separator: ".").last ?? "")
         let isReference: Bool = attribute != "@Relationship"
-        let property: (name: String, target: String, isMany: Bool) = try declaration.relationshipProperty(attribute)
+        let property: (name: String, target: String, isMany: Bool) = try declaration.relationshipProperty(node)
         let marker: String = "_Relationship_" + property.name
         if attribute == "@Reference" && property.isMany {
             throw MacroExpansionErrorMessage("@Reference holds one value, as Reference<\(property.target)>?. Use @References for many.")
@@ -119,20 +122,22 @@ extension RelationshipMacro: PeerMacro {
 }
 
 private extension DeclSyntaxProtocol {
-    /// The property `attribute`, such as `"@Relationship"`, is attached to: its name, its target's type as written, and whether it holds many.
+    /// The property `attribute`, such as `@Relationship`, is attached to: its name, its target's type as written, and
+    /// whether it holds many.
     ///
     /// - Throws: Unless it is one `var` with a type of `[Reference<Target>]` or `Reference<Target>?`, no initializer and
-    ///   no accessors.
-    func relationshipProperty(_ attribute: String) throws -> (name: String, target: String, isMany: Bool) {
+    ///   no accessors. A missing type, or a type naming the target another way, such as `Photo?`, `[Photo]` or
+    ///   `Photo.ID?`, is refused with a Fix-It writing the `Reference` type in its place.
+    func relationshipProperty(_ attribute: AttributeSyntax) throws -> (name: String, target: String, isMany: Bool) {
+        let macro: String = "@" + (attribute.attributeName.trimmedDescription.split(separator: ".").last ?? "")
         guard let variable = self.as(VariableDeclSyntax.self), variable.bindingSpecifier.tokenKind == .keyword(.var),
               variable.bindings.count == 1, let binding = variable.bindings.first,
               let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text else {
-            throw MacroExpansionErrorMessage("\(attribute) must be on a single var.")
+            throw MacroExpansionErrorMessage("\(macro) must be on a single var.")
         }
         guard binding.initializer == nil, binding.accessorBlock == nil else {
-            throw MacroExpansionErrorMessage("\(attribute)'s property has no initial value or accessors: the database fills it.")
+            throw MacroExpansionErrorMessage("\(macro)'s property has no initial value or accessors: the database fills it.")
         }
-        let type: TypeSyntax? = binding.typeAnnotation?.type
 
         /// The `Target` of `Reference<Target>` or `SwiftDatabase.Reference<Target>`, as written.
         func target(of type: TypeSyntax) -> String? {
@@ -148,13 +153,77 @@ private extension DeclSyntaxProtocol {
             return argument.argument.trimmedDescription
         }
 
+        let type: TypeSyntax? = binding.typeAnnotation?.type
         if let element = type?.as(ArrayTypeSyntax.self)?.element, let target = target(of: element) {
             return (name, target, true)
         }
         if let wrapped = type?.as(OptionalTypeSyntax.self)?.wrappedType, let target = target(of: wrapped) {
             return (name, target, false)
         }
-        throw MacroExpansionErrorMessage("\(attribute)'s property is [Reference<Target>] or Reference<Target>?.")
+
+        // The type does not fit. The target is the one the arguments name, as `to: Photo.self`, `target: Photo.self` or
+        // `source: \Album.photos`, or else the one the type names, as `Photo`, `Photo.ID` or `Reference<Photo>`.
+        var named: String?
+        for argument in attribute.arguments?.as(LabeledExprListSyntax.self) ?? [] {
+            switch argument.label?.text {
+            case "to", "target":
+                if let type = argument.expression.as(MemberAccessExprSyntax.self), type.declName.baseName.text == "self" {
+                    named = type.base?.trimmedDescription
+                }
+            case "source":
+                named = argument.expression.as(KeyPathExprSyntax.self)?.root?.trimmedDescription
+            default:
+                break
+            }
+        }
+        var element: TypeSyntax? = type
+        var isMany: Bool = false
+        if let wrapped = element?.as(OptionalTypeSyntax.self)?.wrappedType ?? element?.as(ImplicitlyUnwrappedOptionalTypeSyntax.self)?.wrappedType {
+            element = wrapped
+        }
+        if let array = element?.as(ArrayTypeSyntax.self) {
+            element = array.element
+            isMany = true
+        }
+        if let id = element?.as(MemberTypeSyntax.self), id.name.text == "ID", id.genericArgumentClause == nil {
+            element = id.baseType
+        }
+        let written: String? = element.map { target(of: $0) ?? $0.trimmedDescription }
+        guard let target = named ?? written else {
+            let shapes: String = switch macro {
+            case "@Reference": "Reference<Target>?"
+            case "@References": "[Reference<Target>]"
+            default: "[Reference<Target>] or Reference<Target>?"
+            }
+            throw MacroExpansionErrorMessage("\(macro)'s property needs its type, \(shapes), where Target is the type it points at.")
+        }
+
+        // The types to offer: the one the attribute holds, or for `@Relationship`, the shape written, or both shapes.
+        let many: String = "[Reference<\(target)>]"
+        let one: String = "Reference<\(target)>?"
+        let offered: [String] = switch macro {
+        case "@Reference": [one]
+        case "@References": [many]
+        default: type == nil ? [many, one] : [isMany ? many : one]
+        }
+        let fixIts: [FixIt] = offered.map { (offer: String) -> FixIt in
+            let annotation = TypeAnnotationSyntax(colon: .colonToken(trailingTrivia: .space), type: TypeSyntax(stringLiteral: offer))
+            if let type {
+                return FixIt(message: MacroExpansionFixItMessage("Use \(offer)"),
+                             changes: [.replace(oldNode: Syntax(type), newNode: Syntax(annotation.type.with(\.trailingTrivia, type.trailingTrivia)))])
+            }
+            // The annotation goes between the name and whatever trivia followed it, such as a comment.
+            let typed: PatternBindingSyntax = binding
+                .with(\.pattern, binding.pattern.with(\.trailingTrivia, []))
+                .with(\.typeAnnotation, annotation.with(\.trailingTrivia, binding.pattern.trailingTrivia))
+            return FixIt(message: MacroExpansionFixItMessage("Add the type \(offer)"),
+                         changes: [.replace(oldNode: Syntax(binding), newNode: Syntax(typed))])
+        }
+        let message: String = type.map { "\(macro)'s property is \(offered.joined(separator: " or ")), not \($0.trimmedDescription)." }
+            ?? "\(macro)'s property needs its type, \(offered.joined(separator: " or "))."
+        throw DiagnosticsError(diagnostics: [
+            Diagnostic(node: attribute, message: MacroExpansionErrorMessage(message), fixIts: fixIts),
+        ])
     }
 }
 
