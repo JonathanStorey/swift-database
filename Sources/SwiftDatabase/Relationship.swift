@@ -112,6 +112,22 @@ public enum Relationship {
     }
 }
 
+extension Relationship {
+    /// The kind of relationship a property belongs to, from the shapes of its two sides.
+    enum Kind: String, Sendable {
+        /// A `@Reference`: it points at one value, and the far side declares nothing.
+        case toOne
+        /// A `@References`: it points at many values, and the far side declares nothing.
+        case toMany
+        /// Each side holds one value.
+        case oneToOne
+        /// One side holds many values, such as `Folder.notes`, and the other one, such as `Note.folder`.
+        case oneToMany
+        /// Each side holds many values.
+        case manyToMany
+    }
+}
+
 /// A relationship property as `@Relationship` describes it, in a type the macro writes for each property.
 ///
 /// Its members are static, so the description survives decoding, which rebuilds the holder's stored values.
@@ -209,7 +225,7 @@ extension [String: JSONSchema] {
     ///   name; for a source that is missing, is not a declaring side, targets another type or is answered twice; for a
     ///   declaring side nothing answers; for `cascade` unless the source holds one; and for `deny` on a holder of one,
     ///   unless it is a one-to-one.
-    func relationships() throws(DatabaseError) -> [String: (target: String, inverse: String?, relationship: AnyReference.Relationship, deleteRule: Relationship.DeleteRule)] {
+    func relationships() throws(DatabaseError) -> [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule)] {
         // Every top-level relationship, read from its `x-relationship` or `x-reference`, such as
         // "Note.tags: [Reference<Tag>]", its `x-source` on an answering side, and its `x-delete-rule`.
         var properties: [(holder: String, name: String, target: String, isMany: Bool, isReference: Bool, source: String?, deleteRule: Relationship.DeleteRule)] = []
@@ -282,7 +298,7 @@ extension [String: JSONSchema] {
             answers[named] = (property.holder, property.name, property.isMany)
         }
 
-        var relationships: [String: (target: String, inverse: String?, relationship: AnyReference.Relationship, deleteRule: Relationship.DeleteRule)] = [:]
+        var relationships: [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule)] = [:]
         for property in properties {
             let path: String = "\(property.holder).\(property.name)"
             // The other side, if any, and whether it holds many.
@@ -299,7 +315,7 @@ extension [String: JSONSchema] {
             } else {
                 throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) is a relationship, but nothing answers it. Answer it on \(property.target) with @Relationship(source: \\\(property.holder).\(property.name)), or make it \(property.isMany ? "@References" : "@Reference").")
             }
-            let relationship: AnyReference.Relationship = switch (property.isMany, other?.isMany) {
+            let kind: Relationship.Kind = switch (property.isMany, other?.isMany) {
             case (_, nil): property.isMany ? .toMany : .toOne
             case (true, true): .manyToMany
             case (false, false): .oneToOne
@@ -313,12 +329,12 @@ extension [String: JSONSchema] {
                 throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) cascades, but it is a reference, so each \(property.target) may belong to others. Only a relationship whose source holds one can cascade.")
             case .cascade where other?.isMany == true:
                 throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) cascades, but \(property.target).\(other!.name) holds many, so each \(property.target) may belong to others. Only a relationship whose source holds one can cascade.")
-            case .deny where !property.isMany && relationship != .oneToOne:
+            case .deny where !property.isMany && kind != .oneToOne:
                 throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) denies, but it holds one \(property.target) that others may hold too. Only a relationship holding many, or a one-to-one, can deny.")
             default:
                 break
             }
-            relationships[path] = (property.target, other?.name, relationship, property.deleteRule)
+            relationships[path] = (property.target, other?.name, kind, property.deleteRule)
         }
         return relationships
     }

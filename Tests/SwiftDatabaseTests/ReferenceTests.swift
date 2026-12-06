@@ -31,7 +31,7 @@ struct ReferenceTests {
     /// A reference from the holder to the tag `id`, linked at `timestamp`, to the tag's property `path`.
     func tag(_ id: Int, at timestamp: Timestamp = Timestamp(), path: String? = "notes") throws -> Reference<Tag> {
         let target = AnyReference.Path(type: "Tag", path: path, id: .number(String(id)))
-        let reference = AnyReference(holder, target, relationship: path == nil ? .toMany : .manyToMany, timestamp: timestamp)
+        let reference = AnyReference(source: holder, target: target, timestamp: timestamp)
         return try Reference(reference, holder: holder)
     }
 
@@ -83,28 +83,30 @@ struct ReferenceTests {
         #expect(fetched.tags.isEmpty)
     }
 
-    @Test func aReferenceReadsItsTargetAndBothSides() throws {
+    @Test func aReferenceReadsItsTarget() throws {
         let reference = try tag(7)
         #expect(reference.id == 7)
-        #expect(reference.from == "Note.tags")
-        #expect(reference.to == "Tag.notes")
-        #expect(reference.anyReference.id == AnyReference(holder, AnyReference.Path(type: "Tag", path: "notes", id: .number("7")), relationship: .manyToMany).id)
+        #expect(reference.anyReference.id == AnyReference(source: holder, target: AnyReference.Path(type: "Tag", path: "notes", id: .number("7"))).id)
+        #expect(try tag(7, path: nil).id == 7, "A pointer reads its target too.")
     }
 
-    @Test func aTargetThatDeclaresNothingIsNamedByItsType() throws {
-        #expect(try tag(7, path: nil).to == "Tag")
+    @Test func aReferenceReadsTheOtherEndFromEitherSide() throws {
+        let folder = AnyReference.Path(type: "Folder", path: "notes", id: .string("f1"))
+        let note = AnyReference.Path(type: "Note", path: "folder", id: .string("n1"))
+        let link = AnyReference(source: folder, target: note)
+        #expect(try Reference<Note>(link, holder: folder).id == "n1")
+        #expect(try Reference<Folder>(link, holder: note).id == "f1")
     }
 
     @Test func aSelfRelationshipPointsAtTheOtherNote() throws {
         let other = AnyReference.Path(type: "Note", path: "related", id: .string("n2"))
         let mine = AnyReference.Path(type: "Note", path: "related", id: .string("n1"))
-        let reference = try Reference<Note>(AnyReference(other, mine, relationship: .manyToMany), holder: mine)
-        #expect(reference.id == "n2")
-        #expect(reference.from == "Note.related")
+        #expect(try Reference<Note>(AnyReference(source: other, target: mine), holder: mine).id == "n2")
+        #expect(try Reference<Note>(AnyReference(source: mine, target: other), holder: mine).id == "n2", "Either end holds it.")
     }
 
     @Test func aReferenceThatCannotBeReadThrows() {
-        let reference = AnyReference(holder, AnyReference.Path(type: "Tag", path: "notes", id: .string("not a number")), relationship: .manyToMany)
+        let reference = AnyReference(source: holder, target: AnyReference.Path(type: "Tag", path: "notes", id: .string("not a number")))
         #expect(throws: DecodingError.self, "The target's id is not a Tag.ID.") { try Reference<Tag>(reference, holder: holder) }
         let stranger = AnyReference.Path(type: "Note", path: "tags", id: .string("n9"))
         #expect(throws: DecodingError.self, "The holder is not a path.") { try Reference<Tag>(reference, holder: stranger) }

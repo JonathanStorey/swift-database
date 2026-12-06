@@ -1,7 +1,7 @@
 import Foundation
 
 /// A read-only link to one value of `Target`, held by an ``AnyReference`` row rather than inside its holder's JSON: the
-/// element of a `@Relationship` property.
+/// element of a `@Relationship`, `@Reference` or `@References` property.
 ///
 /// ```swift
 /// note.folder?.id     // Folder.ID
@@ -11,58 +11,51 @@ import Foundation
 /// Only the database makes one. Equality and hashing compare the target's id, and sorting follows when each link was
 /// made.
 public struct Reference<Target: Identifiable>: Identifiable, Hashable, Comparable where Target.ID: Decodable {
-    /// The link this reference reads and the index of the path holding it.
-    private let link: (reference: AnyReference, holder: Int)
+    /// The link this reference reads, so removing the reference deletes that row.
+    let anyReference: AnyReference
+    /// The link's path that is not the holder's: the target's.
+    private let other: AnyReference.Path
 
     /// The reference from `holder` along `reference`, to its other path.
     ///
     /// - Throws: `DecodingError` when `holder` is not one of the link's paths, or the other path's id is not a
     ///   `Target.ID`.
     init(_ reference: AnyReference, holder: AnyReference.Path) throws {
-        guard reference.paths.count == 2, let index = reference.paths.firstIndex(of: holder) else {
+        let other: AnyReference.Path
+        if holder == reference.source {
+            other = reference.target
+        } else if holder == reference.target {
+            other = reference.source
+        } else {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "\(holder.name) is not a path in this link."))
         }
-        _ = try JSONDecoder().decode(Target.ID.self, from: Data(reference.paths[1 - index].id.utf8))
-        link = (reference, index)
+        _ = try JSONDecoder().decode(Target.ID.self, from: Data(other.id.utf8))
+        anyReference = reference
+        self.other = other
     }
 
     /// The target's id.
     public var id: Target.ID {
         // Making the reference checked that this decodes, so it cannot fail.
-        try! JSONDecoder().decode(Target.ID.self, from: Data(paths.to.id.utf8))
-    }
-
-    /// The side holding this reference, such as `"Note.tags"`.
-    public var from: String { paths.from.name }
-
-    /// The side the target holds, such as `"Tag.notes"`, as the link was written. A target that declares nothing back
-    /// is named by its type alone, such as `"Tag"`.
-    public var to: String { paths.to.name }
-
-    /// The link this reference reads, so removing the reference deletes that row.
-    var anyReference: AnyReference { link.reference }
-
-    /// The holder's path, then the target's.
-    private var paths: (from: AnyReference.Path, to: AnyReference.Path) {
-        (link.reference.paths[link.holder], link.reference.paths[1 - link.holder])
+        try! JSONDecoder().decode(Target.ID.self, from: Data(other.id.utf8))
     }
 }
 
 extension Reference {
     /// Compares the targets' ids.
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.paths.to.id == rhs.paths.to.id
+        lhs.other.id == rhs.other.id
     }
 
     /// Hashes the target's id.
     public func hash(into hasher: inout Hasher) {
-        hasher.combine(paths.to.id)
+        hasher.combine(other.id)
     }
 
     /// The order the links were made in, then the targets' ids.
     public static func < (lhs: Self, rhs: Self) -> Bool {
-        let (left, right) = (lhs.link.reference.timestamp, rhs.link.reference.timestamp)
-        return left != right ? left < right : lhs.paths.to.id < rhs.paths.to.id
+        let (left, right) = (lhs.anyReference.timestamp, rhs.anyReference.timestamp)
+        return left != right ? left < right : lhs.other.id < rhs.other.id
     }
 }
 

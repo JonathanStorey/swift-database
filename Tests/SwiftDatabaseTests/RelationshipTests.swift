@@ -195,7 +195,7 @@ struct RelationshipTests {
     /// followed by its delete rule unless it is `nullify`.
     func pairs(_ types: [any Codable.Type]) throws -> [String: String] {
         try LocalDatabase(for: types, file: nil).relationships.mapValues {
-            ([$0.target, $0.inverse ?? "nil", $0.relationship.rawValue] + ($0.deleteRule == .nullify ? [] : [$0.deleteRule.rawValue])).joined(separator: " ")
+            ([$0.target, $0.inverse ?? "nil", $0.kind.rawValue] + ($0.deleteRule == .nullify ? [] : [$0.deleteRule.rawValue])).joined(separator: " ")
         }
     }
 

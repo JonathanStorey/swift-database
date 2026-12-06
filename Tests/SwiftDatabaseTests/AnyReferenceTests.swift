@@ -3,7 +3,7 @@ import Foundation
 import Testing
 import Versioning
 
-/// A link's identity, order and encoding, without a database.
+/// A link's identity, direction and encoding, without a database.
 struct AnyReferenceTests {
     let note = AnyReference.Path(type: "Note", path: "tags", id: .string("n1"))
     let tag = AnyReference.Path(type: "Tag", path: "notes", id: .string("t1"))
@@ -14,77 +14,68 @@ struct AnyReferenceTests {
         return String(decoding: try encoder.encode(reference), as: UTF8.self)
     }
 
-    @Test func theSameLinkMakesTheSameRowWhicheverSideMadeIt() {
-        #expect(AnyReference(note, tag, relationship: .manyToMany).id == AnyReference(tag, note, relationship: .manyToMany).id)
+    /// A stored link's text, with `source` and `target` as written.
+    func text(source: String, target: String) throws -> String {
+        let timestamp = String(decoding: try JSONEncoder().encode(Timestamp()), as: UTF8.self)
+        return #"{"id":"00000000-0000-0000-0000-000000000000","source":"# + source + #","target":"# + target + #","timestamp":"# + timestamp + "}"
     }
 
-    @Test func theIDIsTheLinksChecksum() {
-        let reference = AnyReference(tag, note, relationship: .manyToMany)
-        #expect(reference.checksum().uuid == reference.id)
+    @Test func theIDIsTheChecksumOfTheSourceThenTheTarget() {
+        let reference = AnyReference(source: note, target: tag)
+        #expect(reference.id == [note, tag].checksum().uuid)
+        #expect(AnyReference(source: tag, target: note).id != reference.id, "A link has a direction.")
     }
 
     @Test func differentLinksHaveDifferentIDs() {
-        let id = AnyReference(note, tag, relationship: .manyToMany).id
-        #expect(AnyReference(note, AnyReference.Path(type: "Tag", path: "notes", id: .string("t2")), relationship: .manyToMany).id != id)
-        #expect(AnyReference(note, AnyReference.Path(type: "Tag", path: "pinned", id: .string("t1")), relationship: .manyToMany).id != id)
+        let id = AnyReference(source: note, target: tag).id
+        #expect(AnyReference(source: note, target: AnyReference.Path(type: "Tag", path: "notes", id: .string("t2"))).id != id)
+        #expect(AnyReference(source: note, target: AnyReference.Path(type: "Tag", path: "pinned", id: .string("t1"))).id != id)
     }
 
     @Test func aPointerAndARelationshipBetweenTheSameValuesDiffer() {
-        let pointer = AnyReference(note, AnyReference.Path(type: "Tag", path: nil, id: .string("t1")), relationship: .toMany)
-        #expect(pointer.id != AnyReference(note, tag, relationship: .manyToMany).id)
+        let pointer = AnyReference(source: note, target: AnyReference.Path(type: "Tag", path: nil, id: .string("t1")))
+        #expect(pointer.id != AnyReference(source: note, target: tag).id)
     }
 
-    @Test func theRelationshipAndTimestampAreNotPartOfTheIdentity() throws {
-        let first = AnyReference(note, tag, relationship: .manyToMany, timestamp: try Timestamp(Date(timeIntervalSince1970: 1)))
-        let second = AnyReference(note, tag, relationship: .oneToMany, timestamp: try Timestamp(Date(timeIntervalSince1970: 2)))
+    @Test func theTimestampIsNotPartOfTheIdentity() throws {
+        let first = AnyReference(source: note, target: tag, timestamp: try Timestamp(Date(timeIntervalSince1970: 1)))
+        let second = AnyReference(source: note, target: tag, timestamp: try Timestamp(Date(timeIntervalSince1970: 2)))
         #expect(first.id == second.id)
     }
 
-    @Test func pathsAreWrittenInTheOrderGiven() throws {
+    @Test func itIsWrittenAsASourceAndATarget() throws {
         let folder = AnyReference.Path(type: "Folder", path: "notes", id: .string("f1"))
         let child = AnyReference.Path(type: "Note", path: "folder", id: .string("n1"))
-        let text = try json(AnyReference(folder, child, relationship: .oneToMany))
-        #expect(text.contains(#""paths":[{"id":"\"f1\"","path":"notes","type":"Folder"},{"id":"\"n1\"","path":"folder","type":"Note"}]"#), "\(text)")
-        #expect(text.contains(#""relationship":"oneToMany""#), "\(text)")
+        let text = try json(AnyReference(source: folder, target: child))
+        #expect(text.contains(#""source":{"id":"\"f1\"","path":"notes","type":"Folder"},"target":{"id":"\"n1\"","path":"folder","type":"Note"}"#), "\(text)")
+        #expect(!text.contains("relationship"), "\(text)")
     }
 
-    @Test func aPointersFarSideHasNoProperty() throws {
+    @Test func aPointersTargetHasNoProperty() throws {
         let far = AnyReference.Path(type: "Tag", path: nil, id: .string("t1"))
         #expect(far.name == "Tag")
         #expect(note.name == "Note.tags")
-        let text = try json(AnyReference(note, far, relationship: .toMany))
-        #expect(text.contains(#"{"id":"\"t1\"","type":"Tag"}"#), "\(text)")
+        let text = try json(AnyReference(source: note, target: far))
+        #expect(text.contains(#""target":{"id":"\"t1\"","type":"Tag"}"#), "\(text)")
     }
 
     @Test func aLinkRoundTrips() throws {
-        let reference = AnyReference(tag, note, relationship: .manyToMany)
+        let reference = AnyReference(source: tag, target: note)
         let decoded = try JSONDecoder().decode(AnyReference.self, from: JSONEncoder().encode(reference))
         #expect(decoded.id == reference.id)
-        #expect(decoded.paths == reference.paths)
-        #expect(decoded.relationship == .manyToMany)
+        #expect(decoded.source == tag)
+        #expect(decoded.target == note)
         #expect(decoded.timestamp == reference.timestamp)
     }
 
     @Test func decodingDerivesTheID() throws {
-        let timestamp = try JSONEncoder().encode(Timestamp())
-        let text = #"{"id":"00000000-0000-0000-0000-000000000000","paths":[{"type":"Tag","path":"notes","id":"\"t1\""},{"type":"Note","path":"tags","id":"\"n1\""}],"relationship":"manyToMany","timestamp":"# + String(decoding: timestamp, as: UTF8.self) + "}"
+        let text = try text(source: #"{"type":"Note","path":"tags","id":"\"n1\""}"#, target: #"{"type":"Tag","path":"notes","id":"\"t1\""}"#)
         let decoded = try JSONDecoder().decode(AnyReference.self, from: Data(text.utf8))
-        #expect(decoded.id == AnyReference(note, tag, relationship: .manyToMany).id)
-    }
-
-    @Test func decodingRefusesNoneMoreThanTwoOrTheSamePathTwice() throws {
-        let timestamp = String(decoding: try JSONEncoder().encode(Timestamp()), as: UTF8.self)
-        let n1 = #"{"type":"Note","path":"tags","id":"\"n1\""}"#
-        let t1 = #"{"type":"Tag","path":"notes","id":"\"t1\""}"#
-        let t2 = #"{"type":"Tag","path":"notes","id":"\"t2\""}"#
-        for paths in ["[]", "[\(n1),\(t1),\(t2)]", "[\(n1),\(n1)]"] {
-            let text = #"{"id":"00000000-0000-0000-0000-000000000000","relationship":"manyToMany","timestamp":"# + timestamp + #","paths":"# + paths + "}"
-            #expect(throws: DecodingError.self, "\(paths)") { try JSONDecoder().decode(AnyReference.self, from: Data(text.utf8)) }
-        }
+        #expect(decoded.id == AnyReference(source: note, target: tag).id)
     }
 
     @Test func decodingRefusesATimestampThatIsNotVersion7() {
-        let text = #"{"id":"00000000-0000-0000-0000-000000000000","paths":[{"type":"Note","path":"tags","id":"\"n1\""},{"type":"Tag","path":"notes","id":"\"t1\""}],"relationship":"manyToMany","timestamp":"00000000-0000-4000-8000-000000000000"}"#
+        let text = #"{"id":"00000000-0000-0000-0000-000000000000","source":{"type":"Note","path":"tags","id":"\"n1\""},"target":{"type":"Tag","path":"notes","id":"\"t1\""},"timestamp":"00000000-0000-4000-8000-000000000000"}"#
         #expect(throws: DecodingError.self) { try JSONDecoder().decode(AnyReference.self, from: Data(text.utf8)) }
     }
 
@@ -92,22 +83,27 @@ struct AnyReferenceTests {
         let text = try JSONSchema(for: AnyReference.self).description
         #expect(text.contains(#""id":{"type":"string","format":"uuid"}"#), "\(text)")
         #expect(text.contains(#""timestamp":{"type":"string","format":"uuid","x-uuid-version":"7"}"#), "\(text)")
-        #expect(text.contains(#""relationship":{"type":"string""#), "\(text)")
+        #expect(text.contains(#""source":{"#), "\(text)")
+        #expect(text.contains(#""target":{"#), "\(text)")
     }
 
-    @Test func bothPathsMayHoldOneSide() throws {
+    @Test func aPropertyThatIsItsOwnOtherSideMakesOneRowFromEitherEnd() throws {
         let a = AnyReference.Path(type: "Person", path: "friends", id: .string("a"))
         let b = AnyReference.Path(type: "Person", path: "friends", id: .string("b"))
-        #expect(AnyReference(b, a, relationship: .manyToMany).id == AnyReference(a, b, relationship: .manyToMany).id)
+        let reference = AnyReference(source: b, target: a)
+        #expect(reference.id == AnyReference(source: a, target: b).id)
+        #expect(reference.source == a, "The lesser id comes first.")
+        let text = try text(source: #"{"type":"Person","path":"friends","id":"\"b\""}"#, target: #"{"type":"Person","path":"friends","id":"\"a\""}"#)
+        #expect(try JSONDecoder().decode(AnyReference.self, from: Data(text.utf8)).id == reference.id, "Decoding orders them too.")
     }
 
     @Test func aCompositeIDDigestsTheSameInAnyKeyOrder() throws {
         let ab = try JSONDecoder().decode(JSONRepresentation.self, from: Data(#"{"a":1,"b":2}"#.utf8))
         let ba = try JSONDecoder().decode(JSONRepresentation.self, from: Data(#"{"b":2,"a":1}"#.utf8))
-        let first = AnyReference(AnyReference.Path(type: "Pair", path: "tags", id: ab), tag, relationship: .manyToMany)
-        let second = AnyReference(AnyReference.Path(type: "Pair", path: "tags", id: ba), tag, relationship: .manyToMany)
+        let first = AnyReference(source: AnyReference.Path(type: "Pair", path: "tags", id: ab), target: tag)
+        let second = AnyReference(source: AnyReference.Path(type: "Pair", path: "tags", id: ba), target: tag)
         #expect(first.id == second.id)
-        #expect(first.paths == second.paths, "The id is stored as canonical text.")
+        #expect(first.source == second.source, "The id is stored as canonical text.")
     }
 
     @Test func aPathStoresItsIDAsJSONText() {
