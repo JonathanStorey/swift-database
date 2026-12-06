@@ -215,7 +215,7 @@ extension Database {
     }
 
     /// Each stored row matching `condition`, in identifier order, with its stored tag and patch.
-    private func rows(where condition: String, _ arguments: [(any Sendable)?] = []) throws(Error) -> [Row] {
+    func rows(where condition: String, _ arguments: [(any Sendable)?] = []) throws(Error) -> [Row] {
         let rows = try execute(#"SELECT id, value, tag, error, patch FROM "values" WHERE \#(condition) ORDER BY id"#, arguments)
         return rows.compactMap { columns -> Row? in
             guard let key = columns[0] as? String else { return nil }

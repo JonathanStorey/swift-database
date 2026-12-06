@@ -157,9 +157,19 @@ public struct _RelationshipStorage<Description: _RelationshipDescription>: Hasha
 }
 
 extension _RelationshipStorage: Codable {
-    /// Always empty, whatever the decoder holds.
+    /// The references the decoder's `userInfo` holds for this property, from the holder's saved links, or none when it
+    /// holds none, as when a schema is recorded. What the JSON holds is never read.
     public init(from decoder: any Decoder) throws {
-        self.init()
+        guard let links = decoder.userInfo[.links] as? [Relationship.Reference], let id = decoder.userInfo[.holder] as? JSONRepresentation else {
+            self.init()
+            return
+        }
+        let holder = Relationship.Reference.Path(type: String(describing: Description.Holder.self), path: Description.name, id: id)
+        // A link of this property names the holder at one end. One whose other id is not a `Target.ID` is left out.
+        self.init(links.compactMap { (link: Relationship.Reference) -> Reference<Description.Target>? in
+            guard link.source == holder || link.target == holder else { return nil }
+            return try? Reference<Description.Target>(link, holder: holder)
+        })
     }
 
     /// Writes `null`. A keyed container leaves the property out instead.
@@ -189,13 +199,25 @@ extension _RelationshipStorage: JSONAnnotatable {
     }
 }
 
-// Synthesized `Codable` calls these instead of the generic methods, so a relationship is never read or written.
+// Synthesized `Codable` calls these instead of the generic methods, so a relationship is never read from JSON or written.
 extension KeyedDecodingContainer {
-    /// No references. The key is read as optional only so that recording a schema sees the property and its
-    /// annotations, and nothing is read from it, so the property is empty whatever the key holds.
+    /// The references the decoder's `userInfo` holds for this property.
+    ///
+    /// The key is read as optional first so that recording a schema, which reports every key as present, sees the
+    /// property and its annotations. Saved JSON never holds the key, so a fetch reads the property through
+    /// `superDecoder(forKey:)`, whose `userInfo` carries the holder's links.
     public func decode<Description>(_ type: _RelationshipStorage<Description>.Type, forKey key: Key) throws -> _RelationshipStorage<Description> {
-        try decodeIfPresent(type, forKey: key) ?? _RelationshipStorage()
+        if let storage = try decodeIfPresent(type, forKey: key) { return storage }
+        return try _RelationshipStorage(from: superDecoder(forKey: key))
     }
+}
+
+extension CodingUserInfoKey {
+    /// Every saved link touching the value being decoded, as `[Relationship.Reference]`, which fill its `@Reference`
+    /// and `@References` properties.
+    static let links = CodingUserInfoKey(rawValue: "SwiftDatabase.links")!
+    /// The id of the value being decoded, as `JSONRepresentation`, which names it in its links.
+    static let holder = CodingUserInfoKey(rawValue: "SwiftDatabase.holder")!
 }
 
 extension KeyedEncodingContainer {

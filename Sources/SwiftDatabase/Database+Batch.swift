@@ -23,6 +23,10 @@ extension Database {
             case row(Row)
             /// Deletes every value in a zone, as `row` deletes one.
             case zone(Server.Zone)
+            /// Inserts a row the app edited from `base`, the value it read, or `nil` when it read none, or deletes one
+            /// without JSON. A value saved since `base` is merged with the edit, which keeps ours where both changed a
+            /// key and theirs elsewhere, and honors `Mergeable` values. A value removed since is saved again as edited.
+            case editing(Row, base: JSONRepresentation?)
         }
 
         /// Inserts `value` in `zone`, or replaces the stored value with the same id, as an upsert.
@@ -76,12 +80,22 @@ extension Database {
     /// A key an older version never wrote, such as a property added since, is filled with `false`, `0`, `""`, `[]` or
     /// `[:]`. A property type that conforms to `JSONDefaultable`, such as an enum, supplies its own default. A value
     /// whose missing key nothing fills, such as a `Date`, is fetched as missing.
+    ///
+    /// Each `@Reference` and `@References` property holds the value's saved links.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) throws(Error) -> T? where T.ID: Codable & Sendable {
         let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
         guard let text = try execute(#"SELECT value FROM "values" WHERE id = ?"#, [identifier.text]).first?.first as? String else { return nil }
-        let json: Data = resolvingAssets(in: Data(text.utf8), type: identifier.type)
-        do { return try JSONDecoder().decode(type, from: json, defaults: [.booleans, .numbers, .strings, .collections]) } catch {
-            log("unreadable, fetched as missing", for: identifier)
+        let userInfo: [CodingUserInfoKey: any Sendable] = try linkInfo(for: identifier)
+        return decode(type, from: resolvingAssets(in: Data(text.utf8), type: identifier.type), id: identifier, userInfo: userInfo)
+    }
+
+    /// The value of `type` that `json` holds for `id`, decoded as `fetch` describes with `userInfo`, which fills its
+    /// relationships, or `nil` when `type` cannot read it.
+    func decode<T: Decodable>(_ type: T.Type, from json: Data, id: Row.ID, userInfo: [CodingUserInfoKey: any Sendable]) -> T? {
+        let decoder = JSONDecoder()
+        decoder.userInfo = userInfo
+        do { return try decoder.decode(type, from: json, defaults: [.booleans, .numbers, .strings, .collections]) } catch {
+            log("unreadable, fetched as missing", for: id)
             return nil
         }
     }
@@ -97,6 +111,31 @@ extension Database {
                         try store(row, json: json, in: connection)
                     } else {
                         try remove(row, in: connection)
+                    }
+                    ids.insert(row.id)
+                case .editing(let row, let base):
+                    var json: Data? = row.json
+                    // Merged under the lock, so nothing saved between the read and this write is lost.
+                    if let data = row.json, let ours = JSONRepresentation(object: data),
+                       let current = try connection.stored(row.id.text)?.current, current != .null, current != base {
+                        let type: String = row.id.type
+                        var strategy = merges[type] ?? DefaultMerge<JSONRepresentation>(using: nil)
+                        strategy.favoring = .ours
+                        // Assets merge by their files, as a server's merge does, and `store` adopts the merged files.
+                        let resolved = (ours: resolvingAssets(in: ours, type: type), theirs: resolvingAssets(in: current, type: type))
+                        let merged: JSONRepresentation?
+                        if let base {
+                            merged = try? strategy.merge(base: resolvingAssets(in: base, type: type), ours: resolved.ours, theirs: resolved.theirs)
+                        } else {
+                            merged = try? strategy.merge(ours: resolved.ours, theirs: resolved.theirs)
+                        }
+                        if let text = merged?.storedText { json = Data(text.utf8) }
+                    }
+                    let edited = Row(id: row.id, json: json, tag: nil)
+                    if let json {
+                        try store(edited, json: json, in: connection)
+                    } else {
+                        try remove(edited, in: connection)
                     }
                     ids.insert(row.id)
                 case .zone(let zone):
