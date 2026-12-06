@@ -191,17 +191,17 @@ struct RelationshipTests {
         var inner: Inner
     }
 
-    /// Each relationship the database pairs for `types`, as "target inverse kind", such as "Tag notes manyToMany",
+    /// Each relationship paired from the schemas of `types`, as "target inverse kind", such as "Tag notes manyToMany",
     /// followed by its delete rule unless it is `nullify`.
     func pairs(_ types: [any Codable.Type]) throws -> [String: String] {
-        try LocalDatabase(for: types, file: nil).relationships.mapValues {
+        try LocalDatabase(for: types, file: nil).schemas.relationships().mapValues {
             ([$0.target, $0.inverse ?? "nil", $0.kind.rawValue] + ($0.deleteRule == .nullify ? [] : [$0.deleteRule.rawValue])).joined(separator: " ")
         }
     }
 
-    /// The error opening a database of `types` throws.
+    /// The error pairing the schemas of `types` throws.
     func refusal(_ types: [any Codable.Type]) -> DatabaseError? {
-        #expect(throws: DatabaseError.self) { try LocalDatabase(for: types, file: nil) }
+        #expect(throws: DatabaseError.self) { try LocalDatabase(for: types, file: nil).schemas.relationships() }
     }
 
     @Test func eachSourcePairsWithTheTargetItAnswers() throws {
@@ -252,7 +252,7 @@ struct RelationshipTests {
         #expect(try pairs([Album.self, Photo.self]) == ["Album.cover": "Photo nil toOne", "Album.photos": "Photo nil toMany"])
         #expect(try pairs([Album.self]) == ["Album.cover": "Photo nil toOne", "Album.photos": "Photo nil toMany"], "An unregistered target answers nothing.")
         #expect(try pairs([Employee.self]) == ["Employee.manager": "Employee nil toOne"], "A reference to its own type points one way.")
-        #expect(throws: Never.self, "Nothing need answer a reference.") { try LocalDatabase(for: [Poster.self], file: nil) }
+        #expect(throws: Never.self, "Nothing need answer a reference.") { try pairs([Poster.self]) }
     }
 
     @Test func denyFitsAHolderOfMany() throws {
@@ -260,7 +260,7 @@ struct RelationshipTests {
         #expect(try pairs([Playlist.self, Song.self])["Playlist.songs"] == "Song nil toMany deny", "Even a pointer.")
     }
 
-    @Test func aSourceThatDoesNotAnswerFailsTheOpen() {
+    @Test func aSourceThatDoesNotAnswerFailsThePairing() {
         let missing = refusal([Lost.self, Photo.self])
         #expect(missing?.code == SQLITE_MISUSE)
         #expect(missing?.message == "Lost.photo answers Photo.id, but Photo has no such relationship.")
@@ -281,14 +281,14 @@ struct RelationshipTests {
         #expect(itself?.message == "Mirror.photo answers itself, but it points at Photo, not Mirror.")
     }
 
-    @Test func aRelationshipNothingAnswersFailsTheOpen() {
+    @Test func aRelationshipNothingAnswersFailsThePairing() {
         let unanswered = refusal([Gallery.self, Photo.self])
         #expect(unanswered?.code == SQLITE_MISUSE)
         #expect(unanswered?.message == "Gallery.photos is a relationship, but nothing answers it. Answer it on Photo with @Relationship(source: \\Gallery.photos), or make it @References.")
         #expect(refusal([Message.self])?.message == "Message.recipients is a relationship, but nothing answers it. Answer it on Member with @Relationship(source: \\Message.recipients), or make it @References.", "An unregistered type answers nothing.")
     }
 
-    @Test func aDeleteRuleThatDoesNotFitFailsTheOpen() {
+    @Test func aDeleteRuleThatDoesNotFitFailsThePairing() {
         let shared = refusal([Student.self, Course.self])
         #expect(shared?.message == "Student.courses cascades, but Course.students holds many, so each Course may belong to others. Only a relationship whose source holds one can cascade.")
 
@@ -299,7 +299,7 @@ struct RelationshipTests {
         #expect(one?.message == "Record.disc denies, but it holds one Disc that others may hold too. Only a relationship holding many, or a one-to-one, can deny.")
     }
 
-    @Test func aRelationshipBelowTheTopLevelFailsTheOpen() {
+    @Test func aRelationshipBelowTheTopLevelFailsThePairing() {
         let error = refusal([Outer.self, Photo.self])
         #expect(error?.code == SQLITE_MISUSE)
         #expect(error?.message == "Outer has a @Relationship or @Reference below its top level. Only a top-level property can hold one.")

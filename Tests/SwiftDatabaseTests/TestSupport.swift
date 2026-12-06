@@ -1,5 +1,6 @@
 import Foundation
 @testable import SwiftDatabase
+import Synchronization
 import Testing
 import Versioning
 
@@ -10,10 +11,27 @@ struct Note: Codable, Equatable, Identifiable {
 }
 
 extension Database {
-    /// The stored value, revert difference and tag in hex for the value whose id is `key`, of any type.
-    func row(_ key: String) throws -> (value: JSONRepresentation?, revert: String?, tag: String?) {
-        let row = try #require(execute(
-            #"SELECT value, revert, CASE WHEN tag IS NULL THEN NULL ELSE hex(tag) END FROM "values" WHERE id ->> '$.id' = ?"#, [key]
+    /// Merges each of `rows` from the server, as a session batch's `merge(row:)` does, in one transaction.
+    func save(server rows: [Row]) throws(Error) {
+        _ = try apply(rows.map { .merge($0) })
+    }
+
+    /// Returns once every committed transaction, including those its handlers commit, has been delivered.
+    ///
+    /// Calling it from a handler never returns.
+    func waitForObservers() {
+        while observers.withLock({ $0.waiting > 0 }) { delivery.sync {} }
+    }
+
+    /// The rows `sql` returns, with each column as text, or `nil` for `NULL` or a blob.
+    func text(_ sql: String, _ arguments: [(any Sendable)?] = []) throws -> [[String?]] {
+        try execute(sql, arguments).map { $0.map { $0 as? String } }
+    }
+
+    /// The stored value, patch difference and tag in hex for the value whose id is `key`, of any type.
+    func row(_ key: String) throws -> (value: JSONRepresentation?, patch: String?, tag: String?) {
+        let row = try #require(text(
+            #"SELECT value, patch, CASE WHEN tag IS NULL THEN NULL ELSE hex(tag) END FROM "values" WHERE id ->> '$.id' = ?"#, [key]
         ).first)
         return (row[0].flatMap(JSONRepresentation.init(text:)), row[1], row[2])
     }
@@ -22,16 +40,16 @@ extension Database {
     func seed(synced: String, local: String?, type: String = "Note") throws {
         let base = try #require(JSONRepresentation(text: synced))
         let ours = try local.map { try #require(JSONRepresentation(text: $0)) }
-        let revert = String(decoding: try JSONEncoder().encode(base.difference(from: ours ?? .null)), as: UTF8.self)
+        let patch = String(decoding: try JSONEncoder().encode(base.difference(from: ours ?? .null)), as: UTF8.self)
         try execute(
-            #"INSERT OR REPLACE INTO "values" (id, value, revert) VALUES (?, ?, ?)"#,
-            [LocalDatabase.Row.ID(type: type, id: try #require(base["id"]), zone: nil).text, ours?.description, revert]
+            #"INSERT OR REPLACE INTO "values" (id, value, patch) VALUES (?, ?, ?)"#,
+            [LocalDatabase.Row.ID(type: type, id: try #require(base["id"]), zone: nil).text, ours?.description, patch]
         )
     }
 
     /// Every stored identifier, in order.
     func ids() throws -> [String?] {
-        try execute(#"SELECT id FROM "values" ORDER BY id"#).map { $0[0] }
+        try text(#"SELECT id FROM "values" ORDER BY id"#).map { $0[0] }
     }
 }
 

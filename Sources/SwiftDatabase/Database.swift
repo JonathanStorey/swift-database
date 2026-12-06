@@ -4,6 +4,12 @@ public import Foundation
 import Synchronization
 public import Versioning
 
+#if canImport(os)
+import os
+
+private let logger = Logger(subsystem: "SwiftDatabase", category: "Database")
+#endif
+
 /// A SQLite database that stores Swift values and syncs them with `Server`.
 ///
 /// Every value is kept in one file, under the JSON text of its `Row.ID`. `LocalDatabase` never syncs.
@@ -24,16 +30,10 @@ public final class Database<Server: SyncableServer>: Sendable {
     let merges: [String: DefaultMerge<JSONRepresentation>]
     /// The properties that hold an `@Asset` of each type that has any, keyed by type name.
     let assetKeys: [String: Set<String>]
-    /// Each `@Relationship`, `@Reference` and `@References` property, keyed by path, such as `"Note.tags"`: the type it
-    /// points at, the property there that is its other side, or `nil` for a reference, the kind of relationship its
-    /// links belong to, and what deleting the holder does.
-    let relationships: [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule)]
     /// The folder of asset files: `<file>.assets` beside the database file, or a temporary folder in memory.
     let assets: URL
     /// Whether the asset folder goes away with the database, as an in-memory database's does.
     let removesAssets: Bool
-    let strategy = Mutex(KeepMerge<JSONRepresentation>.ours)
-    let kinds = Mutex<JSONDefaults>([.booleans, .numbers, .strings, .collections])
     /// The server values sync with.
     public let server: Server
     /// The sync running, with the one queued after it.
@@ -50,23 +50,16 @@ public final class Database<Server: SyncableServer>: Sendable {
     /// Asset files live in `<file>.assets` beside it. A type with an `@Asset` below its top level throws, since no
     /// server can send it as a file.
     ///
-    /// Schemas live only in memory. A key an older version never wrote is filled as `defaults` says, and a stored
+    /// Schemas live only in memory. A key an older version never wrote is filled as `fetch` describes, and a stored
     /// value the current type still cannot decode is fetched as missing. A type the server refuses in `schema(for:)`
-    /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`. The database registers
-    /// ``Relationship/Reference`` for its links beside them, so an app type named `Reference` throws too.
-    ///
-    /// Relationships are paired here: each `@Relationship(source:)` with the declaring side it names, which must target
-    /// its type and be answered exactly once, and each delete rule checked against the two shapes. Any mismatch throws,
-    /// and so does a `@Relationship` or `@Reference` below a type's top level.
+    /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`.
     public init(for types: [any Codable.Type], server: Server, file: URL?) throws(Error) {
-        let types = types + [Relationship.Reference.self]
         self.server = server
         schemas = try types.schemas { type in try JSONSchema(for: type) }
         olderSchemas = schemas.mapValues(\.allowingMissingKeys)
         serverSchemas = try types.schemas(server.schema(for:))
         merges = types.merges()
         assetKeys = try schemas.assetKeys()
-        relationships = try schemas.relationships()
         assets = file.map { $0.deletingLastPathComponent().appending(path: $0.lastPathComponent + ".assets", directoryHint: .isDirectory) }
             ?? URL.temporaryDirectory.appending(path: UUID().uuidString + ".assets", directoryHint: .isDirectory)
         removesAssets = file == nil
@@ -131,25 +124,6 @@ extension Database {
             .appending(path: "\(Bundle.main.bundleIdentifier.map { $0 + "/" } ?? "")Database/\(Server.self).sqlite")
     }
 
-    /// The side kept wherever a server save and unsynced local changes both changed a value differently.
-    ///
-    /// It applies to every type. A type or property that conforms to `Mergeable` settles its own conflicts first.
-    public var mergeStrategy: KeepMerge<JSONRepresentation> {
-        get { strategy.withLock { $0 } }
-        set { strategy.withLock { $0 = newValue } }
-    }
-
-    /// The kinds of property `fetch` fills when a stored value lacks its key, as a value saved by an older version
-    /// does.
-    ///
-    /// It starts as `[.booleans, .numbers, .strings, .collections]`. A type that conforms to `JSONDefaultable`
-    /// supplies its own default, even when this is empty. A value that lacks a key nothing fills is fetched as
-    /// missing.
-    public var defaults: JSONDefaults {
-        get { kinds.withLock { $0 } }
-        set { kinds.withLock { $0 = newValue } }
-    }
-
     /// One stored value, as the database hands it to a server and a server hands it back.
     public struct Row: Identifiable, Sendable, Hashable {
         public let id: ID
@@ -160,10 +134,10 @@ extension Database {
         /// Opaque bytes the server saved about its last refusal of this row, or `nil` when there is none. Any write
         /// but the server's next `save(error:for:)` clears it.
         public let error: Data?
-        /// The difference that takes `json` back to the last synced value, or `nil` when there is nothing to send,
-        /// or the row was built by a server. Its paths name what changed: a value never synced reverts to nothing, so
-        /// a difference at the root names every key.
-        public internal(set) var revert: JSONDifference?
+        /// The patch that takes `json` back to the last synced value, or `nil` when there is nothing to send, or the
+        /// row was built by a server. Its paths name what changed: a value never synced patches back to nothing, so a
+        /// patch at the root names every key.
+        public internal(set) var patch: JSONDifference?
 
         public init(id: ID, json: Data?, tag: Data?, error: Data? = nil) {
             self.id = id
@@ -173,12 +147,35 @@ extension Database {
         }
     }
 
-    /// Runs one SQL statement with `arguments` bound in order, and returns its rows.
+    /// Runs one SQL statement with `arguments` bound in order, and returns its rows: each column is `Data` for a blob,
+    /// `nil` for `NULL`, and a `String` of its text otherwise.
     @discardableResult
-    func execute(_ sql: String, _ arguments: [(any Sendable)?] = []) throws(Error) -> [[String?]] {
+    func execute(_ sql: String, _ arguments: [(any Sendable)?] = []) throws(Error) -> [[(any Sendable)?]] {
         try connection.withLock { (connection) throws(Error) in
             try connection.execute(sql, arguments)
         }
+    }
+}
+
+extension Database {
+    /// The SQL condition, and its arguments, that match every value in `zone`.
+    static func condition(for zone: Server.Zone) -> (String, [(any Sendable)?]) {
+        let json = JSONRepresentation(identifier: zone)
+        return json == .null ? ("id -> '$.zone' IS NULL", []) : ("id -> '$.zone' = json(?)", [json.text])
+    }
+
+    /// Reports a problem with one value, in the form `{"id":"42","type":"Item"} message`.
+    func log(_ message: String, for id: Row.ID) {
+        log("\(id.text) \(message)")
+    }
+
+    /// Reports a problem.
+    func log(_ text: String) {
+        #if canImport(os)
+        logger.debug("\(text, privacy: .public)")
+        #else
+        FileHandle.standardError.write(Data((text + "\n").utf8))
+        #endif
     }
 }
 
@@ -231,5 +228,26 @@ private extension [any Codable.Type] {
     /// Each type's merge, keyed by type name.
     func merges() -> [String: DefaultMerge<JSONRepresentation>] {
         reduce(into: [:]) { merges, type in merges[String(describing: type)] = DefaultMerge<JSONRepresentation>(for: type) }
+    }
+}
+
+extension JSONRepresentation {
+    /// This object with each of `keys` taken from `other` instead, and left out where `other` has none.
+    func replacing(_ keys: Set<String>, from other: JSONRepresentation?) -> JSONRepresentation {
+        guard case .object(var object) = self else { return self }
+        object.removeAll { keys.contains($0.key) }
+        if case .object(let old)? = other { object += old.filter { keys.contains($0.key) } }
+        return .object(object)
+    }
+}
+
+extension JSONSchema {
+    /// The top-level keys of `value` whose values this schema does not contain, such as another version's change of
+    /// type or a case this version does not know.
+    ///
+    /// The schema must let every property be missing, as `olderSchemas` do, so each key is checked on its own.
+    func incompatibleKeys(in value: JSONRepresentation) -> Set<String> {
+        guard case .object(let pairs) = value else { return [] }
+        return Set(pairs.filter { !contains(.object([$0])) }.map(\.key))
     }
 }

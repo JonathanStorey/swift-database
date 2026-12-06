@@ -6,7 +6,7 @@ extension Database {
     public struct Transaction: Sendable {
         /// Every value saved or removed.
         public let ids: Set<Row.ID>
-        /// Who made the changes: `nil` for the app, or the server's type name, such as `"CouchSyncServer"`.
+        /// Who made the changes: `nil` for the app, or the server's type name, such as `"CKRecordServer"`.
         public let author: String?
     }
 
@@ -67,14 +67,8 @@ extension Database {
         observers.withLock { $0.waiting -= 1 }
     }
 
-    /// Returns once every committed transaction, including those its handlers commit, has been delivered.
-    ///
-    /// Calling it from a handler never returns.
-    func waitForObservers() {
-        while observers.withLock({ $0.waiting > 0 }) { delivery.sync {} }
-    }
-
-    /// Each observer's handler by the order it was added, and how many transactions wait to be delivered.
+    /// Each observer's handler by the order it was added, and how many transactions wait to be delivered, so tests can
+    /// wait for them.
     struct Observers {
         var count = 0
         var handlers: [Int: @Sendable (Transaction) -> Void] = [:]

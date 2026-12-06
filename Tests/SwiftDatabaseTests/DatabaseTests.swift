@@ -15,7 +15,7 @@ struct DatabaseTests {
         let database = try LocalDatabase(for: [], file: nil)
         try database.execute("CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT)")
         try database.execute("INSERT INTO item (name) VALUES (?)", ["first"])
-        #expect(try database.execute("SELECT name FROM item") == [["first"]])
+        #expect(try database.text("SELECT name FROM item") == [["first"]])
     }
 
     @Test func reportsSQLErrors() throws {
@@ -46,7 +46,7 @@ struct DatabaseTests {
 
     @Test func registersTypes() throws {
         let database = try LocalDatabase(for: [V1.Item.self], file: nil)
-        #expect(database.schemas.keys.sorted() == ["Item", "Reference"])
+        #expect(database.schemas.keys.sorted() == ["Item"])
     }
 
     @Test func twoTypesWithOneNameThrow() {
@@ -59,20 +59,20 @@ struct DatabaseTests {
 
     @Test func oneTypeRegisteredTwiceOpens() throws {
         let database = try LocalDatabase(for: [V1.Item.self, V1.Item.self], file: nil)
-        #expect(database.schemas.keys.sorted() == ["Item", "Reference"])
+        #expect(database.schemas.keys.sorted() == ["Item"])
     }
 
     @Test func createsTheValuesTableAndItsIndexes() throws {
         let database = try LocalDatabase(for: [], file: nil)
-        #expect(try database.execute(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#) == [["id"], ["value"], ["revert"], ["tag"], ["error"]])
-        #expect(try database.execute(#"SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'values' AND sql IS NOT NULL ORDER BY name"#)
+        #expect(try database.text(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#) == [["id"], ["value"], ["patch"], ["tag"], ["error"]])
+        #expect(try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'values' AND sql IS NOT NULL ORDER BY name"#)
             == [["values_pending"], ["values_type"], ["values_zone"]])
     }
 
     @Test func queriesByTypeAndZoneUseTheirIndexes() throws {
         let database = try LocalDatabase(for: [], file: nil)
-        let byType = try database.execute(#"EXPLAIN QUERY PLAN SELECT value FROM "values" WHERE id ->> '$.type' = 'Note'"#)
-        let byZone = try database.execute(#"EXPLAIN QUERY PLAN DELETE FROM "values" WHERE id -> '$.zone' = json('"work"')"#)
+        let byType = try database.text(#"EXPLAIN QUERY PLAN SELECT value FROM "values" WHERE id ->> '$.type' = 'Note'"#)
+        let byZone = try database.text(#"EXPLAIN QUERY PLAN DELETE FROM "values" WHERE id -> '$.zone' = json('"work"')"#)
         #expect(byType.contains { $0.last??.contains("values_type") == true })
         #expect(byZone.contains { $0.last??.contains("values_zone") == true })
     }

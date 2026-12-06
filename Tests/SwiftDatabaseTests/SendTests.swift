@@ -55,19 +55,19 @@ private final class Uploader: SyncableServer {
     }
 }
 private extension Database {
-    /// The stored value, revert and tag in hex for `key`, or `nil` when there is no row.
-    func stored(_ key: String) throws -> (value: JSONRepresentation?, revert: String?, tag: String?)? {
-        try execute(
-            #"SELECT value, revert, CASE WHEN tag IS NULL THEN NULL ELSE hex(tag) END FROM "values" WHERE id ->> '$.id' = ?"#, [key]
+    /// The stored value, patch and tag in hex for `key`, or `nil` when there is no row.
+    func stored(_ key: String) throws -> (value: JSONRepresentation?, patch: String?, tag: String?)? {
+        try text(
+            #"SELECT value, patch, CASE WHEN tag IS NULL THEN NULL ELSE hex(tag) END FROM "values" WHERE id ->> '$.id' = ?"#, [key]
         ).first.map { ($0[0].flatMap(JSONRepresentation.init(text:)), $0[1], $0[2]) }
     }
 
-    /// The value at the last sync for `key`: its value with its revert applied.
+    /// The value at the last sync for `key`: its value with its patch applied.
     func synced(_ key: String) throws -> JSONRepresentation? {
         guard let row = try stored(key) else { return nil }
         let value = row.value ?? .null
-        guard let revert = row.revert else { return value }
-        return value.applying(try JSONDecoder().decode(JSONDifference.self, from: Data(revert.utf8)))
+        guard let patch = row.patch else { return value }
+        return value.applying(try JSONDecoder().decode(JSONDifference.self, from: Data(patch.utf8)))
     }
 }
 
@@ -108,7 +108,7 @@ struct SendTests {
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         try await database.sync()
         let row = try #require(try database.stored("1"))
-        #expect(row.revert == nil)
+        #expect(row.patch == nil)
         #expect(row.tag == "07")
         #expect(try database.pending().isEmpty)
     }
@@ -118,7 +118,7 @@ struct SendTests {
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         try await database.sync()
         let row = try #require(try database.stored("1"))
-        #expect(row.revert == nil)
+        #expect(row.patch == nil)
         #expect(row.tag == nil)
     }
 
@@ -130,7 +130,7 @@ struct SendTests {
         try await database.sync()
         let sent = try #require(server.sent.withLock { $0 }.first)
         #expect(sent.id == Uploader.Row.ID(type: "Note", id: "1", zone: nil) && sent.json == nil && sent.tag == Data([1]))
-        #expect(sent.revert != nil, "A removal reverts to the synced value.")
+        #expect(sent.patch != nil, "A removal reverts to the synced value.")
         #expect(try database.stored("1") == nil)
     }
 
@@ -167,7 +167,7 @@ struct SendTests {
         #expect(row.tag == "07")
         let pending = try database.pending()
         #expect(pending.map(\.id) == [Uploader.Row.ID(type: "Note", id: "1", zone: nil)])
-        #expect(pending.first?.json == nil && pending.first?.tag == Data([7]) && pending.first?.revert != nil)
+        #expect(pending.first?.json == nil && pending.first?.tag == Data([7]) && pending.first?.patch != nil)
     }
 
     @Test func aRecreationDuringARemovalsUploadIsSentAsNew() async throws {

@@ -24,6 +24,13 @@ private struct Draft: Codable, Identifiable {
     var subtitle: String?
 }
 
+/// A server whose conflicts keep its own side.
+private struct TheirsServer: SyncableServer {
+    typealias Zone = String?
+
+    var mergeStrategy: KeepMerge<JSONRepresentation> { .theirs }
+}
+
 /// Every server body that is not a JSON object.
 private let notObjects = ["", "not json", "{", "null", "[]", #"[{"id":"1"}]"#, #""text""#, "5", "true"]
 
@@ -37,14 +44,14 @@ struct SaveTests {
         try database.save(server: [server(#"{"id":"1","title":"A","views":0}"#, type: "Post", tag: tag)])
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"A","views":0}"#))
-        #expect(row.revert == nil)
+        #expect(row.patch == nil)
         #expect(row.tag == "010203")
     }
 
     @Test func savesAnEmptyTag() throws {
         let database = try LocalDatabase(for: [], file: nil)
         try database.save(server: [serverRow("42", type: "Other", json: Data(#"{"id":42}"#.utf8), tag: Data())])
-        #expect(try database.execute(#"SELECT id, hex(tag) FROM "values""#) == [[#"{"id":"42","type":"Other"}"#, ""]])
+        #expect(try database.text(#"SELECT id, hex(tag) FROM "values""#) == [[#"{"id":"42","type":"Other"}"#, ""]])
     }
 
     @Test func replacesValueInSync() throws {
@@ -72,12 +79,12 @@ struct SaveTests {
         try database.save(server: [server(#"{"id":"1","title":"Theirs"}"#, tag: tag)])
         #expect(try database.row("1").value == json(#"{"id":"1","title":"Ours"}"#))
 
-        database.mergeStrategy = .theirs
-        try database.seed(synced: #"{"id":"2","title":"A"}"#, local: #"{"id":"2","title":"Ours"}"#)
-        try database.save(server: [server(#"{"id":"2","title":"Theirs"}"#, tag: tag)])
-        let row = try database.row("2")
+        let theirs = try Database(for: [], server: TheirsServer(), file: nil)
+        try theirs.seed(synced: #"{"id":"2","title":"A"}"#, local: #"{"id":"2","title":"Ours"}"#)
+        try theirs.save(server: [server(#"{"id":"2","title":"Theirs"}"#, tag: tag)])
+        let row = try theirs.row("2")
         #expect(row.value == json(#"{"id":"2","title":"Theirs"}"#))
-        #expect(row.revert == nil)
+        #expect(row.patch == nil)
     }
 
     @Test func registeredTypesMergeByTheirMergeableRules() throws {
@@ -104,7 +111,7 @@ struct SaveTests {
         try database.save(server: [server(#"{"views":12,"title":"B","id":"1"}"#, type: "Post", tag: tag)])
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B","views":12}"#))
-        #expect(row.revert == nil)
+        #expect(row.patch == nil)
         #expect(row.tag == "010203")
     }
 
@@ -120,11 +127,11 @@ struct SaveTests {
 
     @Test func unreadableLocalChangesKeepTheServer() throws {
         let database = try LocalDatabase(for: [], file: nil)
-        try database.execute(#"INSERT INTO "values" (id, value, revert) VALUES ('{"id":"1","type":"Note"}', '{"id":"1"}', 'garbage')"#)
+        try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES ('{"id":"1","type":"Note"}', '{"id":"1"}', 'garbage')"#)
         try database.save(server: [server(#"{"id":"1","title":"B"}"#, tag: tag)])
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B"}"#))
-        #expect(row.revert == nil)
+        #expect(row.patch == nil)
     }
 
     @Test func storesValuesTheTypeCannotRead() throws {
@@ -137,7 +144,7 @@ struct SaveTests {
         let database = try LocalDatabase(for: [], file: nil)
         try database.seed(synced: #"{"id":"1","title":"A"}"#, local: #"{"id":"1","title":"B"}"#)
         try database.save(server: [removal("1", type: "Note")])
-        #expect(try database.execute(#"SELECT * FROM "values""#).isEmpty)
+        #expect(try database.text(#"SELECT * FROM "values""#).isEmpty)
     }
 
     // MARK: App
@@ -163,14 +170,14 @@ struct SaveTests {
         // Editing back to the synced value leaves nothing pending.
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         row = try database.row("1")
-        #expect(row.revert == nil)
+        #expect(row.patch == nil)
     }
 
     @Test func appRemovalOfUnsyncedValueDeletesIt() throws {
         let database = try LocalDatabase(for: [], file: nil)
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         try database.transaction { $0.delete(Note(id: "1", title: "A")) }
-        #expect(try database.execute(#"SELECT * FROM "values""#).isEmpty)
+        #expect(try database.text(#"SELECT * FROM "values""#).isEmpty)
     }
 
     @Test func appRemovalOfSyncedValueLeavesDeletion() throws {
@@ -203,7 +210,7 @@ struct SaveTests {
         #expect(row.value == json(#"{"id":"1","title":"B"}"#))
         #expect(try synced(row) == .null)
         #expect(row.tag == nil)
-        #expect(try database.execute(#"SELECT id ->> '$.id' FROM "values""#) == [["1"]])
+        #expect(try database.text(#"SELECT id ->> '$.id' FROM "values""#) == [["1"]])
     }
 
     // MARK: Bad server data
@@ -213,7 +220,7 @@ struct SaveTests {
         for (index, text) in notObjects.enumerated() {
             try database.save(server: [serverRow("\(index)", type: "Note", json: Data(text.utf8), tag: tag)])
         }
-        let rows = try database.execute(#"SELECT value, revert, hex(tag) FROM "values""#)
+        let rows = try database.text(#"SELECT value, patch, hex(tag) FROM "values""#)
         #expect(rows.count == notObjects.count)
         #expect(rows.allSatisfy { $0 == [nil, nil, "010203"] })
     }
@@ -235,10 +242,10 @@ struct SaveTests {
         let fresh = try LocalDatabase(for: [], file: nil)
         try fresh.save(server: [bad, server(#"{"id":"1","title":"B"}"#, tag: Data([9]))])
         row = try fresh.row("1")
-        #expect(row.value == json(#"{"id":"1","title":"B"}"#) && row.revert == nil && row.tag == "09")
+        #expect(row.value == json(#"{"id":"1","title":"B"}"#) && row.patch == nil && row.tag == "09")
 
         try fresh.save(server: [bad, removal("1", type: "Note")])
-        #expect(try fresh.execute(#"SELECT * FROM "values""#).isEmpty)
+        #expect(try fresh.text(#"SELECT * FROM "values""#).isEmpty)
     }
 
     @Test func serverBodiesThatAreNotObjectsKeepLocalValuesAndTakeTheTag() throws {
@@ -250,7 +257,7 @@ struct SaveTests {
             try database.save(server: [serverRow("1", type: "Note", json: Data(text.utf8), tag: Data([9]))])
         }
         let after = try database.row("1")
-        #expect(after.value == before.value && after.revert == before.revert)
+        #expect(after.value == before.value && after.patch == before.patch)
         #expect(after.tag == "09")
     }
 
@@ -266,7 +273,7 @@ struct SaveTests {
         #expect(try database.row("2").value == json(#"{"id":"3","title":"B"}"#))
         #expect(try database.row("4").value == json(#"{"id":{"n":4}}"#))
         #expect(try database.row("5").value == json("{}"))
-        #expect(try database.execute(#"SELECT id ->> '$.id' FROM "values" WHERE id ->> '$.id' = '3'"#).isEmpty)
+        #expect(try database.text(#"SELECT id ->> '$.id' FROM "values" WHERE id ->> '$.id' = '3'"#).isEmpty)
     }
 
     @Test func removesAServerValueByItsID() throws {
@@ -324,7 +331,7 @@ struct SaveTests {
         try database.save(server: [server(#"{"id":"1","title":"A","views":10,"color":"red"}"#, type: "Post", tag: tag)])
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B","views":10,"color":"red"}"#))
-        #expect(row.revert != nil)
+        #expect(row.patch != nil)
     }
 
     @Test func anUnregisteredTypeAlwaysMerges() throws {
@@ -354,7 +361,7 @@ struct SaveTests {
         ])
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B"}"#) && row.tag == "09")
-        #expect(try database.execute(#"SELECT id ->> '$.id' FROM "values" WHERE id ->> '$.id' = '2'"#).isEmpty)
+        #expect(try database.text(#"SELECT id ->> '$.id' FROM "values" WHERE id ->> '$.id' = '2'"#).isEmpty)
     }
 
     @Test func serverRemovalKeepsAValueTheServerNeverHad() throws {
@@ -370,37 +377,37 @@ struct SaveTests {
         let database = try LocalDatabase(for: [], file: nil)
         try database.save(server: [removal("1", type: "Note")])
         try database.save(server: [removal("1", type: "Note")])
-        #expect(try database.execute(#"SELECT * FROM "values""#).isEmpty)
+        #expect(try database.text(#"SELECT * FROM "values""#).isEmpty)
     }
 
     // MARK: Bad stored data
 
     @Test func serverWinsOverUnreadableLocalValues() throws {
         let database = try LocalDatabase(for: [], file: nil)
-        let revert = #"[{"remove":{"path":"/title"}}]"#
+        let patch = #"[{"remove":{"path":"/title"}}]"#
         for (key, value) in [("1", "oops"), ("2", "5"), ("3", "[1]"), ("4", #""text""#)] {
-            try database.execute(#"INSERT INTO "values" (id, value, revert) VALUES (json_object('id', ?, 'type', 'Note'), ?, ?)"#, [key, value, revert])
+            try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES (json_object('id', ?, 'type', 'Note'), ?, ?)"#, [key, value, patch])
             try database.save(server: [server(#"{"id":"\#(key)","title":"B"}"#, tag: tag)])
             let row = try database.row(key)
             #expect(row.value == json(#"{"id":"\#(key)","title":"B"}"#))
-            #expect(row.revert == nil)
+            #expect(row.patch == nil)
         }
     }
 
     @Test func serverWinsOverUnreadableLocalChanges() throws {
         let database = try LocalDatabase(for: [], file: nil)
-        for (key, revert) in [("1", "garbage"), ("2", "{}"), ("3", "[]"), ("4", #""x""#), ("5", "[1,2]")] {
-            try database.execute(#"INSERT INTO "values" (id, value, revert) VALUES (json_object('id', ?, 'type', 'Note'), ?, ?)"#, [key, #"{"id":"\#(key)","title":"A"}"#, revert])
+        for (key, patch) in [("1", "garbage"), ("2", "{}"), ("3", "[]"), ("4", #""x""#), ("5", "[1,2]")] {
+            try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES (json_object('id', ?, 'type', 'Note'), ?, ?)"#, [key, #"{"id":"\#(key)","title":"A"}"#, patch])
             try database.save(server: [server(#"{"id":"\#(key)","title":"B"}"#, tag: tag)])
             let row = try database.row(key)
             #expect(row.value == json(#"{"id":"\#(key)","title":"B"}"#))
-            #expect(row.revert == nil)
+            #expect(row.patch == nil)
         }
     }
 
     @Test func localDeletionWithUnreadableChangesStillStands() throws {
         let database = try LocalDatabase(for: [], file: nil)
-        try database.execute(#"INSERT INTO "values" (id, value, revert) VALUES ('{"id":"1","type":"Note"}', NULL, 'garbage')"#)
+        try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES ('{"id":"1","type":"Note"}', NULL, 'garbage')"#)
         try database.save(server: [server(#"{"id":"1","title":"B"}"#, tag: tag)])
         let row = try database.row("1")
         #expect(row.value == nil)
@@ -421,7 +428,7 @@ struct SaveTests {
 
     @Test func appEditOverUnreadableChangesMeasuresFromTheStoredValue() throws {
         let database = try LocalDatabase(for: [], file: nil)
-        try database.execute(#"INSERT INTO "values" (id, value, revert) VALUES ('{"id":"1","type":"Note"}', '{"id":"1","title":"A"}', 'garbage')"#)
+        try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES ('{"id":"1","type":"Note"}', '{"id":"1","title":"A"}', 'garbage')"#)
         try database.transaction { $0.insert(Note(id: "1", title: "B")) }
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B"}"#))
@@ -432,12 +439,12 @@ struct SaveTests {
         let database = try LocalDatabase(for: [], file: nil)
         try database.execute(#"INSERT INTO "values" (id, tag, value) VALUES ('{"id":"1","type":"Note"}', X'01', 'oops')"#)
         try database.transaction { $0.delete(Note(id: "1", title: "A")) }
-        #expect(try database.execute(#"SELECT * FROM "values""#).isEmpty)
+        #expect(try database.text(#"SELECT * FROM "values""#).isEmpty)
     }
 
     @Test func appRemovalOverUnreadableChangesLeavesADeletion() throws {
         let database = try LocalDatabase(for: [], file: nil)
-        try database.execute(#"INSERT INTO "values" (id, value, revert) VALUES ('{"id":"1","type":"Note"}', '{"id":"1","title":"A"}', 'garbage')"#)
+        try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES ('{"id":"1","type":"Note"}', '{"id":"1","title":"A"}', 'garbage')"#)
         try database.transaction { $0.delete(Note(id: "1", title: "A")) }
         let row = try database.row("1")
         #expect(row.value == nil)
@@ -447,13 +454,13 @@ struct SaveTests {
     @Test func appRemovalOfAMissingOrDeletedValueDoesNothing() throws {
         let database = try LocalDatabase(for: [], file: nil)
         try database.transaction { $0.delete(Note(id: "1", title: "A")) }
-        #expect(try database.execute(#"SELECT * FROM "values""#).isEmpty)
+        #expect(try database.text(#"SELECT * FROM "values""#).isEmpty)
 
         try database.seed(synced: #"{"id":"2","title":"A"}"#, local: nil)
         let before = try database.row("2")
         try database.transaction { $0.delete(Note(id: "2", title: "A")) }
         let after = try database.row("2")
-        #expect(after.value == nil && after.revert == before.revert)
+        #expect(after.value == nil && after.patch == before.patch)
     }
 
     // MARK: Bad app data and older apps
@@ -465,7 +472,7 @@ struct SaveTests {
             try database.apply([.row(serverRow("1", type: "Note", json: Data(text.utf8), tag: nil))])
         }
         let row = try database.row("1")
-        #expect(row.value == json(#"{"id":"1","title":"A"}"#) && row.revert == nil)
+        #expect(row.value == json(#"{"id":"1","title":"A"}"#) && row.patch == nil)
     }
 
     @Test func appSavesAreIdempotent() throws {
@@ -495,7 +502,7 @@ struct SaveTests {
         try database.transaction { $0.insert(Note(id: "1", title: "C")) }
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":7,"color":"red"}"#))
-        #expect(row.revert == nil, "The only key the app changed is one it cannot read.")
+        #expect(row.patch == nil, "The only key the app changed is one it cannot read.")
         #expect(try database.pending().isEmpty)
     }
 
@@ -533,9 +540,9 @@ private func json(_ text: String) -> JSONRepresentation? {
     JSONRepresentation(text: text)
 }
 
-/// The value at the last sync for a stored `row`: its value with its revert applied, `null` for nothing.
-private func synced(_ row: (value: JSONRepresentation?, revert: String?, tag: String?)) throws -> JSONRepresentation? {
+/// The value at the last sync for a stored `row`: its value with its patch applied, `null` for nothing.
+private func synced(_ row: (value: JSONRepresentation?, patch: String?, tag: String?)) throws -> JSONRepresentation? {
     let value = row.value ?? .null
-    guard let revert = row.revert else { return value }
-    return value.applying(try JSONDecoder().decode(JSONDifference.self, from: Data(revert.utf8)))
+    guard let patch = row.patch else { return value }
+    return value.applying(try JSONDecoder().decode(JSONDifference.self, from: Data(patch.utf8)))
 }

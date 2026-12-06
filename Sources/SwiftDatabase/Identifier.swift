@@ -1,9 +1,14 @@
 import Foundation
 public import Versioning
 
-/// The zone of a server without zones: its only value is `.default`, and it is stored as absent.
-public enum DefaultZone: Hashable, Codable, Sendable {
+/// The zone of a server without zones: its only value is `.default`, also written `nil`, and it is stored as absent.
+public enum DefaultZone: Hashable, Codable, Sendable, ExpressibleByNilLiteral {
     case `default`
+
+    /// The default zone, so a call that leaves out its zone works for every server whose zones have a default.
+    public init(nilLiteral: ()) {
+        self = .default
+    }
 
     /// Reads `null`, the only way a default zone is written.
     public init(from decoder: any Decoder) throws {
@@ -59,10 +64,9 @@ extension Database.Row {
 }
 
 private extension KeyedDecodingContainer {
-    /// The zone stored under `key`, or the default zone when it is absent: `.default`, or `nil` for an optional zone.
+    /// The zone stored under `key`, or the default zone, `nil`, when it is absent.
     func decodeZone<Zone: Decodable>(_ type: Zone.Type, forKey key: Key) throws -> Zone {
         if let zone = try decodeIfPresent(type, forKey: key) { return zone }
-        if let zone = DefaultZone.default as? Zone { return zone }
         if let empty = (type as? any ExpressibleByNilLiteral.Type)?.init(nilLiteral: ()) as? Zone { return empty }
         throw DecodingError.keyNotFound(key, .init(codingPath: codingPath, debugDescription: "A zone that is not optional is missing."))
     }

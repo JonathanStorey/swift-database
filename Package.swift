@@ -29,7 +29,6 @@ let package = Package(
     ],
     products: [
         .library(name: "SwiftDatabase", targets: ["SwiftDatabase"]),
-        .library(name: "SwiftDatabaseCouchDB", targets: ["SwiftDatabaseCouchDB"]),
     ],
     dependencies: [
         .package(url: "https://github.com/JonathanStorey/swift-versioning", from: "0.6.2"),
@@ -59,23 +58,6 @@ let package = Package(
                 .product(name: "SwiftSyntaxBuilder", package: "swift-syntax"),
                 .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
                 .product(name: "SwiftCompilerPlugin", package: "swift-syntax"),
-            ],
-            swiftSettings: swiftSettings
-        ),
-        .target(
-            name: "SwiftDatabaseCouchDB",
-            dependencies: [
-                "SwiftDatabase",
-                .product(name: "Versioning", package: "swift-versioning"),
-            ],
-            swiftSettings: swiftSettings
-        ),
-        .testTarget(
-            name: "SwiftDatabaseCouchDBTests",
-            dependencies: [
-                "SwiftDatabase",
-                "SwiftDatabaseCouchDB",
-                .product(name: "Versioning", package: "swift-versioning"),
             ],
             swiftSettings: swiftSettings
         ),

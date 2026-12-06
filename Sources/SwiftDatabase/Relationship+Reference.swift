@@ -23,7 +23,7 @@ extension Relationship {
     /// A property that is its own other side, such as `Contact.friends`, is both source and target, so its link puts
     /// the lesser id first, and links from either end are the same row.
     ///
-    /// The database registers it like any other type, so its schema and rows are named `Reference`. It is nested in
+    /// It is registered like any other type, so its schema and rows are named `Reference`. It is nested in
     /// ``Relationship`` so that its name does not clash with `Reference<Target>`, the value a property reads from it.
     struct Reference: Identifiable, Codable, Sendable {
         /// One value in a link, and the property that holds it.

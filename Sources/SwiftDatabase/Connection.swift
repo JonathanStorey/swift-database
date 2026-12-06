@@ -1,5 +1,6 @@
 import CSQLite
 import Foundation
+import Versioning
 
 /// Owns one `sqlite3` connection and closes it exactly once.
 ///
@@ -31,7 +32,7 @@ extension Connection {
     ///
     /// - `id`: the server's identifier for the value, as JSON with sorted keys and no `null` fields.
     /// - `value`: the value encoded as JSON, or `NULL` for a deleted value whose deletion has not synced yet.
-    /// - `revert`: the `JSONDifference` that takes `value` back to the last synced value, or `NULL` when in sync.
+    /// - `patch`: the `JSONDifference` that takes `value` back to the last synced value, or `NULL` when in sync.
     /// - `tag`: optional opaque bytes, such as an eTag or sync metadata.
     /// - `error`: optional opaque bytes the server saved about its last refusal, cleared by any other write.
     ///
@@ -39,23 +40,20 @@ extension Connection {
     func configure() throws(DatabaseError) {
         try execute("PRAGMA journal_mode = WAL")
         try execute("PRAGMA synchronous = NORMAL")
-        try execute(#"CREATE TABLE IF NOT EXISTS "values" (id TEXT PRIMARY KEY, value TEXT, revert TEXT, tag BLOB, error BLOB) STRICT, WITHOUT ROWID"#)
-        // A file made before the `error` column gains it.
-        if try execute(#"SELECT 1 FROM pragma_table_info('values') WHERE name = 'error'"#).isEmpty {
-            try execute(#"ALTER TABLE "values" ADD COLUMN error BLOB"#)
-        }
+        try execute(#"CREATE TABLE IF NOT EXISTS "values" (id TEXT PRIMARY KEY, value TEXT, patch TEXT, tag BLOB, error BLOB) STRICT, WITHOUT ROWID"#)
         try execute(#"CREATE INDEX IF NOT EXISTS values_type ON "values" (id ->> '$.type')"#)
         try execute(#"CREATE INDEX IF NOT EXISTS values_zone ON "values" (id -> '$.zone')"#)
-        try execute(#"CREATE INDEX IF NOT EXISTS values_pending ON "values" (id) WHERE revert IS NOT NULL"#)
+        try execute(#"CREATE INDEX IF NOT EXISTS values_pending ON "values" (id) WHERE patch IS NOT NULL"#)
         // What is known of the server: `token`, encoded as JSON, and `account`, the account last synced.
         try execute("CREATE TABLE IF NOT EXISTS sync (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID")
     }
 
-    /// Runs one SQL statement with `arguments` bound in order and returns its rows as text.
+    /// Runs one SQL statement with `arguments` bound in order and returns its rows.
     ///
-    /// Each argument binds as text when it is a `String`, a blob when it is `Data` and `NULL` when it is `nil`.
+    /// Each argument binds as text when it is a `String`, a blob when it is `Data` and `NULL` when it is `nil`. Each
+    /// column returns the same way: `Data` for a blob, `nil` for `NULL`, and a `String` of its text otherwise.
     @discardableResult
-    func execute(_ sql: String, _ arguments: [(any Sendable)?] = []) throws(DatabaseError) -> [[String?]] {
+    func execute(_ sql: String, _ arguments: [(any Sendable)?] = []) throws(DatabaseError) -> [[(any Sendable)?]] {
         var statement: OpaquePointer?
         let code = sqlite3_prepare_v2(handle, sql, -1, &statement, nil)
         guard code == SQLITE_OK, let statement else { throw DatabaseError(code: code, handle: handle) }
@@ -64,12 +62,21 @@ extension Connection {
             let code = statement.bind(argument, at: Int32(index + 1))
             guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
         }
-        var rows: [[String?]] = []
+        var rows: [[(any Sendable)?]] = []
         while true {
             switch sqlite3_step(statement) {
             case SQLITE_ROW:
-                rows.append((0..<sqlite3_column_count(statement)).map { column in
-                    sqlite3_column_text(statement, column).map { String(cString: $0) }
+                rows.append((0..<sqlite3_column_count(statement)).map { column -> (any Sendable)? in
+                    switch sqlite3_column_type(statement, column) {
+                    case SQLITE_NULL:
+                        return nil
+                    case SQLITE_BLOB:
+                        // A zero-length blob has no bytes pointer, so its count decides.
+                        let count = Int(sqlite3_column_bytes(statement, column))
+                        return count == 0 ? Data() : Data(bytes: sqlite3_column_blob(statement, column), count: count)
+                    default:
+                        return String(cString: sqlite3_column_text(statement, column))
+                    }
                 })
             case SQLITE_DONE:
                 return rows
@@ -116,3 +123,109 @@ private extension OpaquePointer {
 
 /// `SQLITE_TRANSIENT` is a C macro Swift cannot import. It tells SQLite to copy bound text.
 private var SQLITE_TRANSIENT: sqlite3_destructor_type { unsafeBitCast(-1, to: sqlite3_destructor_type.self) }
+
+/// A stored row's value and patch, as text.
+struct Stored {
+    let value: String?
+    let patch: String?
+
+    /// The current value, `null` for a deletion, or `nil` when the stored text is not a JSON object.
+    var current: JSONRepresentation? {
+        guard let value else { return .null }
+        return JSONRepresentation(object: Data(value.utf8))
+    }
+
+    /// The value at the last sync, `null` when it never synced, or `nil` when it cannot be read.
+    var synced: JSONRepresentation? {
+        guard let current else { return nil }
+        guard let patch else { return current }
+        return JSONDifference(text: patch).flatMap { current.applying($0) }
+    }
+}
+
+/// Each function takes the identifier's stored text as `key`.
+extension Connection {
+    func stored(_ key: String) throws(DatabaseError) -> Stored? {
+        try execute(#"SELECT value, patch FROM "values" WHERE id = ?"#, [key])
+            .first.map { Stored(value: $0[0] as? String, patch: $0[1] as? String) }
+    }
+
+    /// Stores `value` and `patch`, keeping any stored tag and clearing any error.
+    func update(_ key: String, value: String?, patch: String?) throws(DatabaseError) {
+        try execute(#"""
+            INSERT INTO "values" (id, value, patch) VALUES (?, ?, ?)
+            ON CONFLICT (id) DO UPDATE SET value = excluded.value, patch = excluded.patch, error = NULL
+            """#, [key, value, patch])
+    }
+
+    /// Stores `tag`, keeping any stored value and patch and clearing any error.
+    func update(_ key: String, tag: Data?) throws(DatabaseError) {
+        try execute(#"""
+            INSERT INTO "values" (id, tag) VALUES (?, ?)
+            ON CONFLICT (id) DO UPDATE SET tag = excluded.tag, error = NULL
+            """#, [key, tag])
+    }
+
+    /// Stores `error` in an existing row, changing nothing else.
+    func update(_ key: String, error: Data?) throws(DatabaseError) {
+        try execute(#"UPDATE "values" SET error = ? WHERE id = ?"#, [error, key])
+    }
+
+    /// Stores `tag`, `value` and `patch`, clearing any error.
+    func replace(_ key: String, tag: Data?, value: String?, patch: String?) throws(DatabaseError) {
+        try execute(#"INSERT OR REPLACE INTO "values" (id, tag, value, patch) VALUES (?, ?, ?, ?)"#, [key, tag, value, patch])
+    }
+
+    func delete(_ key: String) throws(DatabaseError) {
+        try execute(#"DELETE FROM "values" WHERE id = ?"#, [key])
+    }
+}
+
+extension JSONRepresentation {
+    /// The JSON `text` parses to, or `nil` when it is not valid JSON.
+    init?(text: String) {
+        self.init(data: Data(text.utf8))
+    }
+
+    /// The JSON `data` parses to, or `nil` when it is not valid JSON.
+    init?(data: Data) {
+        guard let value = try? JSONDecoder().decode(JSONRepresentation.self, from: data) else { return nil }
+        self = value
+    }
+
+    /// The JSON object `data` parses to, or `nil` when it is not valid JSON or not an object.
+    init?(object data: Data) {
+        guard let value = JSONRepresentation(data: data), case .object = value else { return nil }
+        self = value
+    }
+
+    /// The text stored for this value, with every object's keys sorted so equal values store the same text on every
+    /// device: `NULL` for a deletion.
+    var storedText: String? { self == .null ? nil : sortingKeys.description }
+
+    /// This value with every object's keys sorted, at every depth.
+    private var sortingKeys: JSONRepresentation {
+        switch self {
+        case .array(let elements): .array(elements.map(\.sortingKeys))
+        case .object(let object): .object(object.map { (key: $0.key, value: $0.value.sortingKeys) }.sorted { $0.key < $1.key })
+        default: self
+        }
+    }
+}
+
+extension JSONDifference {
+    /// The difference `text` encodes, or `nil` when it cannot be read.
+    init?(text: String) {
+        guard let value = try? JSONDecoder().decode(JSONDifference.self, from: Data(text.utf8)) else { return nil }
+        self = value
+    }
+
+    /// The difference encoded as JSON text with sorted keys, so equal differences store the same text, or `nil`
+    /// when it is empty.
+    var text: String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard !isEmpty, let data = try? encoder.encode(self) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
