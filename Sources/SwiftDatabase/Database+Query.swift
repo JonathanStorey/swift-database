@@ -245,8 +245,8 @@ private extension SortDescriptor where Compared: Decodable {
     /// `UUID` or a `Decimal`.
     ///
     /// Text sorts with the collation of the descriptor's comparator, so `SortDescriptor(\.title)` sorts as Finder
-    /// does, on Apple platforms. Linux has no localized comparators, so a sort by one runs in Swift there. Numbers and dates sort by value. A missing key `fetch` fills reads as its default, and `nil` sorts first,
-    /// as in Swift, and last in reverse.
+    /// does. Linux has no localized comparators, so there a sort by one runs in Swift. Numbers and dates sort by value.
+    /// A missing key `fetch` fills reads as its default, and `nil` sorts first, as in Swift, and last in reverse.
     func sql(on document: String, schema: JSONSchema?) -> String? {
         guard let keyPath, let path = JSONRepresentation.Path(keyPath: keyPath), let location: String = path.sqlLiteral,
               let stored: JSONSchema = schema?.schema(at: path) else { return nil }

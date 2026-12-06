@@ -92,6 +92,108 @@ try database.transaction { $0.delete(zone: "work") }   // every value in it, as 
 A default zone, `.default` or `nil`, is stored as absent, so a server that moves from `DefaultZone` to `String?` keeps
 everything it stored.
 
+### Queries
+
+`fetch(_:where:sortBy:offset:limit:in:)` and `count(_:where:in:)` take Foundation's own `Predicate` and
+`SortDescriptor`:
+
+```swift
+let pinned: [Note] = try database.fetch(Note.self, where: #Predicate { $0.isPinned }, sortBy: [SortDescriptor(\.title)], limit: 20)
+let tagged: Int = try database.count(Note.self, where: #Predicate { $0.tags.contains { $0.id == tagID } })
+```
+
+A query returns exactly what Swift would: every value of the type decoded, then `filter`, `sorted(using:)`,
+`dropFirst(offset)` and `prefix(limit)`. SQLite is only a faster way to that answer. A predicate becomes a `JSONFilter`
+and then a `WHERE` clause, each descriptor's key path an `ORDER BY` term, and text compares through collations that call
+Swift itself, so `"é"` and `"e\u{301}"` are equal and `SortDescriptor(\.title)` sorts as Finder does. Whatever SQLite
+cannot express, such as a computed property, runs in Swift. Linux's Foundation has no localized comparators, so there a
+sort by one always runs in Swift.
+
+### Relationships
+
+`@Reference` holds one value and `@References` many. A property that names its other side with `from:` answers it, and
+the two shapes decide the kind: one-to-one, one-to-many or many-to-many. A reference nothing answers is a pointer, which
+its target knows nothing of. A type holding one writes its own initializer, since the macro's storage is private.
+
+```swift
+struct Folder: Codable, Identifiable {
+    var id: UUID
+    var name: String
+    @References(to: Note.self, deleteRule: .cascade) var notes: [Reference<Note>]
+}
+
+struct Note: Codable, Identifiable {
+    var id: UUID
+    var title: String
+    var isArchived: Bool
+    @Reference(from: \Folder.notes) var folder: Reference<Folder>?   // answers Folder.notes: one-to-many
+    @References var tags: [Reference<Tag>]                          // a pointer
+}
+```
+
+Each link is a row of its own, which syncs and merges like any value, so a property is read-only and never in the
+value's JSON. Every fetch fills it from the saved links, in the order they were made, and a predicate may test it, as
+`count` does above. Only a context writes links.
+
+### Context
+
+A `Database.Context` is where the app edits, as `ModelContext` is in SwiftData. It is `@MainActor` and `@Observable`:
+each change is a draft that every view reading it sees at once, until `save()` writes every draft in one transaction or
+`rollback()` drops them. Background work keeps using the `Sendable` database.
+
+```swift
+@main struct NotesApp: App {
+    @State private var context = try! LocalDatabase.Context(LocalDatabase(for: Folder.self, Note.self, Tag.self))
+
+    var body: some Scene {
+        WindowGroup { NoteList().environment(context) }
+    }
+}
+
+struct NoteList: View {
+    @Environment(LocalDatabase.Context.self) private var context
+    @State private var editing: Note?
+
+    var body: some View {
+        let notes: [Note] = (try? context.fetch(Note.self, where: #Predicate { !$0.isArchived }, sortBy: [SortDescriptor(\.title)])) ?? []
+        List(notes) { note in
+            Button(note.title) { editing = note }
+        }
+        .sheet(item: $editing) { NoteEditor(note: $0) }
+    }
+}
+
+struct NoteEditor: View {
+    @Environment(LocalDatabase.Context.self) private var context
+    @Environment(\.dismiss) private var dismiss
+    @State var note: Note
+
+    var body: some View {
+        Form { TextField("Title", text: $note.title) }
+            .onChange(of: note.title) { context.insert(note) }   // the list shows it as it is typed
+            .toolbar {
+                Button("Save") { try? context.save(); dismiss() }
+                Button("Cancel", role: .cancel) { context.rollback(); dismiss() }
+            }
+    }
+}
+```
+
+Links are made and unmade from either side, and kept to their kind: moving a note into a folder takes it out of the
+old one.
+
+```swift
+try context.insert(note, into: folder, at: \.notes)   // or: try context.insert(folder, into: note, at: \.folder)
+try context.insert(tag, into: note, at: \.tags)        // a new tag is inserted with the link
+try context.remove(tag, from: note, at: \.tags)        // both values stay
+try context.delete(folder)                             // and its notes, which cascade, and every link of each
+```
+
+`delete` finds everything a cascade reaches before changing anything, and throws `SQLITE_CONSTRAINT`, changing nothing,
+when a `.deny` property still holds a target. A context follows its database: a draft nobody edited takes what another
+device saved, an edit is merged onto it as `save()` would merge it, and the links of a value deleted elsewhere are
+deleted, since a sync never cascades. Its queries lay its drafts over the database's answer.
+
 ### Merging
 
 When a server value meets unsynced local changes, the two merge: a registered type, and each of its properties that

@@ -56,7 +56,13 @@ extension Database {
             transactions.finish()
         }
 
-        /// Opens or replaces the draft of `value` in `zone`, which `save()` writes as `Batch.insert` does.
+        /// Opens or replaces the draft of `value` in `zone`, which `save()` writes as `Batch.insert` does. Its
+        /// relationships are left as they are.
+        ///
+        /// ```swift
+        /// note.title = "Groceries"
+        /// context.insert(note, in: "work")
+        /// ```
         ///
         /// - Precondition: `value` encodes as a JSON object.
         public func insert<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) where T.ID: Codable & Sendable {
@@ -68,6 +74,10 @@ extension Database {
         ///
         /// Every value the deletion reaches is found before anything changes. A link is deleted from either end, which
         /// is what `.nullify` means, and a `.cascade` property deletes its targets the same way, each by its own rules.
+        ///
+        /// ```swift
+        /// try context.delete(Folder.self, id: id)   // its notes cascade, and every link of each goes
+        /// ```
         ///
         /// - Throws: `DatabaseError` with `SQLITE_CONSTRAINT`, changing nothing, when a `.deny` property of any value
         ///   the deletion reaches still holds a target.
@@ -162,6 +172,10 @@ extension Database {
         }
 
         /// Unlinks `target` from the `@References` property at `keyPath` of `holder`. Both values stay.
+        ///
+        /// ```swift
+        /// try context.remove(tag, from: note, at: \.tags)
+        /// ```
         public func remove<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, from holder: Holder, at keyPath: KeyPath<Holder, [Reference<Target>]>, in zone: Server.Zone
         ) throws(Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
@@ -180,7 +194,11 @@ extension Database {
         ///
         /// The answer is exactly what `Database.fetch` would give if every draft were saved: the database answers for
         /// every value this context has not touched, and each drafted value, or value with a drafted link, is read from
-        /// the context and tested in Swift.
+        /// the context and tested in Swift. A view reading it refreshes when a draft or the database changes.
+        ///
+        /// ```swift
+        /// let notes: [Note] = try context.fetch(Note.self, where: #Predicate { !$0.isArchived }, sortBy: [SortDescriptor(\.title)])
+        /// ```
         public func fetch<T: Codable & Identifiable>(
             _ type: T.Type, where predicate: Predicate<T>? = nil, sortBy: [SortDescriptor<T>] = [], offset: Int = 0, limit: Int? = nil, in zone: Server.Zone
         ) throws(Error) -> [T] where T.ID: Codable & Sendable {
@@ -197,6 +215,10 @@ extension Database {
 
         /// How many values of `type` in `zone` `predicate` accepts, as this context has them, as
         /// `ModelContext.fetchCount(_:)`.
+        ///
+        /// ```swift
+        /// let archived: Int = try context.count(Note.self, where: #Predicate { $0.isArchived })
+        /// ```
         public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil, in zone: Server.Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
             let drafted: Set<Row.ID> = draftedIDs(of: String(describing: type), in: zone)
             return try database.count(type, where: predicate, excluding: drafted, in: zone) + draftedValues(of: type, at: drafted, where: predicate, in: zone).count
@@ -205,6 +227,10 @@ extension Database {
         /// Whether `save()` has anything to write, as `ModelContext.hasChanges`.
         ///
         /// A draft put back as it was saved, such as a value inserted unchanged, is not a change.
+        ///
+        /// ```swift
+        /// Button("Save") { try? context.save() }.disabled(!context.hasChanges)
+        /// ```
         public var hasChanges: Bool {
             drafts.values.contains { $0.ours != $0.base }
         }
@@ -214,6 +240,11 @@ extension Database {
         /// Each value merges onto what was saved since its draft opened: ours wins where both changed a key, and a
         /// change to another key is kept. An edited value deleted since is saved again. When the save throws, nothing
         /// is written and every draft stays.
+        ///
+        /// ```swift
+        /// context.insert(note)
+        /// try context.save()
+        /// ```
         public func save() throws(Error) {
             let changes: [Batch.Change] = drafts.compactMap { id, draft in
                 guard draft.ours != draft.base else { return nil }
@@ -223,7 +254,11 @@ extension Database {
             drafts = [:]
         }
 
-        /// Discards every draft, so reads show the saved values again, as `ModelContext.rollback()`.
+        /// Discards every draft, links included, so reads show the saved values again, as `ModelContext.rollback()`.
+        ///
+        /// ```swift
+        /// Button("Cancel", role: .cancel) { context.rollback() }
+        /// ```
         public func rollback() {
             drafts = [:]
         }
