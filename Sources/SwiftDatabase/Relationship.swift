@@ -5,10 +5,15 @@ public import Versioning
 /// inside the holder's JSON.
 ///
 /// ```swift
+/// struct Folder: Codable, Identifiable {
+///     var id: String
+///     @Relationship(deleteRule: .cascade) var notes: [Reference<Note>]
+/// }
+///
 /// struct Note: Codable, Identifiable {
 ///     var id: String
-///     @Relationship(deleteRule: .cascade) var tags: [Reference<Tag>]
 ///     @Relationship var folder: Reference<Folder>?
+///     @Relationship var tags: [Reference<Tag>]
 /// }
 ///
 /// struct Tag: Codable, Identifiable {
@@ -21,7 +26,8 @@ public import Versioning
 /// ```
 ///
 /// The property is `[Reference<Target>]` for many values or `Reference<Target>?` for one, and has no initial value:
-/// it is empty until the database fills it. `deleteRule` says what deleting the holder does to its targets.
+/// it is empty until the database fills it. `deleteRule` says what deleting the holder does to its targets, and only
+/// a holder that owns its targets can cascade, as ``Relationship/DeleteRule/cascade`` says.
 ///
 /// The database pairs relationships itself when it opens, from the types alone. Two types that point at each other
 /// with exactly one property each are the two sides of one relationship, such as `Note.tags` and `Tag.notes`. A
@@ -31,8 +37,9 @@ public import Versioning
 /// to open.
 ///
 /// The macro stores the property privately as `_tags`, whose type carries the relationship, so it survives decoding
-/// and the holder's schema records it under `_tags`, such as `{"x-relationship": "Note.tags: [Reference<Tag>]",
-/// "x-delete-rule": "cascade"}`. It is never encoded, so the holder's JSON and a server never see it.
+/// and the holder's schema records it under `_tags`, such as `{"x-relationship": "Note.tags: [Reference<Tag>]"}`, with
+/// `"x-delete-rule": "cascade"` beside it when it cascades. It is never encoded, so the holder's JSON and a server
+/// never see it.
 @attached(accessor)
 @attached(peer, names: prefixed(_), prefixed(_Relationship_))
 public macro Relationship(deleteRule: Relationship.DeleteRule = .nullify) =
@@ -42,9 +49,15 @@ public macro Relationship(deleteRule: Relationship.DeleteRule = .nullify) =
 public enum Relationship {
     /// What deleting a value does to the values its relationship points at.
     public enum DeleteRule: String, Hashable, Sendable {
-        /// The links are deleted, so the targets simply lose their reference back. The default.
+        /// The links are deleted, so the targets simply lose their reference back. The default, and what happens to
+        /// every link of a deleted value anyway.
         case nullify
         /// The links and the targets are deleted, and each target's own rules follow.
+        ///
+        /// Only a holder that owns its targets can cascade: a pointer, either side of a `oneToOne`, or the one side
+        /// of a `oneToMany`, such as `Folder.notes`. On a `manyToMany`, such as `Note.tags`, the targets are shared,
+        /// and on the many side of a `oneToMany`, such as `Note.folder`, deleting one note would delete the folder
+        /// and every other note in it, so the database refuses to open.
         case cascade
     }
 }
@@ -134,11 +147,13 @@ extension [String: JSONSchema] {
     /// `toOne` or `toMany`, with no inverse, and a type may hold several of those to one target.
     ///
     /// - Throws: `DatabaseError` with `SQLITE_MISUSE` for a relationship below a type's top level, which no link can
-    ///   name, and for two types, or one type and itself, that point at each other with more than one property on a
-    ///   side, which cannot be told apart.
+    ///   name, for two types, or one type and itself, that point at each other with more than one property on a
+    ///   side, which cannot be told apart, and for a cascade from a holder that does not own its targets: on a
+    ///   `manyToMany` or the many side of a `oneToMany`.
     func relationships() throws(DatabaseError) -> [String: (target: String, inverse: String?, relationship: AnyReference.Relationship)] {
-        // Every top-level relationship, read from its `x-relationship`, such as "Note.tags: [Reference<Tag>]".
-        var properties: [(holder: String, name: String, target: String, isMany: Bool)] = []
+        // Every top-level relationship, read from its `x-relationship`, such as "Note.tags: [Reference<Tag>]", and
+        // whether its `x-delete-rule` cascades.
+        var properties: [(holder: String, name: String, target: String, isMany: Bool, cascades: Bool)] = []
         for (type, schema) in self {
             var count: Int = 0
             if case .object(let object, _) = schema {
@@ -150,10 +165,14 @@ extension [String: JSONSchema] {
                         }
                         let name: String = String(parts[0].dropFirst(type.count + 1))
                         let declared: Substring = parts[1]
+                        var cascades: Bool = false
+                        for case .keyword("delete-rule", let rules) in property.annotations {
+                            cascades = rules.contains(Relationship.DeleteRule.cascade.rawValue)
+                        }
                         if declared.hasPrefix("[Reference<") && declared.hasSuffix(">]") {
-                            properties.append((type, name, String(declared.dropFirst(11).dropLast(2)), true))
+                            properties.append((type, name, String(declared.dropFirst(11).dropLast(2)), true, cascades))
                         } else if declared.hasPrefix("Reference<") && declared.hasSuffix(">?") {
-                            properties.append((type, name, String(declared.dropFirst(10).dropLast(2)), false))
+                            properties.append((type, name, String(declared.dropFirst(10).dropLast(2)), false, cascades))
                         } else {
                             throw DatabaseError(code: SQLITE_MISUSE, message: "\(type).\(name) is a relationship of an unknown shape: \(declared).")
                         }
@@ -180,6 +199,13 @@ extension [String: JSONSchema] {
                 case (false, false): .oneToOne
                 case (true, true): .manyToMany
                 default: .oneToMany
+                }
+                // Only a holder that owns its targets can cascade.
+                if property.cascades, relationship == .manyToMany {
+                    throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) cascades, but each \(property.target) is shared in a manyToMany, so deleting one \(property.holder) would take it from every other. Only a holder that owns its targets can cascade.")
+                }
+                if property.cascades, relationship == .oneToMany, !property.isMany {
+                    throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) cascades, but \(property.target).\(inverse.name) holds many, so deleting one \(property.holder) would delete its \(property.target) and every other \(property.holder) in it. Only a holder that owns its targets can cascade.")
                 }
                 relationships[path] = (property.target, inverse.name, relationship)
             } else {

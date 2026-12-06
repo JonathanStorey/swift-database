@@ -15,7 +15,7 @@ struct RelationshipTests {
     struct Album: Codable, Identifiable {
         var id: Int
         @Relationship var cover: Reference<Photo>?
-        @Relationship var photos: [Reference<Photo>]
+        @Relationship(deleteRule: .cascade) var photos: [Reference<Photo>]
     }
 
     struct Person: Codable, Identifiable {
@@ -44,6 +44,31 @@ struct RelationshipTests {
     struct Member: Codable, Identifiable {
         var id: Int
         @Relationship var messages: [Reference<Message>]
+    }
+
+    struct Page: Codable, Identifiable {
+        var id: Int
+        @Relationship(deleteRule: .cascade) var chapter: Reference<Chapter>?
+    }
+
+    struct Chapter: Codable, Identifiable {
+        var id: Int
+        @Relationship var pages: [Reference<Page>]
+    }
+
+    struct Student: Codable, Identifiable {
+        var id: Int
+        @Relationship(deleteRule: .cascade) var courses: [Reference<Course>]
+    }
+
+    struct Course: Codable, Identifiable {
+        var id: Int
+        @Relationship var students: [Reference<Student>]
+    }
+
+    struct Peer: Codable, Identifiable {
+        var id: Int
+        @Relationship(deleteRule: .cascade) var friends: [Reference<Peer>]
     }
 
     struct Outer: Codable, Identifiable {
@@ -98,5 +123,24 @@ struct RelationshipTests {
         let error = #expect(throws: DatabaseError.self) { try LocalDatabase(for: [Outer.self, Photo.self], file: nil) }
         #expect(error?.code == SQLITE_MISUSE)
         #expect(error?.message == "Outer has a @Relationship below its top level. Only a top-level property can hold one.")
+    }
+
+    @Test func aHolderThatOwnsItsTargetsCanCascade() throws {
+        #expect(try pairs([Album.self, Photo.self])["Album.photos"] == "Photo nil toMany", "A pointer.")
+        #expect(try pairs([Person.self, Passport.self])["Person.passport"] == "Passport owner oneToOne", "A oneToOne.")
+        #expect(try pairs([Note.self, Tag.self, Folder.self])["Folder.notes"] == "Note folder oneToMany", "The one side of a oneToMany.")
+    }
+
+    @Test func aHolderThatSharesItsTargetsCannotCascade() {
+        let many = #expect(throws: DatabaseError.self) { try LocalDatabase(for: [Page.self, Chapter.self], file: nil) }
+        #expect(many?.code == SQLITE_MISUSE)
+        #expect(many?.message == "Page.chapter cascades, but Chapter.pages holds many, so deleting one Page would delete its Chapter and every other Page in it. Only a holder that owns its targets can cascade.")
+
+        let shared = #expect(throws: DatabaseError.self) { try LocalDatabase(for: [Student.self, Course.self], file: nil) }
+        #expect(shared?.code == SQLITE_MISUSE)
+        #expect(shared?.message == "Student.courses cascades, but each Course is shared in a manyToMany, so deleting one Student would take it from every other. Only a holder that owns its targets can cascade.")
+
+        let symmetric = #expect(throws: DatabaseError.self) { try LocalDatabase(for: [Peer.self], file: nil) }
+        #expect(symmetric?.message == "Peer.friends cascades, but each Peer is shared in a manyToMany, so deleting one Peer would take it from every other. Only a holder that owns its targets can cascade.")
     }
 }

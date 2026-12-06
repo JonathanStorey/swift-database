@@ -8,15 +8,15 @@ public import SwiftSyntaxMacros
 /// schema.
 ///
 /// ```swift
-/// @Relationship(deleteRule: .cascade) var tags: [Reference<Tag>]
+/// @Relationship(deleteRule: .cascade) var notes: [Reference<Note>]
 ///
-/// // inside `struct Note`, expands to
-/// var tags: [Reference<Tag>] { get { _tags.references } }
-/// private var _tags = _RelationshipStorage<_Relationship_tags>()
-/// private enum _Relationship_tags: _RelationshipDescription {
-///     typealias Holder = Note
-///     typealias Target = Tag
-///     static var name: String { "tags" }
+/// // inside `struct Folder`, expands to
+/// var notes: [Reference<Note>] { get { _notes.references } }
+/// private var _notes = _RelationshipStorage<_Relationship_notes>()
+/// private enum _Relationship_notes: _RelationshipDescription {
+///     typealias Holder = Folder
+///     typealias Target = Note
+///     static var name: String { "notes" }
 ///     static var isMany: Bool { true }
 ///     static var deleteRule: Relationship.DeleteRule { .cascade }
 /// }

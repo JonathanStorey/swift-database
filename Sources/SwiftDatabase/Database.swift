@@ -56,7 +56,8 @@ public final class Database<Server: SyncableServer>: Sendable {
     ///
     /// Relationships are paired here, from the types alone: two types that point at each other with exactly one
     /// `@Relationship` property each are one relationship's two sides. More than one property on a side throws, since
-    /// nothing tells them apart, and so does a `@Relationship` below a type's top level.
+    /// nothing tells them apart, and so do a `@Relationship` below a type's top level and a cascade from a holder that
+    /// does not own its targets, as ``Relationship/DeleteRule/cascade`` says.
     public init(for types: [any Codable.Type], server: Server, file: URL?) throws(Error) {
         if let reserved = types.first(where: { String(describing: $0) == AnyReference.typeName }) {
             throw DatabaseError(code: SQLITE_MISUSE, message: "\(String(reflecting: reserved)) is named \(AnyReference.typeName), which the database keeps for relationships.")

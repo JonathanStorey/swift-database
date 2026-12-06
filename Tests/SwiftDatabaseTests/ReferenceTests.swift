@@ -8,7 +8,7 @@ struct ReferenceTests {
     // The database pairs Note.tags with Tag.notes and Note.folder with Folder.notes, and Note.related with itself.
     struct Folder: Codable, Identifiable {
         var id: String
-        @Relationship var notes: [Reference<Note>]
+        @Relationship(deleteRule: .cascade) var notes: [Reference<Note>]
         init(id: String) { self.id = id }
     }
 
@@ -21,7 +21,7 @@ struct ReferenceTests {
     struct Note: Codable, Hashable, Identifiable {
         var id: String
         @Relationship var folder: Reference<Folder>?
-        @Relationship(deleteRule: .cascade) var tags: [Reference<Tag>]
+        @Relationship var tags: [Reference<Tag>]
         @Relationship var related: [Reference<Note>]
         init(id: String) { self.id = id }
     }
@@ -62,7 +62,7 @@ struct ReferenceTests {
         let note: String = try JSONSchema(for: Note.self).description
         for expected in [
             #""_folder":{"x-relationship":"Note.folder: Reference<Folder>?"}"#,
-            #""_tags":{"x-delete-rule":"cascade","x-relationship":"Note.tags: [Reference<Tag>]"}"#,
+            #""_tags":{"x-relationship":"Note.tags: [Reference<Tag>]"}"#,
             #""_related":{"x-relationship":"Note.related: [Reference<Note>]"}"#,
             #""required":["id"]"#,
         ] {
@@ -71,6 +71,8 @@ struct ReferenceTests {
         #expect(!note.contains("nullify"), "The default rule is left out: \(note)")
         let tag: String = try JSONSchema(for: Tag.self).description
         #expect(tag.contains(#""_notes":{"x-relationship":"Tag.notes: [Reference<Note>]"}"#), "\(tag)")
+        let folder: String = try JSONSchema(for: Folder.self).description
+        #expect(folder.contains(#""_notes":{"x-delete-rule":"cascade","x-relationship":"Folder.notes: [Reference<Note>]"}"#), "\(folder)")
     }
 
     @Test func aHolderRoundTripsThroughTheDatabaseWithEmptyRelationships() throws {
