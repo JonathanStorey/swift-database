@@ -4,7 +4,7 @@ import Testing
 import Versioning
 
 private struct Item: Codable, Identifiable {
-    enum Priority: String, Codable {
+    enum Priority: String, Codable, CaseIterable {
         case low, high
     }
 

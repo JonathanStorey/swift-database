@@ -66,7 +66,8 @@ struct DatabaseTests {
         let database = try LocalDatabase(for: [], file: nil)
         #expect(try database.text(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#) == [["id"], ["value"], ["patch"], ["tag"], ["error"]])
         #expect(try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'values' AND sql IS NOT NULL ORDER BY name"#)
-            == [["values_pending"], ["values_type"], ["values_zone"]])
+            == [["values_pending"], ["values_source"], ["values_target"], ["values_type"], ["values_zone"]])
+        #expect(try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'view'"#) == [["links"]])
     }
 
     @Test func queriesByTypeAndZoneUseTheirIndexes() throws {
