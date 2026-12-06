@@ -10,7 +10,6 @@ An easy-to-use SQLite wrapper for storing Swift structs, built for Swift 6 stric
 
 ```swift
 .product(name: "SwiftDatabase", package: "swift-database"),
-.product(name: "SwiftDatabaseCouchDB", package: "swift-database"),    // optional, for CouchDB
 ```
 
 ## Usage
@@ -80,7 +79,7 @@ inside it:
 
 - `DefaultZone`, an enum whose only case is `.default`, means a server without zones. It is stored as absent, and `nil`
   spells it, as it does an optional zone's default.
-- An optional zone, such as `String?`, has a default zone, `nil`. `Local` and `CouchSyncServer` use `String?`.
+- An optional zone, such as `String?`, has a default zone, `nil`. `Local` uses `String?`.
 - Any other zone, such as `String`, must always be named.
 
 Every call takes `in zone:`, and a database whose zone is `ExpressibleByNilLiteral`, as `DefaultZone` and every
@@ -191,26 +190,6 @@ Overlapping calls to `sync()` share work: while one runs, every new call waits f
 CloudKit lives in its own package, [swift-record](https://github.com/JonathanStorey/swift-record), whose
 `CKRecordServer` syncs the user's private and shared iCloud databases through `CKSyncEngine`, with zones and sharing,
 and whose `CKRecordEncoder` and `CKRecordDecoder` turn values into records with real fields.
-
-### CouchDB
-
-`SwiftDatabaseCouchDB` includes `CouchSyncServer`, which syncs every zone with a CouchDB server, on Apple platforms
-and Linux:
-
-```swift
-import SwiftDatabaseCouchDB
-
-let server = CouchSyncServer(url: URL(string: "http://localhost:5984")!, username: "admin", password: "secret")
-let database = try Database(for: Note.self, server: server)
-try await database.sync()
-try await server.remove(zone: "work")   // on the server, and on every device at its next sync
-```
-
-Each zone is its own CouchDB database: `swiftdb_default` for the default zone, and `swiftdb-` followed by the name in
-lowercase base32 for each named one. Each value is a document named `<type>:<id as JSON>`, with the value's JSON in a
-`json` field and its `_rev` as the tag, so an upload made against an older revision is refused and merged on the next
-sync. Each database's `last_seq` is a token saved under its name, so a token whose database is no longer listed is a
-zone removed on the server, and it is removed on every device. CI runs two devices against a real CouchDB server on Linux.
 
 `Database` is a `Sendable` class whose calls are synchronous except `sync()`. A `Mutex` gives one caller at a time
 exclusive use of the connection, so it can be shared across threads and tasks.

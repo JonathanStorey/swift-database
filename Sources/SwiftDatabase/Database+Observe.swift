@@ -6,7 +6,7 @@ extension Database {
     public struct Transaction: Sendable {
         /// Every value saved or removed.
         public let ids: Set<Row.ID>
-        /// Who made the changes: `nil` for the app, or the server's type name, such as `"CouchSyncServer"`.
+        /// Who made the changes: `nil` for the app, or the server's type name, such as `"CKRecordServer"`.
         public let author: String?
     }
 
