@@ -1,6 +1,6 @@
 import Foundation
 #if canImport(FoundationInternationalization)
-// Linux's Foundation keeps the localized comparators here, and member import visibility needs it named.
+// Linux's Foundation keeps `.localizedStandard` here, and member import visibility needs it named.
 import FoundationInternationalization
 #endif
 @testable import SwiftDatabase
@@ -302,7 +302,7 @@ struct QueryAgreementTests {
         [],
         [SortDescriptor(\.title)],
         [SortDescriptor(\.title, comparator: .lexical)],
-        [SortDescriptor(\.title, comparator: .localized, order: .reverse)],
+        [SortDescriptor(\.title, comparator: .lexical, order: .reverse)],
         [SortDescriptor(\.rank, order: .reverse)],
         [SortDescriptor(\.score), SortDescriptor(\.title, comparator: .lexical)],
         [SortDescriptor(\.due)],

@@ -1,7 +1,7 @@
 import CSQLite
 import Foundation
 #if canImport(FoundationInternationalization)
-// Linux's Foundation keeps the localized comparators here, and member import visibility needs it named.
+// Linux's Foundation keeps `.localizedStandard` here, and member import visibility needs it named.
 import FoundationInternationalization
 #endif
 import Versioning
@@ -51,15 +51,14 @@ extension Connection {
         // Each collation compares text as Swift does, so SQL filters and sorts exactly as Swift would: `SWIFT` with
         // `String`'s own `<` and `==`, the others with the `String.StandardComparator` a `SortDescriptor` names. The
         // context pointer numbers them from 1, since a C callback captures nothing. No index uses them, so a new OS or
-        // locale can never leave one out of order.
-        for (index, name) in ["SWIFT", "LEXICAL", "LOCALIZED", "LOCALIZED_STANDARD"].enumerated() {
+        // locale can never leave one out of order. Linux's Foundation has no `.localized`, so a sort by it runs in Swift.
+        for (index, name) in ["SWIFT", "LEXICAL", "LOCALIZED_STANDARD"].enumerated() {
             let code: Int32 = sqlite3_create_collation_v2(handle, name, SQLITE_UTF8, UnsafeMutableRawPointer(bitPattern: index + 1), { context, lhsCount, lhsBytes, rhsCount, rhsBytes in
                 let lhs: String = String(decoding: UnsafeRawBufferPointer(start: lhsBytes, count: Int(lhsCount)), as: UTF8.self)
                 let rhs: String = String(decoding: UnsafeRawBufferPointer(start: rhsBytes, count: Int(rhsCount)), as: UTF8.self)
                 let comparator: String.StandardComparator? = switch Int(bitPattern: context) {
                 case 2: .lexical
-                case 3: .localized
-                case 4: .localizedStandard
+                case 3: .localizedStandard
                 default: nil
                 }
                 guard let comparator else { return lhs < rhs ? -1 : lhs == rhs ? 0 : 1 }
