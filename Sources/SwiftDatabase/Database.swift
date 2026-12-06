@@ -24,9 +24,10 @@ public final class Database<Server: SyncableServer>: Sendable {
     let merges: [String: DefaultMerge<JSONRepresentation>]
     /// The properties that hold an `@Asset` of each type that has any, keyed by type name.
     let assetKeys: [String: Set<String>]
-    /// Each `@Relationship` property, keyed by path, such as `"Note.tags"`: the type it points at, the property there
-    /// pointing back, or `nil` for a pointer, and the kind of relationship its links belong to.
-    let relationships: [String: (target: String, inverse: String?, relationship: AnyReference.Relationship)]
+    /// Each `@Relationship`, `@Reference` and `@References` property, keyed by path, such as `"Note.tags"`: the type it
+    /// points at, the property there that is its other side, or `nil` for a reference, the kind of relationship its
+    /// links belong to, and what deleting the holder does.
+    let relationships: [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule)]
     /// The folder of asset files: `<file>.assets` beside the database file, or a temporary folder in memory.
     let assets: URL
     /// Whether the asset folder goes away with the database, as an in-memory database's does.
@@ -51,17 +52,14 @@ public final class Database<Server: SyncableServer>: Sendable {
     ///
     /// Schemas live only in memory. A key an older version never wrote is filled as `defaults` says, and a stored
     /// value the current type still cannot decode is fetched as missing. A type the server refuses in `schema(for:)`
-    /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`, and a type named
-    /// `AnyReference`, a name the database keeps for the links it registers itself.
+    /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`. The database registers
+    /// ``Relationship/Reference`` for its links beside them, so an app type named `Reference` throws too.
     ///
-    /// Relationships are paired here, from the types alone: two types that point at each other with exactly one
-    /// `@Relationship` property each are one relationship's two sides. More than one property on a side throws, since
-    /// nothing tells them apart, and so does a `@Relationship` below a type's top level.
+    /// Relationships are paired here: each `@Relationship(source:)` with the declaring side it names, which must target
+    /// its type and be answered exactly once, and each delete rule checked against the two shapes. Any mismatch throws,
+    /// and so does a `@Relationship` or `@Reference` below a type's top level.
     public init(for types: [any Codable.Type], server: Server, file: URL?) throws(Error) {
-        if let reserved = types.first(where: { String(describing: $0) == AnyReference.typeName }) {
-            throw DatabaseError(code: SQLITE_MISUSE, message: "\(String(reflecting: reserved)) is named \(AnyReference.typeName), which the database keeps for relationships.")
-        }
-        let types = types + [AnyReference.self]
+        let types = types + [Relationship.Reference.self]
         self.server = server
         schemas = try types.schemas { type in try JSONSchema(for: type) }
         olderSchemas = schemas.mapValues(\.allowingMissingKeys)

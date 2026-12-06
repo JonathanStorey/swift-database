@@ -3,35 +3,35 @@ import Foundation
 import Testing
 import Versioning
 
-/// `@Relationship` properties and their references, which read links and leave the JSON as it is.
+/// `@Relationship` and `@References` properties and their references, which read links and leave the JSON as it is.
 struct ReferenceTests {
-    // The database pairs Note.tags with Tag.notes and Note.folder with Folder.notes, and Note.related with itself.
+    // The database pairs Note.tags with Tag.notes and Note.folder with Folder.notes. Note.related is a pointer.
     struct Folder: Codable, Identifiable {
         var id: String
-        @Relationship var notes: [Reference<Note>]
+        @Relationship(target: Note.self, deleteRule: .cascade) var notes: [Reference<Note>]
         init(id: String) { self.id = id }
     }
 
     struct Tag: Codable, Identifiable {
         var id: Int
-        @Relationship var notes: [Reference<Note>]
+        @Relationship(source: \Note.tags) var notes: [Reference<Note>]
         init(id: Int) { self.id = id }
     }
 
     struct Note: Codable, Hashable, Identifiable {
         var id: String
-        @Relationship var folder: Reference<Folder>?
-        @Relationship(deleteRule: .cascade) var tags: [Reference<Tag>]
-        @Relationship var related: [Reference<Note>]
+        @Relationship(source: \Folder.notes) var folder: Reference<Folder>?
+        @Relationship var tags: [Reference<Tag>]
+        @References var related: [Reference<Note>]
         init(id: String) { self.id = id }
     }
 
-    let holder = AnyReference.Path(type: "Note", path: "tags", id: .string("n1"))
+    let holder = Relationship.Reference.Path(type: "Note", path: "tags", id: .string("n1"))
 
     /// A reference from the holder to the tag `id`, linked at `timestamp`, to the tag's property `path`.
     func tag(_ id: Int, at timestamp: Timestamp = Timestamp(), path: String? = "notes") throws -> Reference<Tag> {
-        let target = AnyReference.Path(type: "Tag", path: path, id: .number(String(id)))
-        let reference = AnyReference(holder, target, relationship: path == nil ? .toMany : .manyToMany, timestamp: timestamp)
+        let target = Relationship.Reference.Path(type: "Tag", path: path, id: .number(String(id)))
+        let reference = Relationship.Reference(source: holder, target: target, timestamp: timestamp)
         return try Reference(reference, holder: holder)
     }
 
@@ -61,16 +61,18 @@ struct ReferenceTests {
     @Test func theSchemaRecordsEachRelationshipAsDeclared() throws {
         let note: String = try JSONSchema(for: Note.self).description
         for expected in [
-            #""_folder":{"x-relationship":"Note.folder: Reference<Folder>?"}"#,
-            #""_tags":{"x-delete-rule":"cascade","x-relationship":"Note.tags: [Reference<Tag>]"}"#,
-            #""_related":{"x-relationship":"Note.related: [Reference<Note>]"}"#,
+            #""_folder":{"x-relationship":"Note.folder: Reference<Folder>?","x-source":"notes"}"#,
+            #""_tags":{"x-relationship":"Note.tags: [Reference<Tag>]"}"#,
+            #""_related":{"x-reference":"Note.related: [Reference<Note>]"}"#,
             #""required":["id"]"#,
         ] {
             #expect(note.contains(expected), "\(expected) in \(note)")
         }
         #expect(!note.contains("nullify"), "The default rule is left out: \(note)")
         let tag: String = try JSONSchema(for: Tag.self).description
-        #expect(tag.contains(#""_notes":{"x-relationship":"Tag.notes: [Reference<Note>]"}"#), "\(tag)")
+        #expect(tag.contains(#""_notes":{"x-relationship":"Tag.notes: [Reference<Note>]","x-source":"tags"}"#), "\(tag)")
+        let folder: String = try JSONSchema(for: Folder.self).description
+        #expect(folder.contains(#""_notes":{"x-delete-rule":"cascade","x-relationship":"Folder.notes: [Reference<Note>]"}"#), "\(folder)")
     }
 
     @Test func aHolderRoundTripsThroughTheDatabaseWithEmptyRelationships() throws {
@@ -81,30 +83,32 @@ struct ReferenceTests {
         #expect(fetched.tags.isEmpty)
     }
 
-    @Test func aReferenceReadsItsTargetAndBothSides() throws {
+    @Test func aReferenceReadsItsTarget() throws {
         let reference = try tag(7)
         #expect(reference.id == 7)
-        #expect(reference.from == "Note.tags")
-        #expect(reference.to == "Tag.notes")
-        #expect(reference.anyReference.id == AnyReference(holder, AnyReference.Path(type: "Tag", path: "notes", id: .number("7")), relationship: .manyToMany).id)
+        #expect(reference.value.id == Relationship.Reference(source: holder, target: Relationship.Reference.Path(type: "Tag", path: "notes", id: .number("7"))).id)
+        #expect(try tag(7, path: nil).id == 7, "A pointer reads its target too.")
     }
 
-    @Test func aTargetThatDeclaresNothingIsNamedByItsType() throws {
-        #expect(try tag(7, path: nil).to == "Tag")
+    @Test func aReferenceReadsTheOtherEndFromEitherSide() throws {
+        let folder = Relationship.Reference.Path(type: "Folder", path: "notes", id: .string("f1"))
+        let note = Relationship.Reference.Path(type: "Note", path: "folder", id: .string("n1"))
+        let link = Relationship.Reference(source: folder, target: note)
+        #expect(try Reference<Note>(link, holder: folder).id == "n1")
+        #expect(try Reference<Folder>(link, holder: note).id == "f1")
     }
 
     @Test func aSelfRelationshipPointsAtTheOtherNote() throws {
-        let other = AnyReference.Path(type: "Note", path: "related", id: .string("n2"))
-        let mine = AnyReference.Path(type: "Note", path: "related", id: .string("n1"))
-        let reference = try Reference<Note>(AnyReference(other, mine, relationship: .manyToMany), holder: mine)
-        #expect(reference.id == "n2")
-        #expect(reference.from == "Note.related")
+        let other = Relationship.Reference.Path(type: "Note", path: "related", id: .string("n2"))
+        let mine = Relationship.Reference.Path(type: "Note", path: "related", id: .string("n1"))
+        #expect(try Reference<Note>(Relationship.Reference(source: other, target: mine), holder: mine).id == "n2")
+        #expect(try Reference<Note>(Relationship.Reference(source: mine, target: other), holder: mine).id == "n2", "Either end holds it.")
     }
 
     @Test func aReferenceThatCannotBeReadThrows() {
-        let reference = AnyReference(holder, AnyReference.Path(type: "Tag", path: "notes", id: .string("not a number")), relationship: .manyToMany)
+        let reference = Relationship.Reference(source: holder, target: Relationship.Reference.Path(type: "Tag", path: "notes", id: .string("not a number")))
         #expect(throws: DecodingError.self, "The target's id is not a Tag.ID.") { try Reference<Tag>(reference, holder: holder) }
-        let stranger = AnyReference.Path(type: "Note", path: "tags", id: .string("n9"))
+        let stranger = Relationship.Reference.Path(type: "Note", path: "tags", id: .string("n9"))
         #expect(throws: DecodingError.self, "The holder is not a path.") { try Reference<Tag>(reference, holder: stranger) }
     }
 
