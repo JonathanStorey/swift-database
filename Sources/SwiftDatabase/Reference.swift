@@ -1,4 +1,5 @@
 import Foundation
+import Versioning
 
 /// A read-only link to one value of `Target`, held by a ``Relationship/Reference`` row rather than inside its holder's
 /// JSON: the element of a `@Reference` or `@References` property.
@@ -15,12 +16,15 @@ public struct Reference<Target: Identifiable>: Identifiable, Hashable, Comparabl
     let value: Relationship.Reference
     /// The link's path that is not the holder's: the target's.
     private let other: Relationship.Reference.Path
+    /// The zone of the value holding this reference, and so of its target, since links never cross zones, as the
+    /// database stores it, or `nil` when it was not fetched.
+    let zone: JSONRepresentation?
 
-    /// The reference from `holder` along `reference`, to its other path.
+    /// The reference from `holder` in `zone` along `reference`, to its other path.
     ///
     /// - Throws: `DecodingError` when `holder` is not one of the link's paths, or the other path's id is not a
     ///   `Target.ID`.
-    init(_ reference: Relationship.Reference, holder: Relationship.Reference.Path) throws {
+    init(_ reference: Relationship.Reference, holder: Relationship.Reference.Path, zone: JSONRepresentation? = nil) throws {
         let other: Relationship.Reference.Path
         if holder == reference.source {
             other = reference.target
@@ -32,6 +36,7 @@ public struct Reference<Target: Identifiable>: Identifiable, Hashable, Comparabl
         _ = try JSONDecoder().decode(Target.ID.self, from: Data(other.id.utf8))
         value = reference
         self.other = other
+        self.zone = zone
     }
 
     /// The target's id.

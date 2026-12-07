@@ -4,15 +4,15 @@ public import SwiftSyntax
 import SwiftSyntaxBuilder
 public import SwiftSyntaxMacros
 
-/// `@Reference` and `@References`: turn `var folder: Reference<Folder>?` or `var tags: [Reference<Tag>]` into a
+/// `@Reference` and `@References`: turn `var folder: Reference<Folder>?` or `var tags: References<Tag>` into a
 /// read-only property backed by a private stored `_tags`, whose type carries the reference so it survives decoding and
 /// reaches the schema.
 ///
 /// ```swift
-/// @References(to: Note.self, deleteRule: .cascade) var notes: [Reference<Note>]
+/// @References(to: Note.self, deleteRule: .cascade) var notes: References<Note>
 ///
 /// // inside `struct Folder`, expands to
-/// var notes: [Reference<Note>] { get { _notes.references } }
+/// var notes: References<Note> { get { _notes.references } }
 /// private var _notes = _RelationshipStorage<_Relationship_notes>()
 /// private enum _Relationship_notes: _RelationshipDescription {
 ///     typealias Holder = Folder
@@ -57,7 +57,7 @@ extension ReferenceMacro: PeerMacro {
             throw MacroExpansionErrorMessage("@Reference holds one value, as Reference<\(property.target)>?. Use @References for many.")
         }
         if attribute == "@References" && !property.isMany {
-            throw MacroExpansionErrorMessage("@References holds many values, as [Reference<\(property.target)>]. Use @Reference for one.")
+            throw MacroExpansionErrorMessage("@References holds many values, as References<\(property.target)>. Use @Reference for one.")
         }
 
         // The arguments as written: an optional `to: Note.self` and `deleteRule: .cascade`, or `from:` with a key path
@@ -118,9 +118,9 @@ private extension DeclSyntaxProtocol {
     /// The property `attribute`, such as `@References`, is attached to: its name, its target's type as written, and
     /// whether it holds many.
     ///
-    /// - Throws: Unless it is one `var` with a type of `[Reference<Target>]` or `Reference<Target>?`, no initializer and
-    ///   no accessors. A missing type, or a type naming the target another way, such as `Photo?`, `[Photo]` or
-    ///   `Photo.ID?`, is refused with a Fix-It writing the `Reference` type in its place.
+    /// - Throws: Unless it is one `var` with a type of `References<Target>` or `Reference<Target>?`, no initializer and
+    ///   no accessors. A missing type, or a type naming the target another way, such as `Photo?`, `[Photo]`,
+    ///   `Photo.ID?` or `[Reference<Photo>]`, is refused with a Fix-It writing the right type in its place.
     func relationshipProperty(_ attribute: AttributeSyntax) throws -> (name: String, target: String, isMany: Bool) {
         let macro: String = "@" + (attribute.attributeName.trimmedDescription.split(separator: ".").last ?? "")
         guard let variable = self.as(VariableDeclSyntax.self), variable.bindingSpecifier.tokenKind == .keyword(.var),
@@ -132,30 +132,34 @@ private extension DeclSyntaxProtocol {
             throw MacroExpansionErrorMessage("\(macro)'s property has no initial value or accessors: the database fills it.")
         }
 
-        /// The `Target` of `Reference<Target>` or `SwiftDatabase.Reference<Target>`, as written.
-        func target(of type: TypeSyntax) -> String? {
+        /// The `Target` of `Reference<Target>` or `References<Target>`, also when qualified as
+        /// `SwiftDatabase.Reference<Target>`, as written, with whether it is `References`.
+        func target(of type: TypeSyntax) -> (target: String, isMany: Bool)? {
             let generic: GenericArgumentClauseSyntax?
-            if let identifier = type.as(IdentifierTypeSyntax.self), identifier.name.text == "Reference" {
-                generic = identifier.genericArgumentClause
-            } else if let member = type.as(MemberTypeSyntax.self), member.name.text == "Reference" {
-                generic = member.genericArgumentClause
+            let typeName: String
+            if let identifier = type.as(IdentifierTypeSyntax.self) {
+                (generic, typeName) = (identifier.genericArgumentClause, identifier.name.text)
+            } else if let member = type.as(MemberTypeSyntax.self) {
+                (generic, typeName) = (member.genericArgumentClause, member.name.text)
             } else {
                 return nil
             }
-            guard let arguments = generic?.arguments, arguments.count == 1, let argument = arguments.first else { return nil }
-            return argument.argument.trimmedDescription
+            guard typeName == "Reference" || typeName == "References",
+                  let arguments = generic?.arguments, arguments.count == 1, let argument = arguments.first else { return nil }
+            return (argument.argument.trimmedDescription, typeName == "References")
         }
 
         let type: TypeSyntax? = binding.typeAnnotation?.type
-        if let element = type?.as(ArrayTypeSyntax.self)?.element, let target = target(of: element) {
-            return (name, target, true)
+        if let type, let found = target(of: type), found.isMany {
+            return (name, found.target, true)
         }
-        if let wrapped = type?.as(OptionalTypeSyntax.self)?.wrappedType, let target = target(of: wrapped) {
-            return (name, target, false)
+        if let wrapped = type?.as(OptionalTypeSyntax.self)?.wrappedType, let found = target(of: wrapped), !found.isMany {
+            return (name, found.target, false)
         }
 
         // The type does not fit. The target is the one the arguments name, as `to: Photo.self` or
-        // `from: \Album.photos`, or else the one the type names, as `Photo`, `Photo.ID` or `Reference<Photo>`.
+        // `from: \Album.photos`, or else the one the type names, as `Photo`, `Photo.ID`, `Reference<Photo>` or
+        // `References<Photo>`.
         var named: String?
         for argument in attribute.arguments?.as(LabeledExprListSyntax.self) ?? [] {
             switch argument.label?.text {
@@ -179,14 +183,14 @@ private extension DeclSyntaxProtocol {
         if let id = element?.as(MemberTypeSyntax.self), id.name.text == "ID", id.genericArgumentClause == nil {
             element = id.baseType
         }
-        let written: String? = element.map { target(of: $0) ?? $0.trimmedDescription }
+        let written: String? = element.map { target(of: $0)?.target ?? $0.trimmedDescription }
         guard let target = named ?? written else {
-            let shapes: String = macro == "@Reference" ? "Reference<Target>?" : "[Reference<Target>]"
+            let shapes: String = macro == "@Reference" ? "Reference<Target>?" : "References<Target>"
             throw MacroExpansionErrorMessage("\(macro)'s property needs its type, \(shapes), where Target is the type it points at.")
         }
 
         // The type to offer: the one the attribute holds.
-        let offer: String = macro == "@Reference" ? "Reference<\(target)>?" : "[Reference<\(target)>]"
+        let offer: String = macro == "@Reference" ? "Reference<\(target)>?" : "References<\(target)>"
         let fixIt: FixIt = {
             let annotation = TypeAnnotationSyntax(colon: .colonToken(trailingTrivia: .space), type: TypeSyntax(stringLiteral: offer))
             if let type {

@@ -139,6 +139,41 @@ extension Database {
         /// Each `@Reference` and `@References` property holds the value's links as this context has them, unsaved links
         /// included.
         public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
+            try fetch(type, id: id, in: zone)
+        }
+
+        /// The value `reference` points at, as this context has it, or `nil` when `reference` is `nil` or its target
+        /// was deleted.
+        ///
+        /// It is read from the zone of the value holding `reference`, since links never cross zones, whatever `zone`
+        /// is now, or from `zone` for a reference that was not fetched.
+        ///
+        /// ```swift
+        /// let folder: Folder? = try context.fetch(note.folder)
+        /// ```
+        public func fetch<T: Codable & Identifiable>(_ reference: Reference<T>?) throws(Error) -> T? where T.ID: Codable & Sendable {
+            guard let reference else { return nil }
+            return try fetch(T.self, id: reference.id, in: reference.zone.flatMap { try? $0.decode(Server.Zone.self) } ?? zone)
+        }
+
+        /// The values `references` point at, as this context has them, in their order, leaving out any deleted one.
+        ///
+        /// They are read from the zone of the value holding `references`, as `fetch(_:)` reads one reference.
+        ///
+        /// ```swift
+        /// let tags: [Tag] = try context.fetch(note.tags)
+        /// ```
+        public func fetch<T: Codable & Identifiable>(_ references: References<T>) throws(Error) -> [T] where T.ID: Codable & Sendable {
+            let zone: Server.Zone = references.zone.flatMap { try? $0.decode(Server.Zone.self) } ?? self.zone
+            var values: [T] = []
+            for reference in references {
+                if let value: T = try fetch(T.self, id: reference.id, in: zone) { values.append(value) }
+            }
+            return values
+        }
+
+        /// The value of `type` with `id` in `zone`, as `fetch(_:id:)` describes.
+        private func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) throws(Error) -> T? where T.ID: Codable & Sendable {
             let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
             _ = revision
             let json: Data?
@@ -149,10 +184,10 @@ extension Database {
             }
             guard let json else { return nil }
             let found: [Relationship.Reference] = try links(of: identifier)
-            return database.decode(type, from: json, id: identifier, userInfo: [.links: found, .holder: identifier.id])
+            return database.decode(type, from: json, id: identifier, userInfo: [.links: found, .holder: identifier.id, .zone: JSONRepresentation(identifier: identifier.zone)])
         }
 
-        /// Links `target` into the relationship at `keyPath` of `holder`, from either side, as setting it in SwiftData
+        /// Links `target` into the relationship at `keyPath` of `source`, from either side, as setting it in SwiftData
         /// does.
         ///
         /// ```swift
@@ -161,40 +196,40 @@ extension Database {
         /// ```
         ///
         /// A side holding one value holds only the new one, so adding a note to a folder takes it out of its old
-        /// folder. A link already there keeps its place, so order never shuffles. A holder or target this context has
+        /// folder. A link already there keeps its place, so order never shuffles. A source or target this context has
         /// no value for is inserted, so a new folder and a new note link in one call.
         ///
         /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `keyPath` is not a `@References` property pointing at
         ///   `Target`, or links a value to itself through one property.
-        public func insert<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, into holder: Holder, at keyPath: KeyPath<Holder, [Reference<Target>]>
-        ) throws(Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try insert(target, into: holder, at: keyPath as PartialKeyPath<Holder>)
+        public func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, into source: Source, at keyPath: KeyPath<Source, References<Target>>
+        ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            try insert(target, into: source, at: keyPath as PartialKeyPath<Source>)
         }
 
-        /// Links `target` into the `@Reference` property at `keyPath` of `holder`, replacing what it held.
-        public func insert<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, into holder: Holder, at keyPath: KeyPath<Holder, Reference<Target>?>
-        ) throws(Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try insert(target, into: holder, at: keyPath as PartialKeyPath<Holder>)
+        /// Links `target` into the `@Reference` property at `keyPath` of `source`, replacing what it held.
+        public func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, into source: Source, at keyPath: KeyPath<Source, Reference<Target>?>
+        ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            try insert(target, into: source, at: keyPath as PartialKeyPath<Source>)
         }
 
-        /// Unlinks `target` from the `@References` property at `keyPath` of `holder`. Both values stay.
+        /// Unlinks `target` from the `@References` property at `keyPath` of `source`. Both values stay.
         ///
         /// ```swift
         /// try context.remove(tag, from: note, at: \.tags)
         /// ```
-        public func remove<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, from holder: Holder, at keyPath: KeyPath<Holder, [Reference<Target>]>
-        ) throws(Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            draft(of: Relationship.Reference.self, id: try link(target, holder, at: keyPath).link.id).ours = nil
+        public func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, from source: Source, at keyPath: KeyPath<Source, References<Target>>
+        ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            draft(of: Relationship.Reference.self, id: try link(target, source, at: keyPath).link.id).ours = nil
         }
 
-        /// Unlinks `target` from the `@Reference` property at `keyPath` of `holder`. Both values stay.
-        public func remove<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, from holder: Holder, at keyPath: KeyPath<Holder, Reference<Target>?>
-        ) throws(Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            draft(of: Relationship.Reference.self, id: try link(target, holder, at: keyPath).link.id).ours = nil
+        /// Unlinks `target` from the `@Reference` property at `keyPath` of `source`. Both values stay.
+        public func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, from source: Source, at keyPath: KeyPath<Source, Reference<Target>?>
+        ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            draft(of: Relationship.Reference.self, id: try link(target, source, at: keyPath).link.id).ours = nil
         }
 
         /// The values of `type` in `zone` that `predicate` accepts, sorted by `sortBy`, past the first `offset`, and at
@@ -341,23 +376,23 @@ extension Database {
             return values
         }
 
-        /// Links `target` into the relationship at `keyPath` of `holder`, as the public overloads describe.
-        private func insert<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, into holder: Holder, at keyPath: PartialKeyPath<Holder>
-        ) throws(Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            let found = try link(target, holder, at: keyPath)
-            if try fetch(Holder.self, id: holder.id) == nil { insert(holder) }
+        /// Links `target` into the relationship at `keyPath` of `source`, as the public overloads describe.
+        private func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, into source: Source, at keyPath: PartialKeyPath<Source>
+        ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            let found = try link(target, source, at: keyPath)
+            if try fetch(Source.self, id: source.id) == nil { insert(source) }
             if try fetch(Target.self, id: target.id) == nil { insert(target) }
-            let holderLinks: [Relationship.Reference] = try links(of: Row.ID(type: found.holder.type, id: holder.id, zone: zone))
+            let sourceLinks: [Relationship.Reference] = try links(of: Row.ID(type: found.sourcePath.type, id: source.id, zone: zone))
             // Linked already, so it keeps its timestamp and its place.
-            guard !holderLinks.contains(where: { $0.id == found.link.id }) else { return }
+            guard !sourceLinks.contains(where: { $0.id == found.link.id }) else { return }
             // Each side holding one value lets go of the one it held, such as the note's old folder.
             var replaced: [Relationship.Reference] = []
-            if found.holderHoldsOne {
-                replaced += holderLinks.filter { $0.source == found.holder || $0.target == found.holder }
+            if found.sourceHoldsOne {
+                replaced += sourceLinks.filter { $0.source == found.sourcePath || $0.target == found.sourcePath }
             }
             if found.targetHoldsOne {
-                replaced += try links(of: Row.ID(type: found.target.type, id: target.id, zone: zone)).filter { $0.source == found.target || $0.target == found.target }
+                replaced += try links(of: Row.ID(type: found.targetPath.type, id: target.id, zone: zone)).filter { $0.source == found.targetPath || $0.target == found.targetPath }
             }
             for old in replaced {
                 draft(of: Relationship.Reference.self, id: old.id).ours = nil
@@ -365,7 +400,7 @@ extension Database {
             insert(found.link)
         }
 
-        /// The link joining `holder` to `target` through the relationship at `keyPath`, from the side without `from:` to
+        /// The link joining `source` to `target` through the relationship at `keyPath`, from the side without `from:` to
         /// the other, each end's path, and whether each side holds one value.
         ///
         /// The property is found where `JSONRepresentation.Path(keyPath:)` finds it, such as `$._tags` for
@@ -373,26 +408,26 @@ extension Database {
         ///
         /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `keyPath` is not a relationship to `Target`, or the link
         ///   would join a value to itself through one property.
-        private func link<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, _ holder: Holder, at keyPath: PartialKeyPath<Holder>
-        ) throws(Error) -> (link: Relationship.Reference, holder: Relationship.Reference.Path, target: Relationship.Reference.Path, holderHoldsOne: Bool, targetHoldsOne: Bool)
-        where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            let holderType: String = String(describing: Holder.self), targetType: String = String(describing: Target.self)
+        private func link<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, _ source: Source, at keyPath: PartialKeyPath<Source>
+        ) throws(Error) -> (link: Relationship.Reference, sourcePath: Relationship.Reference.Path, targetPath: Relationship.Reference.Path, sourceHoldsOne: Bool, targetHoldsOne: Bool)
+        where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            let sourceType: String = String(describing: Source.self), targetType: String = String(describing: Target.self)
             guard let path = JSONRepresentation.Path(keyPath: keyPath), path.count == 1, case .key(let key)? = path.first, key.hasPrefix("_"),
-                  let relationship = relationships["\(holderType).\(key.dropFirst())"], relationship.target == targetType else {
+                  let relationship = relationships["\(sourceType).\(key.dropFirst())"], relationship.target == targetType else {
                 throw Error(code: SQLITE_MISUSE, message: "\(keyPath) is not a @Reference or @References property pointing at \(targetType).")
             }
-            let near = Relationship.Reference.Path(type: holderType, path: String(key.dropFirst()), id: JSONRepresentation(identifier: holder.id))
+            let near = Relationship.Reference.Path(type: sourceType, path: String(key.dropFirst()), id: JSONRepresentation(identifier: source.id))
             let far = Relationship.Reference.Path(type: targetType, path: relationship.inverse, id: JSONRepresentation(identifier: target.id))
             guard near != far else {
                 throw Error(code: SQLITE_MISUSE, message: "\(near.name) cannot link a value to itself.")
             }
-            let holdsMany: Bool = keyPath is KeyPath<Holder, [Reference<Target>]>
+            let holdsMany: Bool = keyPath is KeyPath<Source, References<Target>>
             return (
                 link: relationship.isSource ? Relationship.Reference(source: near, target: far) : Relationship.Reference(source: far, target: near),
-                holder: near,
-                target: far,
-                holderHoldsOne: !holdsMany,
+                sourcePath: near,
+                targetPath: far,
+                sourceHoldsOne: !holdsMany,
                 targetHoldsOne: relationship.kind == .oneToOne || (relationship.kind == .oneToMany && holdsMany)
             )
         }

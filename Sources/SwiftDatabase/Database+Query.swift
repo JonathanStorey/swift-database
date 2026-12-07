@@ -126,7 +126,7 @@ extension Database {
                 links.append(link)
             }
         }
-        return [.links: links, .holder: id.id]
+        return [.links: links, .holder: id.id, .zone: JSONRepresentation(identifier: id.zone)]
     }
 }
 
@@ -291,7 +291,7 @@ private extension JSONSchema {
     func reference(at path: JSONRepresentation.Path) -> (type: String, name: String, element: JSONSchema?)? {
         guard path.count == 1, let property: JSONSchema = schema(at: path) else { return nil }
         for case .keyword("reference", let values) in property.annotations {
-            // Such as "Note.tags: [Reference<Tag>]".
+            // Such as "Note.tags: References<Tag>".
             guard let declared: String = values.first, let dot = declared.firstIndex(of: "."), let colon = declared.range(of: ": ") else { return nil }
             let element: JSONSchema? = switch property.unwrapped {
             case .array(let items), .set(let items): items

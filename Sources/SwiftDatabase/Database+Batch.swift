@@ -89,6 +89,34 @@ extension Database {
         return decode(type, from: resolvingAssets(in: Data(text.utf8), type: identifier.type), id: identifier, userInfo: userInfo)
     }
 
+    /// The value `reference` points at, or `nil` when `reference` is `nil` or its target was deleted.
+    ///
+    /// It is read from the zone of the value holding `reference`, since links never cross zones, or from
+    /// `Server.defaultZone` for a reference that was not fetched.
+    ///
+    /// ```swift
+    /// let folder: Folder? = try database.fetch(note.folder)
+    /// ```
+    public func fetch<T: Codable & Identifiable>(_ reference: Reference<T>?) throws(Error) -> T? where T.ID: Codable & Sendable {
+        guard let reference else { return nil }
+        return try fetch(T.self, id: reference.id, in: reference.zone.flatMap { try? $0.decode(Server.Zone.self) } ?? Server.defaultZone)
+    }
+
+    /// The values `references` point at, in their order, leaving out any deleted one, read from the zone of the value
+    /// holding them, as `fetch(_:)` reads one reference.
+    ///
+    /// ```swift
+    /// let tags: [Tag] = try database.fetch(note.tags)
+    /// ```
+    public func fetch<T: Codable & Identifiable>(_ references: References<T>) throws(Error) -> [T] where T.ID: Codable & Sendable {
+        let zone: Server.Zone = references.zone.flatMap { try? $0.decode(Server.Zone.self) } ?? Server.defaultZone
+        var values: [T] = []
+        for reference in references {
+            if let value: T = try fetch(T.self, id: reference.id, in: zone) { values.append(value) }
+        }
+        return values
+    }
+
     /// The value of `type` that `json` holds for `id`, decoded as `fetch` describes with `userInfo`, which fills its
     /// relationships, or `nil` when `type` cannot read it.
     func decode<T: Decodable>(_ type: T.Type, from json: Data, id: Row.ID, userInfo: [CodingUserInfoKey: any Sendable]) -> T? {

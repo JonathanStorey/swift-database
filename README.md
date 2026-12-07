@@ -119,7 +119,7 @@ its target knows nothing of. A type holding one writes its own initializer, sinc
 struct Folder: Codable, Identifiable {
     var id: UUID
     var name: String
-    @References(to: Note.self, deleteRule: .cascade) var notes: [Reference<Note>]
+    @References(to: Note.self, deleteRule: .cascade) var notes: References<Note>
 }
 
 struct Note: Codable, Identifiable {
@@ -127,13 +127,21 @@ struct Note: Codable, Identifiable {
     var title: String
     var isArchived: Bool
     @Reference(from: \Folder.notes) var folder: Reference<Folder>?   // answers Folder.notes: one-to-many
-    @References var tags: [Reference<Tag>]                          // a pointer
+    @References var tags: References<Tag>                            // a pointer
 }
 ```
 
 Each link is a row of its own, which syncs and merges like any value, so a property is read-only and never in the
 value's JSON. Every fetch fills it from the saved links, in the order they were made, and a predicate may test it, as
 `count` does above. Only a context writes links.
+
+A fetch takes a reference too, and reads its targets from the zone of the value holding it, since links never cross
+zones:
+
+```swift
+let folder: Folder? = try database.fetch(note.folder)   // nil when there is none
+let tags: [Tag] = try database.fetch(note.tags)         // in link order, leaving out any deleted
+```
 
 ### Context
 

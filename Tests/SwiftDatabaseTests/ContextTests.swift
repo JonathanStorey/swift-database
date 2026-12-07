@@ -231,6 +231,26 @@ struct ContextLinkTests {
         #expect(try context.fetch(Tag.self, id: 1)?.notes.map(\.id) == ["n1"])
     }
 
+    @Test func aReferenceFetchesItsTargetsFromItsOwnZone() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        context.zone = "work"
+        try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
+        try context.insert(Tag(id: 2), into: Note(id: "n1"), at: \.tags)
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        let note: Note = try #require(try context.fetch(Note.self, id: "n1"))
+        context.zone = nil
+        #expect(try context.fetch(Folder.self, id: "f1") == nil, "Not in the default zone.")
+        #expect(try context.fetch(note.folder)?.id == "f1", "Unsaved, and read from the note's zone.")
+        #expect(try context.fetch(note.tags).map(\.id) == [2, 1], "In link order.")
+        try context.save()
+        #expect(try context.database.fetch(note.folder)?.id == "f1")
+        #expect(try context.database.fetch(note.tags).map(\.id) == [2, 1])
+        context.zone = "work"
+        try context.delete(Tag.self, id: 2)
+        #expect(try context.fetch(note.tags).map(\.id) == [1], "A deleted target is left out.")
+        #expect(try context.fetch(nil as Reference<Folder>?) == nil)
+    }
+
     @Test func aNewFolderAndNoteLinkInOneCall() throws {
         let context = try context(for: [Note.self, Tag.self, Folder.self])
         try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
@@ -337,7 +357,7 @@ struct ContextLinkTests {
 
 private extension ReferenceTests.Note {
     /// A computed list of references, which no link can fill.
-    var noTags: [Reference<ReferenceTests.Tag>] { [] }
+    var noTags: References<ReferenceTests.Tag> { References() }
 }
 
 /// Deleting in a context: links go with their value, `.cascade` follows, and `.deny` refuses before anything changes.
@@ -356,13 +376,13 @@ struct ContextDeleteRuleTests {
 
     struct Shelf: Codable, Identifiable {
         var id: Int
-        @References(to: Book.self, deleteRule: .cascade) var books: [Reference<Book>]
+        @References(to: Book.self, deleteRule: .cascade) var books: References<Book>
     }
 
     struct Book: Codable, Identifiable {
         var id: Int
         @Reference(from: \Shelf.books) var shelf: Reference<Shelf>?
-        @References(deleteRule: .deny) var pages: [Reference<Page>]
+        @References(deleteRule: .deny) var pages: References<Page>
     }
 
     struct Page: Codable, Identifiable {

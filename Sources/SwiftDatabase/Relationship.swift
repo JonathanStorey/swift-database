@@ -7,26 +7,26 @@ public import Versioning
 /// ```swift
 /// struct Folder: Codable, Identifiable {
 ///     var id: String
-///     @References(deleteRule: .cascade) var notes: [Reference<Note>]
+///     @References(deleteRule: .cascade) var notes: References<Note>
 /// }
 ///
 /// struct Note: Codable, Identifiable {
 ///     var id: String
 ///     @Reference(from: \Folder.notes) var folder: Reference<Folder>?
-///     @References var tags: [Reference<Tag>]
-///     @References var related: [Reference<Note>]
+///     @References var tags: References<Tag>
+///     @References var related: References<Note>
 /// }
 ///
 /// struct Tag: Codable, Identifiable {
 ///     var id: Int
-///     @References(from: \Note.tags) var notes: [Reference<Note>]
+///     @References(from: \Note.tags) var notes: References<Note>
 /// }
 ///
 /// note.tags.map(\.id)  // [Tag.ID], in the order they were linked
 /// note.folder?.id      // Folder.ID
 /// ```
 ///
-/// The property is `Reference<Target>?` for `@Reference` or `[Reference<Target>]` for `@References`, and has no
+/// The property is `Reference<Target>?` for `@Reference` or `References<Target>` for `@References`, and has no
 /// initial value: it is empty until it is filled from its links.
 ///
 /// A reference that another property answers with `from:`, as `Note.folder` answers `Folder.notes`, is a relationship
@@ -68,21 +68,21 @@ public macro Reference<Root>(from inverse: PartialKeyPath<Root>) =
     #externalMacro(module: "SwiftDatabaseMacros", type: "ReferenceMacro")
 
 /// Makes a property a read-only list of references, in the order they were linked, as ``Reference(deleteRule:)`` does
-/// for one, such as `@References(deleteRule: .cascade) var notes: [Reference<Note>]`.
+/// for one, such as `@References(deleteRule: .cascade) var notes: References<Note>`.
 @attached(accessor)
 @attached(peer, names: prefixed(_), prefixed(_Relationship_))
 public macro References(deleteRule: Relationship.DeleteRule = .nullify) =
     #externalMacro(module: "SwiftDatabaseMacros", type: "ReferenceMacro")
 
 /// A ``References(deleteRule:)`` naming the type it points at, which must be the type in the property's `Reference`,
-/// such as `@References(to: Note.self) var notes: [Reference<Note>]`.
+/// such as `@References(to: Note.self) var notes: References<Note>`.
 @attached(accessor)
 @attached(peer, names: prefixed(_), prefixed(_Relationship_))
 public macro References<Target: Identifiable & Codable>(to: Target.Type, deleteRule: Relationship.DeleteRule = .nullify) =
     #externalMacro(module: "SwiftDatabaseMacros", type: "ReferenceMacro")
 
 /// Makes a list the other side of a reference on its target, as ``Reference(from:)`` does for one, such as
-/// `@References(from: \Note.tags) var notes: [Reference<Note>]`.
+/// `@References(from: \Note.tags) var notes: References<Note>`.
 @attached(accessor)
 @attached(peer, names: prefixed(_), prefixed(_Relationship_))
 public macro References<Root>(from inverse: PartialKeyPath<Root>) =
@@ -143,16 +143,16 @@ public protocol _RelationshipDescription {
 /// were linked.
 public struct _RelationshipStorage<Description: _RelationshipDescription>: Hashable, Sendable {
     /// The references, in the order they were linked.
-    public let references: [Reference<Description.Target>]
+    public let references: References<Description.Target>
 
     /// No references.
     public init() {
-        references = []
+        references = References()
     }
 
-    /// `references`, in the order they were linked.
-    init(_ references: [Reference<Description.Target>]) {
-        self.references = references.sorted()
+    /// `references` of `source` in `zone`, in the order they were linked.
+    init(_ references: [Reference<Description.Target>], source: Relationship.Reference.Path? = nil, zone: JSONRepresentation? = nil) {
+        self.references = References(references, source: source, zone: zone)
     }
 }
 
@@ -179,11 +179,12 @@ extension _RelationshipStorage: Codable {
             return
         }
         let holder = Relationship.Reference.Path(type: holderType, path: Description.name, id: id)
+        let zone: JSONRepresentation? = decoder.userInfo[.zone] as? JSONRepresentation
         // A link of this property names the holder at one end. One whose other id is not a `Target.ID` is left out.
         self.init(links.compactMap { (link: Relationship.Reference) -> Reference<Description.Target>? in
             guard link.source == holder || link.target == holder else { return nil }
-            return try? Reference<Description.Target>(link, holder: holder)
-        })
+            return try? Reference<Description.Target>(link, holder: holder, zone: zone)
+        }, source: holder, zone: zone)
     }
 
     /// Writes `null`. A keyed container leaves the property out instead.
@@ -194,14 +195,14 @@ extension _RelationshipStorage: Codable {
 }
 
 /// The holder's schema records the property as `x-reference`, as Swift declares it, such as
-/// `"Note.tags: [Reference<Tag>]"` or `"Note.folder: Reference<Folder>?"`, then `x-source` on an answering side and
+/// `"Note.tags: References<Tag>"` or `"Note.folder: Reference<Folder>?"`, then `x-source` on an answering side and
 /// `x-delete-rule` when it is not `nullify`.
 extension _RelationshipStorage: JSONAnnotatable {
     public static var annotations: Set<JSONAnnotation> {
-        let reference: String = "Reference<\(String(describing: Description.Target.self))>"
+        let target: String = String(describing: Description.Target.self)
         let property: String = "\(String(describing: Description.Holder.self)).\(Description.name)"
         var annotations: Set<JSONAnnotation> = [
-            .keyword("reference", values: ["\(property): \(Description.isMany ? "[\(reference)]" : reference + "?")"]),
+            .keyword("reference", values: ["\(property): \(Description.isMany ? "References<\(target)>" : "Reference<\(target)>?")"]),
         ]
         if let source = Description.source {
             annotations.insert(.keyword("source", values: [source]))
@@ -232,6 +233,9 @@ extension CodingUserInfoKey {
     static let links = CodingUserInfoKey(rawValue: "SwiftDatabase.links")!
     /// The id of the value being decoded, as `JSONRepresentation`, which names it in its links.
     static let holder = CodingUserInfoKey(rawValue: "SwiftDatabase.holder")!
+    /// The zone of the value being decoded, as `JSONRepresentation`, which its references keep so their targets are
+    /// read from the same zone.
+    static let zone = CodingUserInfoKey(rawValue: "SwiftDatabase.zone")!
 }
 
 extension KeyedEncodingContainer {
@@ -254,7 +258,7 @@ extension [String: JSONSchema] {
     ///   for a `from:` that is missing, answers another itself, targets another type or is answered twice; for
     ///   `cascade` unless the answer holds one; and for `deny` on a holder of one, unless it is a one-to-one.
     func relationships() throws(DatabaseError) -> [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule, isSource: Bool)] {
-        // Every top-level reference, read from its `x-reference`, such as "Note.tags: [Reference<Tag>]", its `x-source`
+        // Every top-level reference, read from its `x-reference`, such as "Note.tags: References<Tag>", its `x-source`
         // on an answering side, and its `x-delete-rule`.
         var properties: [(holder: String, name: String, target: String, isMany: Bool, source: String?, deleteRule: Relationship.DeleteRule)] = []
         for (type, schema) in self {
@@ -276,8 +280,8 @@ extension [String: JSONSchema] {
                                 deleteRule = rule
                             }
                         }
-                        if declared.hasPrefix("[Reference<") && declared.hasSuffix(">]") {
-                            properties.append((type, name, String(declared.dropFirst(11).dropLast(2)), true, source, deleteRule))
+                        if declared.hasPrefix("References<") && declared.hasSuffix(">") {
+                            properties.append((type, name, String(declared.dropFirst(11).dropLast(1)), true, source, deleteRule))
                         } else if declared.hasPrefix("Reference<") && declared.hasSuffix(">?") {
                             properties.append((type, name, String(declared.dropFirst(10).dropLast(2)), false, source, deleteRule))
                         } else {
