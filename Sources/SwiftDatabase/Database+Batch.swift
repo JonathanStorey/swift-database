@@ -37,22 +37,22 @@ extension Database {
         /// it. The rest is saved and sent.
         ///
         /// - Precondition: `value` encodes as a JSON object.
-        public mutating func insert<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) where T.ID: Codable & Sendable {
+        public mutating func insert<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone = Server.defaultZone) where T.ID: Codable & Sendable {
             changes.append(.row(Row(value, zone: zone)))
         }
 
         /// Inserts each of `values` in `zone`.
-        public mutating func insert<T: Codable & Identifiable>(_ values: [T], in zone: Server.Zone) where T.ID: Codable & Sendable {
+        public mutating func insert<T: Codable & Identifiable>(_ values: [T], in zone: Server.Zone = Server.defaultZone) where T.ID: Codable & Sendable {
             changes += values.map { .row(Row($0, zone: zone)) }
         }
 
         /// Deletes `value` from `zone`: outright when it never synced, otherwise as a deletion to send.
-        public mutating func delete<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) where T.ID: Codable & Sendable {
+        public mutating func delete<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone = Server.defaultZone) where T.ID: Codable & Sendable {
             changes.append(.row(Row(removing: T.self, id: value.id, zone: zone)))
         }
 
         /// Deletes the value of `type` with `id` from `zone`.
-        public mutating func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) where T.ID: Codable & Sendable {
+        public mutating func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone = Server.defaultZone) where T.ID: Codable & Sendable {
             changes.append(.row(Row(removing: type, id: id, zone: zone)))
         }
 
@@ -82,7 +82,7 @@ extension Database {
     /// whose missing key nothing fills, such as a `Date`, is fetched as missing.
     ///
     /// Each `@Reference` and `@References` property holds the value's saved links.
-    public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) throws(Error) -> T? where T.ID: Codable & Sendable {
+    public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone = Server.defaultZone) throws(Error) -> T? where T.ID: Codable & Sendable {
         let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
         guard let text = try execute(#"SELECT value FROM "values" WHERE id = ?"#, [identifier.text]).first?.first as? String else { return nil }
         let userInfo: [CodingUserInfoKey: any Sendable] = try linkInfo(for: identifier)
@@ -212,47 +212,6 @@ extension Database.Row {
     /// A row from the app that removes the value of `type` with `id` from `zone`.
     init<T: Identifiable>(removing type: T.Type, id: T.ID, zone: Server.Zone) where T.ID: Codable & Sendable {
         self.init(id: ID(type: String(describing: type), id: id, zone: zone), json: nil, tag: nil)
-    }
-}
-
-extension Database where Server.Zone: ExpressibleByNilLiteral {
-    /// The value of `type` with `id` in the default zone.
-    public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
-        try fetch(type, id: id, in: nil)
-    }
-
-    /// The values of `type` in the default zone that `predicate` accepts, sorted and sliced.
-    public func fetch<T: Codable & Identifiable>(
-        _ type: T.Type, where predicate: Predicate<T>? = nil, sortBy: [SortDescriptor<T>] = [], offset: Int = 0, limit: Int? = nil
-    ) throws(Error) -> [T] where T.ID: Codable & Sendable {
-        try fetch(type, where: predicate, sortBy: sortBy, offset: offset, limit: limit, in: nil)
-    }
-
-    /// How many values of `type` in the default zone `predicate` accepts.
-    public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil) throws(Error) -> Int where T.ID: Codable & Sendable {
-        try count(type, where: predicate, in: nil)
-    }
-}
-
-extension Database.Batch where Server.Zone: ExpressibleByNilLiteral {
-    /// Inserts `value` in the default zone.
-    public mutating func insert<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
-        insert(value, in: nil)
-    }
-
-    /// Inserts each of `values` in the default zone.
-    public mutating func insert<T: Codable & Identifiable>(_ values: [T]) where T.ID: Codable & Sendable {
-        insert(values, in: nil)
-    }
-
-    /// Deletes `value` from the default zone.
-    public mutating func delete<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
-        delete(value, in: nil)
-    }
-
-    /// Deletes the value of `type` with `id` from the default zone.
-    public mutating func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) where T.ID: Codable & Sendable {
-        delete(type, id: id, in: nil)
     }
 }
 

@@ -44,6 +44,8 @@ public final class Database<Server: SyncableServer>: Sendable {
     let delivery = DispatchQueue(label: "SwiftDatabase.observers")
     /// The server's start, once it has begun, until it fails.
     let started = Mutex<Task<Void, any Swift.Error>?>(nil)
+    /// `mainContext`, once made. It holds the database too, so both live as long as either is used.
+    let _mainContext = Mutex<Context?>(nil)
 
     /// Opens the database in `file`, or in memory when `file` is `nil`, registers `types`, and syncs with `server`.
     ///
@@ -52,10 +54,13 @@ public final class Database<Server: SyncableServer>: Sendable {
     ///
     /// Schemas live only in memory. A key an older version never wrote is filled as `fetch` describes, and a stored
     /// value the current type still cannot decode is fetched as missing. A type the server refuses in `schema(for:)`
-    /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`.
+    /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`, and relationships that do
+    /// not pair, such as a `from:` naming a property that does not point back.
     public init(for types: [any Codable.Type], server: Server, file: URL?) throws(Error) {
         self.server = server
         schemas = try types.schemas { type in try JSONSchema(for: type) }
+        // Checked here, and paired again by each `Context`, so the database itself holds no relationships.
+        _ = try schemas.relationships()
         olderSchemas = schemas.mapValues(\.allowingMissingKeys)
         serverSchemas = try types.schemas(server.schema(for:))
         merges = types.merges()

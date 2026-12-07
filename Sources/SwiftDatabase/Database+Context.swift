@@ -11,7 +11,7 @@ extension Database {
     /// made. Background work keeps using the `Sendable` database itself.
     ///
     /// ```swift
-    /// let context = try LocalDatabase.Context(database)   // or Context(database, zone: "work")
+    /// let context = database.mainContext   // or LocalDatabase.Context(database, zone: "work")
     /// var note = try context.fetch(Note.self, id: id) ?? Note(id: id)
     /// note.title = "Groceries"
     /// context.insert(note)
@@ -41,10 +41,11 @@ extension Database {
 
         /// A context on `database` working in `zone`, following each transaction the database commits from then on.
         ///
-        /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when a registered type's relationships do not pair, such as a
-        ///   `from:` naming a property that does not point back.
-        public init(_ database: Database, zone: Server.Zone) throws(Error) {
-            relationships = try database.schemas.relationships()
+        /// Views usually share `database.mainContext`. Make another for drafts kept apart from it, such as an editor
+        /// whose changes are saved or dropped together.
+        public init(_ database: Database, zone: Server.Zone = Server.defaultZone) {
+            // `Database.init` already refused relationships that do not pair, so this cannot throw.
+            relationships = try! database.schemas.relationships()
             self.database = database
             self.zone = zone
             let (stream, transactions) = AsyncStream<Transaction>.makeStream()
@@ -455,9 +456,19 @@ extension Database.Context {
     }
 }
 
-extension Database.Context where Server.Zone: ExpressibleByNilLiteral {
-    /// A context on `database` working in the default zone.
-    public convenience init(_ database: Database) throws(Database.Error) {
-        try self.init(database, zone: nil)
+extension Database {
+    /// The context views share, as `ModelContainer.mainContext`: made on first use in `Server.defaultZone`, and kept as
+    /// long as the database.
+    ///
+    /// ```swift
+    /// WindowGroup { NoteList().environment(database.mainContext) }
+    /// ```
+    @MainActor public var mainContext: Context {
+        _mainContext.withLock { context in
+            if let context { return context }
+            let made = Context(self)
+            context = made
+            return made
+        }
     }
 }

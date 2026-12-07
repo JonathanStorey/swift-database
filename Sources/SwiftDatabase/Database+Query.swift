@@ -33,7 +33,7 @@ extension Database {
     /// let recent: [Note] = try database.fetch(Note.self, where: #Predicate { $0.isPinned }, sortBy: [SortDescriptor(\.title)], limit: 20)
     /// ```
     public func fetch<T: Codable & Identifiable>(
-        _ type: T.Type, where predicate: Predicate<T>? = nil, sortBy: [SortDescriptor<T>] = [], offset: Int = 0, limit: Int? = nil, in zone: Server.Zone
+        _ type: T.Type, where predicate: Predicate<T>? = nil, sortBy: [SortDescriptor<T>] = [], offset: Int = 0, limit: Int? = nil, in zone: Server.Zone = Server.defaultZone
     ) throws(Error) -> [T] where T.ID: Codable & Sendable {
         try fetch(type, where: predicate, sortBy: sortBy, offset: offset, limit: limit, excluding: [], in: zone)
     }
@@ -68,7 +68,7 @@ extension Database {
     }
 
     /// How many values of `type` in `zone` `predicate` accepts, as `ModelContext.fetchCount(_:)`.
-    public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil, in zone: Server.Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
+    public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil, in zone: Server.Zone = Server.defaultZone) throws(Error) -> Int where T.ID: Codable & Sendable {
         try count(type, where: predicate, excluding: [], in: zone)
     }
 

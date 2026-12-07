@@ -12,7 +12,7 @@ struct ContextTests {
     typealias Card = EditMergeTests.Card
 
     func context(for types: [any Codable.Type] = [Note.self]) throws -> LocalDatabase.Context {
-        try LocalDatabase.Context(try LocalDatabase(for: types, file: nil))
+        LocalDatabase.Context(try LocalDatabase(for: types, file: nil))
     }
 
     @Test func aDraftIsReadBeforeTheDatabase() throws {
@@ -65,8 +65,16 @@ struct ContextTests {
         #expect(try context.database.text(#"SELECT value FROM "values""#) == [[nil]], "Removed, and kept as a deletion to send.")
     }
 
+    @Test func theMainContextIsMadeOnceInTheDefaultZone() throws {
+        let database = try LocalDatabase(for: [Note.self], file: nil)
+        #expect(database.mainContext === database.mainContext)
+        #expect(database.mainContext.zone == nil)
+        database.mainContext.insert(Note(id: "1", title: "A"))
+        #expect(database.mainContext.hasChanges)
+    }
+
     @Test func aContextStartsInItsZone() throws {
-        let context = try LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil), zone: "work")
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil), zone: "work")
         context.insert(Note(id: "1", title: "Work"))
         try context.save()
         #expect(try context.database.fetch(Note.self, id: "1", in: "work")?.title == "Work")
@@ -160,7 +168,7 @@ struct ContextTests {
     }
 
     @Test func aDraftHasItsSavedRelationships() throws {
-        let context = try LocalDatabase.Context(try LinkReadTests().database())
+        let context = LocalDatabase.Context(try LinkReadTests().database())
         let note = try #require(try context.fetch(LinkReadTests.Note.self, id: "n1"))
         #expect(note.tags.map(\.id) == [1, 2])
         context.insert(note)
@@ -197,7 +205,7 @@ struct ContextLinkTests {
     typealias Contact = RelationshipTests.Contact
 
     func context(for types: [any Codable.Type]) throws -> LocalDatabase.Context {
-        try LocalDatabase.Context(try LocalDatabase(for: types, file: nil))
+        LocalDatabase.Context(try LocalDatabase(for: types, file: nil))
     }
 
     /// The value of `type` with `id`, decoded, since a type holding relationships has no memberwise initializer.
@@ -485,7 +493,7 @@ struct ContextFollowTests {
     }
 
     @Test func anUntouchedDraftTakesTheSavedValue() async throws {
-        let context = try LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
         try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: Data([1]))])
         context.insert(Note(id: "1", title: "A"))
         let revision = context.revision
@@ -496,7 +504,7 @@ struct ContextFollowTests {
     }
 
     @Test func aSaveBetweenAnEditAndItsSaveIsMerged() async throws {
-        let context = try LocalDatabase.Context(try LocalDatabase(for: [Card.self], file: nil))
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Card.self], file: nil))
         try context.database.save(server: [server(#"{"id":"c1","title":"A","body":"B"}"#, type: "Card", tag: Data([1]))])
         context.insert(Card(id: "c1", title: "Ours", body: "B"))
         let revision = context.revision
@@ -509,7 +517,7 @@ struct ContextFollowTests {
     }
 
     @Test func anEditOfAValueDeletedElsewhereIsKept() async throws {
-        let context = try LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
         try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: Data([1]))])
         context.insert(Note(id: "1", title: "Edited"))
         let revision = context.revision
@@ -521,7 +529,7 @@ struct ContextFollowTests {
     }
 
     @Test func aValueDeletedElsewhereLeavesNoLinks() async throws {
-        let context = try LocalDatabase.Context(try LocalDatabase(for: [ReferenceTests.Note.self, Tag.self, Folder.self], file: nil))
+        let context = LocalDatabase.Context(try LocalDatabase(for: [ReferenceTests.Note.self, Tag.self, Folder.self], file: nil))
         try context.database.save(server: [server(#"{"id":"n1"}"#, tag: Data([1]))])
         try context.insert(Tag(id: 1), into: ReferenceTests.Note(id: "n1"), at: \.tags)
         try context.save()
@@ -535,7 +543,7 @@ struct ContextFollowTests {
     }
 
     @Test func aReadIsRefreshedWhenTheDatabaseChanges() async throws {
-        let context = try LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
         let changed = Mutex(false)
         withObservationTracking {
             _ = try? context.fetch(Note.self, id: "1")
@@ -554,7 +562,7 @@ struct ContextFollowTests {
         let database = try LocalDatabase(for: [Note.self], file: nil)
         weak var released: LocalDatabase.Context?
         do {
-            let context = try LocalDatabase.Context(database)
+            let context = LocalDatabase.Context(database)
             released = context
             context.insert(Note(id: "1", title: "A"))
             try context.save()
@@ -571,7 +579,7 @@ struct ContextFollowTests {
 @MainActor
 struct ContextQueryTests {
     func context() throws -> LocalDatabase.Context {
-        let context = try LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
         try context.database.transaction { batch in
             for (id, title) in zip(1...9, ["e", "b", "h", "a", "i", "c", "g", "d", "f"]) { batch.insert(Note(id: "\(id)", title: title)) }
         }
@@ -609,7 +617,7 @@ struct ContextQueryTests {
     @Test func aDraftedLinkChangesARelationshipQuery() throws {
         typealias Note = ReferenceTests.Note
         typealias Tag = ReferenceTests.Tag
-        let context = try LocalDatabase.Context(try LocalDatabase(for: [Note.self, Tag.self, ReferenceTests.Folder.self], file: nil))
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self, Tag.self, ReferenceTests.Folder.self], file: nil))
         try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
         try context.save()
         let one = 1, two = 2

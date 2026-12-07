@@ -77,10 +77,10 @@ inside it:
 - `DefaultZone`, an enum whose only case is `.default`, means a server without zones. It is stored as absent, and `nil`
   spells it, as it does an optional zone's default.
 - An optional zone, such as `String?`, has a default zone, `nil`. `Local` uses `String?`.
-- Any other zone, such as `String`, must always be named.
+- Any other zone, such as `String`, names its default with the server's `static var defaultZone`.
 
-Every call takes `in zone:`, and a database whose zone is `ExpressibleByNilLiteral`, as `DefaultZone` and every
-optional are, also has each call without it, for the default zone:
+Every call takes `in zone:`, and leaving it out means the server's `defaultZone`, which is `nil` wherever the zone is
+`ExpressibleByNilLiteral`:
 
 ```swift
 try database.transaction { $0.insert(note, in: "work") }
@@ -141,16 +141,17 @@ A `Database.Context` is where the app edits, as `ModelContext` is in SwiftData. 
 each change is a draft that every view reading it sees at once, until `save()` writes every draft in one transaction or
 `rollback()` drops them. Background work keeps using the `Sendable` database.
 
-A context works in one zone, its `zone`, which the app sets, such as when a view moves to a shared zone. Its drafts in
-every zone stay until `save()` or `rollback()`. `Context(database)` starts in the default zone, and
-`Context(database, zone: "work")` in another.
+Views share the database's `mainContext`, made on first use, as `ModelContainer.mainContext` is. A context works in one
+zone, its `zone`, which starts as the server's `defaultZone` and which the app sets, such as when a view moves to a
+shared zone. Its drafts in every zone stay until `save()` or `rollback()`. `Context(database, zone: "work")` makes
+another context, for drafts kept apart from the main one.
 
 ```swift
 @main struct NotesApp: App {
-    @State private var context = try! LocalDatabase.Context(LocalDatabase(for: Folder.self, Note.self, Tag.self))
+    let database = try! LocalDatabase(for: Folder.self, Note.self, Tag.self)
 
     var body: some Scene {
-        WindowGroup { NoteList().environment(context) }
+        WindowGroup { NoteList().environment(database.mainContext) }
     }
 }
 
