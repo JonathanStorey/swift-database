@@ -8,21 +8,21 @@ struct ReferenceTests {
     // The database pairs Note.tags with Tag.notes and Note.folder with Folder.notes. Note.related is a pointer.
     struct Folder: Codable, Identifiable {
         var id: String
-        @References(to: Note.self, deleteRule: .cascade) var notes: [Reference<Note>]
+        @References(to: Note.self, deleteRule: .cascade) var notes: References<Note>
         init(id: String) { self.id = id }
     }
 
     struct Tag: Codable, Identifiable {
         var id: Int
-        @References(from: \Note.tags) var notes: [Reference<Note>]
+        @References(from: \Note.tags) var notes: References<Note>
         init(id: Int) { self.id = id }
     }
 
     struct Note: Codable, Hashable, Identifiable {
         var id: String
         @Reference(from: \Folder.notes) var folder: Reference<Folder>?
-        @References var tags: [Reference<Tag>]
-        @References var related: [Reference<Note>]
+        @References var tags: References<Tag>
+        @References var related: References<Note>
         init(id: String) { self.id = id }
     }
 
@@ -62,17 +62,17 @@ struct ReferenceTests {
         let note: String = try JSONSchema(for: Note.self).description
         for expected in [
             #""_folder":{"x-reference":"Note.folder: Reference<Folder>?","x-source":"notes"}"#,
-            #""_tags":{"x-reference":"Note.tags: [Reference<Tag>]"}"#,
-            #""_related":{"x-reference":"Note.related: [Reference<Note>]"}"#,
+            #""_tags":{"x-reference":"Note.tags: References<Tag>"}"#,
+            #""_related":{"x-reference":"Note.related: References<Note>"}"#,
             #""required":["id"]"#,
         ] {
             #expect(note.contains(expected), "\(expected) in \(note)")
         }
         #expect(!note.contains("nullify"), "The default rule is left out: \(note)")
         let tag: String = try JSONSchema(for: Tag.self).description
-        #expect(tag.contains(#""_notes":{"x-reference":"Tag.notes: [Reference<Note>]","x-source":"tags"}"#), "\(tag)")
+        #expect(tag.contains(#""_notes":{"x-reference":"Tag.notes: References<Note>","x-source":"tags"}"#), "\(tag)")
         let folder: String = try JSONSchema(for: Folder.self).description
-        #expect(folder.contains(#""_notes":{"x-delete-rule":"cascade","x-reference":"Folder.notes: [Reference<Note>]"}"#), "\(folder)")
+        #expect(folder.contains(#""_notes":{"x-delete-rule":"cascade","x-reference":"Folder.notes: References<Note>"}"#), "\(folder)")
     }
 
     @Test func aHolderRoundTripsThroughTheDatabaseWithEmptyRelationships() throws {
@@ -81,6 +81,15 @@ struct ReferenceTests {
         let fetched = try #require(try database.fetch(Note.self, id: "n1"))
         #expect(fetched.folder == nil)
         #expect(fetched.tags.isEmpty)
+    }
+
+    @Test func referencesListInLinkOrderWithTheirSource() throws {
+        let (older, newer) = (try tag(2, at: second(1)), try tag(1, at: second(2)))
+        let tags = References<Tag>([newer, older], source: holder, zone: .null)
+        #expect(tags.map(\.id) == [2, 1], "In the order they were linked.")
+        #expect(tags.source == holder && tags.zone == .null)
+        #expect(tags == References<Tag>([older, newer], source: holder, zone: .null))
+        #expect(References<Tag>() != References<Tag>(source: holder), "Empty lists from different values differ.")
     }
 
     @Test func aReferenceReadsItsTarget() throws {
