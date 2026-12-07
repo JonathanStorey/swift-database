@@ -65,13 +65,26 @@ struct ContextTests {
         #expect(try context.database.text(#"SELECT value FROM "values""#) == [[nil]], "Removed, and kept as a deletion to send.")
     }
 
+    @Test func aContextStartsInItsZone() throws {
+        let context = try LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil), zone: "work")
+        context.insert(Note(id: "1", title: "Work"))
+        try context.save()
+        #expect(try context.database.fetch(Note.self, id: "1", in: "work")?.title == "Work")
+        #expect(try context.database.fetch(Note.self, id: "1") == nil)
+    }
+
     @Test func eachZoneHasItsOwnDrafts() throws {
         let context = try context()
         context.insert(Note(id: "1", title: "Home"))
-        context.insert(Note(id: "1", title: "Work"), in: "work")
-        #expect(try context.fetch(Note.self, id: "1")?.title == "Home")
-        #expect(try context.fetch(Note.self, id: "1", in: "work")?.title == "Work")
-        try context.delete(Note.self, id: "1", in: "work")
+        context.zone = "work"
+        context.insert(Note(id: "1", title: "Work"))
+        #expect(try context.fetch(Note.self, id: "1")?.title == "Work")
+        #expect(try context.fetch(Note.self).map(\.title) == ["Work"])
+        context.zone = nil
+        #expect(try context.fetch(Note.self, id: "1")?.title == "Home", "Changing zones keeps each zone's drafts.")
+        context.zone = "work"
+        try context.delete(Note.self, id: "1")
+        context.zone = nil
         #expect(try context.fetch(Note.self, id: "1")?.title == "Home")
         try context.save()
         #expect(try context.database.fetch(Note.self, id: "1")?.title == "Home")

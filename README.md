@@ -141,6 +141,10 @@ A `Database.Context` is where the app edits, as `ModelContext` is in SwiftData. 
 each change is a draft that every view reading it sees at once, until `save()` writes every draft in one transaction or
 `rollback()` drops them. Background work keeps using the `Sendable` database.
 
+A context works in one zone, its `zone`, which the app sets, such as when a view moves to a shared zone. Its drafts in
+every zone stay until `save()` or `rollback()`. `Context(database)` starts in the default zone, and
+`Context(database, zone: "work")` in another.
+
 ```swift
 @main struct NotesApp: App {
     @State private var context = try! LocalDatabase.Context(LocalDatabase(for: Folder.self, Note.self, Tag.self))

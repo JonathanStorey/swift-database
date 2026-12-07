@@ -11,7 +11,7 @@ extension Database {
     /// made. Background work keeps using the `Sendable` database itself.
     ///
     /// ```swift
-    /// let context = try LocalDatabase.Context(database)
+    /// let context = try LocalDatabase.Context(database)   // or Context(database, zone: "work")
     /// var note = try context.fetch(Note.self, id: id) ?? Note(id: id)
     /// note.title = "Groceries"
     /// context.insert(note)
@@ -21,6 +21,11 @@ extension Database {
     public final class Context {
         /// The database this context reads from and saves into, as `ModelContext.container`.
         public let database: Database
+        /// The zone every read and change goes to, such as the shared zone a view is showing.
+        ///
+        /// Changing it keeps every draft, so `hasChanges`, `save()` and `rollback()` still cover the drafts of each zone
+        /// this context worked in. A view reading the context refreshes when it changes.
+        public var zone: Server.Zone
         /// Each `@Reference` and `@References` property paired with its other side, keyed by path, such as
         /// `"Note.tags"`.
         let relationships: [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule, isSource: Bool)]
@@ -34,13 +39,14 @@ extension Database {
         /// Keeps the database's handler that yields to `transactions`.
         private let observer: Observer
 
-        /// A context on `database`, following each transaction it commits from then on.
+        /// A context on `database` working in `zone`, following each transaction the database commits from then on.
         ///
         /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when a registered type's relationships do not pair, such as a
         ///   `from:` naming a property that does not point back.
-        public init(_ database: Database) throws(Error) {
+        public init(_ database: Database, zone: Server.Zone) throws(Error) {
             relationships = try database.schemas.relationships()
             self.database = database
+            self.zone = zone
             let (stream, transactions) = AsyncStream<Transaction>.makeStream()
             self.transactions = transactions
             observer = database.observe { transactions.yield($0) }
@@ -61,12 +67,12 @@ extension Database {
         ///
         /// ```swift
         /// note.title = "Groceries"
-        /// context.insert(note, in: "work")
+        /// context.insert(note)
         /// ```
         ///
         /// - Precondition: `value` encodes as a JSON object.
-        public func insert<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) where T.ID: Codable & Sendable {
-            draft(of: T.self, id: value.id, in: zone).ours = Row(value, zone: zone).json.flatMap(JSONRepresentation.init(data:))
+        public func insert<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
+            draft(of: T.self, id: value.id).ours = Row(value, zone: zone).json.flatMap(JSONRepresentation.init(data:))
         }
 
         /// Deletes the value of `type` with `id` from `zone` with every link touching it, follows each `.cascade`, and
@@ -82,8 +88,8 @@ extension Database {
         /// - Throws: `DatabaseError` with `SQLITE_CONSTRAINT`, changing nothing, when a `.deny` property of any value
         ///   the deletion reaches still holds a target.
         @discardableResult
-        public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) throws(Error) -> T? where T.ID: Codable & Sendable {
-            let value: T? = try fetch(type, id: id, in: zone)
+        public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
+            let value: T? = try fetch(type, id: id)
             let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
             // Each value to delete, in the order the cascade reaches it, and every link touching one, by id.
             var deleted: [Row.ID] = [identifier]
@@ -109,7 +115,7 @@ extension Database {
                     }
                 }
             }
-            draft(of: type, id: id, in: zone).ours = nil
+            draft(of: type, id: id).ours = nil
             for other in deleted.dropFirst() {
                 draft(for: other).ours = nil
             }
@@ -121,8 +127,8 @@ extension Database {
 
         /// Deletes `value` from `zone`, and returns it as it was, or `nil` when there was none.
         @discardableResult
-        public func delete<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) throws(Error) -> T? where T.ID: Codable & Sendable {
-            try delete(T.self, id: value.id, in: zone)
+        public func delete<T: Codable & Identifiable>(_ value: T) throws(Error) -> T? where T.ID: Codable & Sendable {
+            try delete(T.self, id: value.id)
         }
 
         /// The draft of the value of `type` with `id` in `zone`, or else its saved value, decoded as `Database.fetch`
@@ -130,7 +136,7 @@ extension Database {
         ///
         /// Each `@Reference` and `@References` property holds the value's links as this context has them, unsaved links
         /// included.
-        public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) throws(Error) -> T? where T.ID: Codable & Sendable {
+        public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
             let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
             _ = revision
             let json: Data?
@@ -159,16 +165,16 @@ extension Database {
         /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `keyPath` is not a `@References` property pointing at
         ///   `Target`, or links a value to itself through one property.
         public func insert<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, into holder: Holder, at keyPath: KeyPath<Holder, [Reference<Target>]>, in zone: Server.Zone
+            _ target: Target, into holder: Holder, at keyPath: KeyPath<Holder, [Reference<Target>]>
         ) throws(Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try insert(target, into: holder, at: keyPath as PartialKeyPath<Holder>, in: zone)
+            try insert(target, into: holder, at: keyPath as PartialKeyPath<Holder>)
         }
 
         /// Links `target` into the `@Reference` property at `keyPath` of `holder`, replacing what it held.
         public func insert<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, into holder: Holder, at keyPath: KeyPath<Holder, Reference<Target>?>, in zone: Server.Zone
+            _ target: Target, into holder: Holder, at keyPath: KeyPath<Holder, Reference<Target>?>
         ) throws(Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try insert(target, into: holder, at: keyPath as PartialKeyPath<Holder>, in: zone)
+            try insert(target, into: holder, at: keyPath as PartialKeyPath<Holder>)
         }
 
         /// Unlinks `target` from the `@References` property at `keyPath` of `holder`. Both values stay.
@@ -177,16 +183,16 @@ extension Database {
         /// try context.remove(tag, from: note, at: \.tags)
         /// ```
         public func remove<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, from holder: Holder, at keyPath: KeyPath<Holder, [Reference<Target>]>, in zone: Server.Zone
+            _ target: Target, from holder: Holder, at keyPath: KeyPath<Holder, [Reference<Target>]>
         ) throws(Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            draft(of: Relationship.Reference.self, id: try link(target, holder, at: keyPath, in: zone).link.id, in: zone).ours = nil
+            draft(of: Relationship.Reference.self, id: try link(target, holder, at: keyPath).link.id).ours = nil
         }
 
         /// Unlinks `target` from the `@Reference` property at `keyPath` of `holder`. Both values stay.
         public func remove<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, from holder: Holder, at keyPath: KeyPath<Holder, Reference<Target>?>, in zone: Server.Zone
+            _ target: Target, from holder: Holder, at keyPath: KeyPath<Holder, Reference<Target>?>
         ) throws(Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            draft(of: Relationship.Reference.self, id: try link(target, holder, at: keyPath, in: zone).link.id, in: zone).ours = nil
+            draft(of: Relationship.Reference.self, id: try link(target, holder, at: keyPath).link.id).ours = nil
         }
 
         /// The values of `type` in `zone` that `predicate` accepts, sorted by `sortBy`, past the first `offset`, and at
@@ -200,12 +206,12 @@ extension Database {
         /// let notes: [Note] = try context.fetch(Note.self, where: #Predicate { !$0.isArchived }, sortBy: [SortDescriptor(\.title)])
         /// ```
         public func fetch<T: Codable & Identifiable>(
-            _ type: T.Type, where predicate: Predicate<T>? = nil, sortBy: [SortDescriptor<T>] = [], offset: Int = 0, limit: Int? = nil, in zone: Server.Zone
+            _ type: T.Type, where predicate: Predicate<T>? = nil, sortBy: [SortDescriptor<T>] = [], offset: Int = 0, limit: Int? = nil
         ) throws(Error) -> [T] where T.ID: Codable & Sendable {
-            let drafted: Set<Row.ID> = draftedIDs(of: String(describing: type), in: zone)
+            let drafted: Set<Row.ID> = draftedIDs(of: String(describing: type))
             var values: [T] = try database.fetch(type, where: predicate, sortBy: sortBy, offset: 0, limit: limit.map { $0 + offset }, excluding: drafted, in: zone)
             guard !drafted.isEmpty else { return Array(values.dropFirst(offset)) }
-            values += try draftedValues(of: type, at: drafted, where: predicate, in: zone)
+            values += try draftedValues(of: type, at: drafted, where: predicate)
             // In id order first, so values that sort the same keep it, as the database's do.
             values = values
                 .sorted { Row.ID(type: String(describing: type), id: $0.id, zone: zone).text < Row.ID(type: String(describing: type), id: $1.id, zone: zone).text }
@@ -219,9 +225,9 @@ extension Database {
         /// ```swift
         /// let archived: Int = try context.count(Note.self, where: #Predicate { $0.isArchived })
         /// ```
-        public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil, in zone: Server.Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
-            let drafted: Set<Row.ID> = draftedIDs(of: String(describing: type), in: zone)
-            return try database.count(type, where: predicate, excluding: drafted, in: zone) + draftedValues(of: type, at: drafted, where: predicate, in: zone).count
+        public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil) throws(Error) -> Int where T.ID: Codable & Sendable {
+            let drafted: Set<Row.ID> = draftedIDs(of: String(describing: type))
+            return try database.count(type, where: predicate, excluding: drafted, in: zone) + draftedValues(of: type, at: drafted, where: predicate).count
         }
 
         /// Whether `save()` has anything to write, as `ModelContext.hasChanges`.
@@ -303,7 +309,7 @@ extension Database {
 
         /// The ids of each value of type `name` in `zone` that this context drafted, or whose links it drafted, so a query
         /// reads it here rather than in the database. Reading them observes the drafts and the database's revision.
-        private func draftedIDs(of name: String, in zone: Server.Zone) -> Set<Row.ID> {
+        private func draftedIDs(of name: String) -> Set<Row.ID> {
             _ = revision
             let linkType: String = String(describing: Relationship.Reference.self)
             var ids: Set<Row.ID> = []
@@ -320,10 +326,10 @@ extension Database {
         }
 
         /// The values at `ids` as this context has them that `predicate` accepts, leaving out deleted ones.
-        private func draftedValues<T: Codable & Identifiable>(of type: T.Type, at ids: Set<Row.ID>, where predicate: Predicate<T>?, in zone: Server.Zone) throws(Error) -> [T] where T.ID: Codable & Sendable {
+        private func draftedValues<T: Codable & Identifiable>(of type: T.Type, at ids: Set<Row.ID>, where predicate: Predicate<T>?) throws(Error) -> [T] where T.ID: Codable & Sendable {
             var values: [T] = []
             for id in ids {
-                guard let key: T.ID = try? id.id.decode(T.ID.self), let value: T = try fetch(type, id: key, in: zone) else { continue }
+                guard let key: T.ID = try? id.id.decode(T.ID.self), let value: T = try fetch(type, id: key) else { continue }
                 do {
                     if try predicate?.evaluate(value) ?? true { values.append(value) }
                 } catch {
@@ -335,11 +341,11 @@ extension Database {
 
         /// Links `target` into the relationship at `keyPath` of `holder`, as the public overloads describe.
         private func insert<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, into holder: Holder, at keyPath: PartialKeyPath<Holder>, in zone: Server.Zone
+            _ target: Target, into holder: Holder, at keyPath: PartialKeyPath<Holder>
         ) throws(Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            let found = try link(target, holder, at: keyPath, in: zone)
-            if try fetch(Holder.self, id: holder.id, in: zone) == nil { insert(holder, in: zone) }
-            if try fetch(Target.self, id: target.id, in: zone) == nil { insert(target, in: zone) }
+            let found = try link(target, holder, at: keyPath)
+            if try fetch(Holder.self, id: holder.id) == nil { insert(holder) }
+            if try fetch(Target.self, id: target.id) == nil { insert(target) }
             let holderLinks: [Relationship.Reference] = try links(of: Row.ID(type: found.holder.type, id: holder.id, zone: zone))
             // Linked already, so it keeps its timestamp and its place.
             guard !holderLinks.contains(where: { $0.id == found.link.id }) else { return }
@@ -352,9 +358,9 @@ extension Database {
                 replaced += try links(of: Row.ID(type: found.target.type, id: target.id, zone: zone)).filter { $0.source == found.target || $0.target == found.target }
             }
             for old in replaced {
-                draft(of: Relationship.Reference.self, id: old.id, in: zone).ours = nil
+                draft(of: Relationship.Reference.self, id: old.id).ours = nil
             }
-            insert(found.link, in: zone)
+            insert(found.link)
         }
 
         /// The link joining `holder` to `target` through the relationship at `keyPath`, from the side without `from:` to
@@ -366,7 +372,7 @@ extension Database {
         /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `keyPath` is not a relationship to `Target`, or the link
         ///   would join a value to itself through one property.
         private func link<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, _ holder: Holder, at keyPath: PartialKeyPath<Holder>, in zone: Server.Zone
+            _ target: Target, _ holder: Holder, at keyPath: PartialKeyPath<Holder>
         ) throws(Error) -> (link: Relationship.Reference, holder: Relationship.Reference.Path, target: Relationship.Reference.Path, holderHoldsOne: Bool, targetHoldsOne: Bool)
         where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             let holderType: String = String(describing: Holder.self), targetType: String = String(describing: Target.self)
@@ -410,7 +416,7 @@ extension Database {
 
         /// The draft of the value of `type` with `id` in `zone`, opened from its saved value as `type` decodes and
         /// encodes it, so a value inserted unchanged equals its base.
-        private func draft<T: Codable & Identifiable>(of type: T.Type, id: T.ID, in zone: Server.Zone) -> Draft where T.ID: Codable & Sendable {
+        private func draft<T: Codable & Identifiable>(of type: T.Type, id: T.ID) -> Draft where T.ID: Codable & Sendable {
             let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
             return draft(for: identifier) { saved in
                 database.decode(type, from: saved, id: identifier, userInfo: [:]).flatMap { Row($0, zone: zone).json.flatMap(JSONRepresentation.init(data:)) }
@@ -450,65 +456,8 @@ extension Database.Context {
 }
 
 extension Database.Context where Server.Zone: ExpressibleByNilLiteral {
-    /// Opens or replaces the draft of `value` in the default zone.
-    public func insert<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
-        insert(value, in: nil)
-    }
-
-    /// Deletes the value of `type` with `id` from the default zone, and returns it as it was.
-    @discardableResult
-    public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Database.Error) -> T? where T.ID: Codable & Sendable {
-        try delete(type, id: id, in: nil)
-    }
-
-    /// Deletes `value` from the default zone, and returns it as it was.
-    @discardableResult
-    public func delete<T: Codable & Identifiable>(_ value: T) throws(Database.Error) -> T? where T.ID: Codable & Sendable {
-        try delete(value, in: nil)
-    }
-
-    /// The draft or saved value of `type` with `id` in the default zone.
-    public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Database.Error) -> T? where T.ID: Codable & Sendable {
-        try fetch(type, id: id, in: nil)
-    }
-
-    /// The values of `type` in the default zone that `predicate` accepts, sorted and sliced, as this context has them.
-    public func fetch<T: Codable & Identifiable>(
-        _ type: T.Type, where predicate: Predicate<T>? = nil, sortBy: [SortDescriptor<T>] = [], offset: Int = 0, limit: Int? = nil
-    ) throws(Database.Error) -> [T] where T.ID: Codable & Sendable {
-        try fetch(type, where: predicate, sortBy: sortBy, offset: offset, limit: limit, in: nil)
-    }
-
-    /// How many values of `type` in the default zone `predicate` accepts, as this context has them.
-    public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil) throws(Database.Error) -> Int where T.ID: Codable & Sendable {
-        try count(type, where: predicate, in: nil)
-    }
-
-    /// Links `target` into the relationship at `keyPath` of `holder` in the default zone.
-    public func insert<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
-        _ target: Target, into holder: Holder, at keyPath: KeyPath<Holder, [Reference<Target>]>
-    ) throws(Database.Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-        try insert(target, into: holder, at: keyPath, in: nil)
-    }
-
-    /// Links `target` into the `@Reference` property at `keyPath` of `holder` in the default zone.
-    public func insert<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
-        _ target: Target, into holder: Holder, at keyPath: KeyPath<Holder, Reference<Target>?>
-    ) throws(Database.Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-        try insert(target, into: holder, at: keyPath, in: nil)
-    }
-
-    /// Unlinks `target` from the `@References` property at `keyPath` of `holder` in the default zone.
-    public func remove<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
-        _ target: Target, from holder: Holder, at keyPath: KeyPath<Holder, [Reference<Target>]>
-    ) throws(Database.Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-        try remove(target, from: holder, at: keyPath, in: nil)
-    }
-
-    /// Unlinks `target` from the `@Reference` property at `keyPath` of `holder` in the default zone.
-    public func remove<Holder: Codable & Identifiable, Target: Codable & Identifiable>(
-        _ target: Target, from holder: Holder, at keyPath: KeyPath<Holder, Reference<Target>?>
-    ) throws(Database.Error) where Holder.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-        try remove(target, from: holder, at: keyPath, in: nil)
+    /// A context on `database` working in the default zone.
+    public convenience init(_ database: Database) throws(Database.Error) {
+        try self.init(database, zone: nil)
     }
 }
