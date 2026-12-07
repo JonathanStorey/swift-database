@@ -2,7 +2,9 @@ import CSQLite
 import Dispatch
 public import Foundation
 import Synchronization
-public import Versioning
+// Re-exported, so `import SwiftDatabase` alone names `JSONDefaultable`, `Mergeable`, `JSONFilter` and the other types
+// the API is built on.
+@_exported public import Versioning
 
 #if canImport(os)
 import os
@@ -18,8 +20,9 @@ private let logger = Logger(subsystem: "SwiftDatabase", category: "Database")
 /// so a `Database` can be shared freely across threads and tasks.
 public final class Database<Server: SyncableServer>: Sendable {
     let connection: Mutex<Connection>
-    /// The schema of each registered type, keyed by type name, such as `"Note"`.
-    public let schemas: [String: JSONSchema]
+    /// The schema of each registered type, keyed by type name, such as `"Note"`. A server reads them, or its own
+    /// description of them, as `session.schemas`.
+    let schemas: [String: JSONSchema]
     /// The schema of each registered type with every property allowed to be missing, keyed by type name. An older
     /// version may never have written a property, so a value outside it is a newer version's.
     let olderSchemas: [String: JSONSchema]
@@ -152,6 +155,22 @@ public enum DatabaseError: Error {
     /// `{"id":"n1","type":"Note"} ~ $.created: 786543210.1234567 → 786543210.123`, as Core Data's
     /// `validateForInsert()` lists each failure in one error.
     case validation([String])
+    /// The database was released, so the server's session that threw it can do nothing more.
+    case closed
+}
+
+extension DatabaseError: LocalizedError {
+    /// The message each case carries, so `localizedDescription` and SwiftUI's `alert(isPresented:error:actions:)` show
+    /// it, such as the `.deleteDenied` reason.
+    public var errorDescription: String? {
+        switch self {
+        case .table(let code, let message): "SQLite error \(code): \(message)"
+        case .schema(let message), .deleteDenied(let message): message
+        case .predicate(let error), .server(let error): error.localizedDescription
+        case .validation(let lines): lines.joined(separator: "\n")
+        case .closed: "The database was released."
+        }
+    }
 }
 
 extension Database {
@@ -183,6 +202,9 @@ extension Database {
         /// so a patch at the root names every key.
         public internal(set) var patch: JSONDifference?
 
+        /// A snapshot a server builds from what it fetched, such as in `decode(_:using:)`, to hand to a session's
+        /// `merge(snapshot:)` or `rebase(snapshot:)`: `json` is `nil` for a removal, and `tag` is the service's version
+        /// of the value.
         public init(id: ID, json: Data?, tag: Data?, error: Data? = nil) {
             self.id = id
             self.json = json
@@ -224,9 +246,6 @@ extension Database {
 }
 
 extension DatabaseError {
-    /// The error a server's session throws once its database was released.
-    public static var closed: DatabaseError { .table(code: SQLITE_MISUSE, message: "The database was released.") }
-
     /// Reads the message for `code` from `handle`, or SQLite's generic text when there is no connection.
     init(code: Int32, handle: OpaquePointer?) {
         let text: UnsafePointer<CChar>? = if let handle { sqlite3_errmsg(handle) } else { sqlite3_errstr(code) }

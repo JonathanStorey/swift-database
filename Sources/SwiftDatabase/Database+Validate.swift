@@ -85,7 +85,7 @@ extension Database {
                     let reference = Relationship.Reference(source: .init(type: holder, path: name, id: source),
                                                            target: .init(type: relationship.target, path: relationship.inverse, id: target))
                     guard let json = try? JSONRepresentation(reference) else { continue }
-                    snapshots.append(Snapshot(id: Snapshot.ID(type: String(describing: Relationship.Reference.self), id: reference.id, zone: zone),
+                    snapshots.append(Snapshot(id: Snapshot.ID(Relationship.Reference.self, id: reference.id, zone: zone),
                                               json: Data(json.text.utf8), tag: nil))
                 }
             }

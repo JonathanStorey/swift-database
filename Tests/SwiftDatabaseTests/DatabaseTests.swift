@@ -30,6 +30,14 @@ struct DatabaseTests {
         #expect(!message.isEmpty)
     }
 
+    @Test func errorsDescribeThemselves() {
+        #expect(DatabaseError.deleteDenied("Folder.notes still holds Note 1.").localizedDescription == "Folder.notes still holds Note 1.")
+        #expect(DatabaseError.schema("Two types named Item.").localizedDescription == "Two types named Item.")
+        #expect(DatabaseError.validation(["- $.a", "+ $.b"]).localizedDescription == "- $.a\n+ $.b")
+        #expect(DatabaseError.table(code: SQLITE_FULL, message: "database or disk is full").localizedDescription == "SQLite error 13: database or disk is full")
+        #expect(DatabaseError.closed.localizedDescription == "The database was released.")
+    }
+
     @Test func reportsOpenErrors() {
         let error = #expect(throws: DatabaseError.self) {
             try LocalDatabase(for: [], file: URL(filePath: "/dev/null/Database.sqlite"))

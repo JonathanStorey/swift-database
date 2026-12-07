@@ -1,7 +1,7 @@
 import Foundation
 import Versioning
 
-/// A read-only reference to one value of `Target`, held by a ``Relationship/Reference`` row rather than inside its
+/// A read-only reference to one value of `Target`, held by a reference row of its own rather than inside its
 /// holder's JSON: the element of a `@Reference` or `@References` property.
 ///
 /// ```swift

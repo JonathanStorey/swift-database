@@ -99,7 +99,8 @@ struct SessionTests {
         }
         try database.transaction { $0.delete(Note.self, id: "2") }
         try session.transaction { batch in
-            for key in ["1", "2"] { batch.rebase(snapshot: Snapshot(id: id(key), json: nil, tag: nil)) }
+            batch.rebase(id: id("1"))
+            batch.rebase(snapshot: Snapshot(id: id("2"), json: nil, tag: nil))   // the same, spelled out
         }
         let pending = try session.pending()
         #expect(pending.map(\.id) == [id("1")])

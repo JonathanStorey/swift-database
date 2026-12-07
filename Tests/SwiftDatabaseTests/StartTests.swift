@@ -49,8 +49,14 @@ struct StartTests {
             func start(session: Database<Closed>.Session) async throws { throw DatabaseError.closed }
         }
         let database = try Database(for: [Note.self], server: Closed(), file: nil)
-        let error = await #expect(throws: DatabaseError.self) { try await database.sync() }
-        #expect(error?.tableCode == SQLITE_MISUSE, "Not wrapped as the server's error.")
+        do {
+            try await database.sync()
+            Issue.record("The sync did not throw.")
+        } catch .closed {
+            // Kept as the server threw it, and matched as a case.
+        } catch {
+            Issue.record("Not kept as the server threw it: \(error)")
+        }
     }
 
     @Test func aFailedStartIsTriedAgainAndStopsTheSync() async throws {

@@ -33,6 +33,19 @@ struct ObserveTests {
         _ = observer
     }
 
+    @Test func aTransactionsIdsMatchAValueByItsType() throws {
+        let database = try LocalDatabase(for: [Note.self], file: nil)
+        let recorder = Recorder()
+        let observer = recorder.observe(database)
+        try database.transaction { $0.insert(Note(id: "1", title: "A"), in: "work") }
+        database.waitForObservers()
+        let ids: Set<LocalDatabase.Snapshot.ID> = try #require(recorder.all.first?.ids)
+        #expect(ids.contains(.init(Note.self, id: "1", zone: "work")))
+        #expect(!ids.contains(.init(Note.self, id: "1")))
+        #expect(LocalDatabase.Snapshot.ID(Note.self, id: "1", zone: "work") == id("1", in: "work"))
+        _ = observer
+    }
+
     @Test func serverWritesNameTheServer() throws {
         let database = try LocalDatabase(for: [Note.self], file: nil)
         let recorder = Recorder()
