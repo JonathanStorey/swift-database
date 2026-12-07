@@ -79,7 +79,7 @@ extension Database {
         }
 
         /// The database, or `DatabaseError.closed` once it was released.
-        private func open() throws(Error) -> Database {
+        func open() throws(Error) -> Database {
             guard let database else { throw .closed }
             return database
         }
