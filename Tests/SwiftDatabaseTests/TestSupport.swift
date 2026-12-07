@@ -77,8 +77,6 @@ extension DatabaseError {
     var tableCode: Int32? { if case .table(let code, _) = self { code } else { nil } }
     /// The message of a `.schema` error, or `nil` for any other case.
     var schemaMessage: String? { if case .schema(let message) = self { message } else { nil } }
-    /// The message of a `.deleteDenied` error, or `nil` for any other case.
-    var deleteDeniedMessage: String? { if case .deleteDenied(let message) = self { message } else { nil } }
     /// The server's own error of a `.server` error, or `nil` for any other case.
     var serverError: (any Error)? { if case .server(let error) = self { error } else { nil } }
 }

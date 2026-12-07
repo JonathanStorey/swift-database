@@ -73,8 +73,8 @@ transaction, and `rollback()` drops them.
 
 ## Coming from SwiftData
 
-`insert`, `delete`, `save`, `rollback`, `hasChanges`, `mainContext`, `@Transient` and the delete rules `.nullify`,
-`.cascade` and `.deny` mean what they mean in SwiftData. These differ:
+`insert`, `delete`, `save`, `rollback`, `hasChanges`, `mainContext`, `@Transient` and the delete rules `.nullify` and
+`.cascade` mean what they mean in SwiftData. These differ:
 
 | SwiftData | SwiftDatabase |
 |---|---|
@@ -87,6 +87,7 @@ transaction, and `rollback()` drops them.
 | `note.title = "New"` on a model | `note.title = "New"`, then `context.insert(note)` |
 | autosave | `try context.save()` |
 | `@Relationship(deleteRule:inverse:)` | `@Reference` or `@References(deleteRule:)`, answered with `from:` |
+| `.deny` | check `folder.notes.isEmpty` before deleting, or `.deleteOrphans` for targets others may share |
 | `note.folder = folder` | `try context.insert(note, into: folder, at: \.notes)` |
 | `note.folder?.name` | `try context.fetch(note.folder)?.name` |
 | `@Attribute(.externalStorage)` | `@Asset` |
@@ -124,8 +125,25 @@ struct Note: Codable, Identifiable {
 
 Each reference is stored as a value of its own, of type `Reference`, which syncs and merges like any other, so a
 property is read-only and never in its holder's JSON. Every fetch fills it from the saved references, in the order they
-were made, and a predicate may test it, as the `count` under [Queries](#queries) does. Only a context adds or removes
-references.
+were made, and a predicate may test it, as the `count` under [Queries](#queries) does. A context or a batch adds and
+removes references.
+
+`deleteRule` says what deleting the holder does to its targets:
+
+| Rule | Deleting the holder |
+|---|---|
+| `.nullify`, the default | deletes its references, and the targets stay. |
+| `.cascade` | deletes its targets too, each by its own rules. Only a reference whose answer holds one can cascade, such as `Folder.notes` answered by `Note.folder`, so each target belongs to this holder alone. |
+| `.deleteOrphans` | deletes each target nothing else still refers to, as Hibernate's `orphanRemoval` does, such as a tag no other note holds. Any reference can have it. |
+
+A relationship counts from either side, so a tag stays while any note holds it. A one-sided reference counts only for
+its target, so a value's own one-sided references never keep it. `remove(_:from:at:)` never deletes a target, whatever
+the rule.
+
+A reference's place in a list is when it was made, so removing one and adding it again moves it to the end, and the
+move syncs as one edit. When two devices change the same reference, the later place wins. When two devices each set a
+`@Reference`, such as moving one note to different folders, the later one wins on every device, and the database
+deletes the other.
 
 A fetch takes a reference too, and reads its targets from the zone of the value holding it, since references never
 cross zones:
@@ -232,10 +250,10 @@ try context.remove(tag, from: note, at: \.tags)        // both values stay
 try context.delete(folder)                             // and its notes, which cascade, and every reference of each
 ```
 
-`delete` finds everything a cascade reaches before changing anything, and throws `DatabaseError.deleteDenied`,
-changing nothing, when a `.deny` property still holds a target. A context follows its database: a draft nobody edited
-takes what another device saved, an edit is merged onto it as `save()` would merge it, and the references of a value
-deleted elsewhere are deleted, since a sync never cascades. Its queries lay its drafts over the database's answer.
+`delete` finds everything its rules reach before changing anything, against the context's drafts. A context follows
+its database: a draft nobody edited takes what another device saved, an edit is merged onto it as `save()` would merge
+it, and a drafted reference to a value deleted elsewhere is dropped. Its queries lay its drafts over the database's
+answer.
 
 `refresh()` syncs and returns once the context shows what arrived, so `.refreshable` stops its spinner at the right
 moment, and `refresh(note)` reads a value you are holding as the context has it now. Neither saves nor drops a draft.
@@ -274,7 +292,9 @@ let database = try LocalDatabase(for: Note.self)   // Application Support/<bundl
 try database.transaction { batch in   // the only way the app writes, saved as one SQLite transaction
     batch.insert(note)                  // inserts, or replaces the stored value with the same id
     batch.insert([note, other])
-    batch.delete(old)
+    batch.insert(note, into: folder, at: \.notes)   // as a context does, inserting either value when it is missing
+    batch.remove(tag, from: note, at: \.tags)
+    batch.delete(old)                   // with its references, following the delete rules
     batch.delete(Note.self, id: "42")
 }
 let note = try database.fetch(Note.self, id: "42")
@@ -339,14 +359,13 @@ Every call that can fail throws `DatabaseError` as a typed error, except `transa
 closure's own errors. A `catch` can name the case:
 
 ```swift
-do { try context.delete(folder) } catch .deleteDenied(let reason) { alert = reason }
+do { notes = try context.fetch(Note.self, where: predicate) } catch .predicate(let error) { alert = error.localizedDescription }
 ```
 
 | Case | When |
 |---|---|
 | `table(code:message:)` | SQLite failed: the file could not open, the disk is full, the file is corrupt. `code` is SQLite's result code. |
-| `schema(_:)` | A registered type cannot be stored as declared, found as the database opens, or a context cannot reference through a key path. |
-| `deleteDenied(_:)` | A `.deny` property still holds a target, so the delete changed nothing. |
+| `schema(_:)` | A registered type cannot be stored as declared, found as the database opens, or a context or batch cannot reference through a key path. |
 | `predicate(_:)` | `Predicate.evaluate` threw while a predicate ran in Swift. |
 | `server(_:)` | The server failed, with its own error, such as a `CKError` or a `URLError`. |
 | `validation(_:)` | Values changed on their way through a server's entities, one line for each change. |
@@ -459,6 +478,13 @@ A server converts between snapshots and its own `Entity`, such as `CKRecord`, wi
 hands what it returns to the server as `session.schemas`, keyed by type name. By default that is the type's
 `JSONSchema`. A server can return its own description instead, worked out once, such as which fields a record holds,
 and can throw to refuse a type it can never sync, which fails `Database.init` rather than the type's first send.
+
+References need nothing from a server beyond syncing their rows. The app runs every delete rule and sends what it
+deleted. After each session transaction, the database deletes the references of each value the server deleted and,
+where two devices each set a `@Reference`, all but the later one, as the app's own changes, so they sync too. Once
+`fetchChanges(into:)` returns, it deletes every reference whose value is missing, so a server returns only after
+everything it fetched is saved. `session.relationships` tells a server each property's kind and rule, such as
+`.cascade` for `Folder.notes`, for one that can enforce a rule exactly as the app does.
 
 A server that syncs on its own schedule, such as one built on `CKSyncEngine`, implements `start(session:)`. The
 database calls it once, from `database.start()` or the first `sync()`, and again after it throws. The server may keep

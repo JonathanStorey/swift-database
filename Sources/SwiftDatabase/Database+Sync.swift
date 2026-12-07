@@ -21,6 +21,9 @@ extension Database {
             try await coalesced { [self] in
                 let session = Session(database: self)
                 try await server.fetchChanges(into: session)
+                // Everything fetched is saved, so a reference without its value is left over, and its deletion goes
+                // out with this send.
+                try deleteDanglingReferences()
                 try await server.sendChanges(from: session)
             }
         } catch let error as Error {

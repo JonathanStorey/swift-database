@@ -62,8 +62,8 @@ through them. That makes the promise checkable without the service, as
    describes. This happens before the server sees anything.
 3. **`start(session:)`** runs once, from the app's `database.start()` or the first `sync()`, and again only after it
    throws.
-4. **`sync()`** calls `fetchChanges(into:)`, then `sendChanges(from:)`. Overlapping calls share runs, so ten calls at
-   once sync at most twice.
+4. **`sync()`** calls `fetchChanges(into:)`, deletes every reference whose value is missing, then calls
+   `sendChanges(from:)`. Overlapping calls share runs, so ten calls at once sync at most twice.
 
 `Local` is the smallest server there is. It names its zones and nothing else:
 
@@ -470,7 +470,14 @@ which is never a key in the JSON:
 
 - **`x-reference`** is the property as Swift declares it: `Reference<T>?` holds one, and `References<T>` holds many.
 - **`x-source`** is on the side with `from:`, naming the property it answers, or `"self"`.
-- **`x-delete-rule`** is on the source side when it is `cascade` or `deny`, and absent for `nullify`.
+- **`x-delete-rule`** is on the source side when it is `cascade` or `deleteOrphans`, and absent for `nullify`.
+
+`session.relationships` reads all three for you, paired: each property, keyed as `"Note.tags"`, with the type it points
+at, the property that answers it, if any, its `Relationship.Kind` and its `Relationship.DeleteRule`.
+
+```swift
+session.relationships["Folder.notes"]   // (target: "Note", inverse: "folder", kind: .oneToMany, deleteRule: .cascade)
+```
 
 Whenever a registered type has a reference property, the database also asks `schema(for:)` about the `Reference`
 type, so `session.schemas["Reference"]` holds its schema and a server can refuse references as the database opens. No
@@ -484,13 +491,23 @@ every `x-reference` property, since the value never holds it.
 ### What the database takes care of
 
 - **Each reference merges on its own.** Two devices adding different tags to one note make two snapshots, so they
-  never conflict. Removing a reference removes its snapshot.
+  never conflict. Removing a reference removes its snapshot. Two devices adding the same tag make one snapshot with two
+  timestamps, and the merge keeps the later, since the timestamp is the reference's place in its list.
 - **References never cross zones.** A reference lives in its holder's zone, with both of its values.
-- **Delete rules run in the app.** A cascade reaches the server as ordinary removals of each value and each of their
-  references, and `nullify` as removals of the references. A server needs no rules of its own, and should add none,
-  such as a service-side cascade, since it would delete what the app never deleted.
-- **Fetched order doesn't matter.** A reference may arrive before either of its values, or outlive one that another
-  device deleted. The database keeps it, and fetching a reference's targets leaves out any that are missing.
+- **Delete rules run in the app.** A cascade or `deleteOrphans` reaches the server as ordinary removals of each value
+  and each of their references, and `nullify` as removals of the references. A server needs no rules of its own. It may
+  enforce one where its service does exactly what the app does, never one the app lacks, since that would delete what
+  the app never deleted. CloudKit shows the limit: a `.deleteSelf` reference would cascade, but CloudKit allows at most
+  750 of them pointing at one record, so a folder with more notes fails. A CloudKit server sends every reference
+  with `.none`.
+- **The database repairs references after each session transaction.** It deletes every reference of a value the server
+  deleted, which catches one another device added while this one deleted the value, and where two devices each set
+  one `@Reference`, such as a note's folder, it keeps the later reference and deletes the other. Every device makes the
+  same choice. Both repairs are the app's own changes, so they sync.
+- **Fetched order doesn't matter, within a fetch.** A reference may arrive before either of its values, and the
+  database keeps it. Once `fetchChanges(into:)` returns, `sync()` deletes every reference whose value is missing, so a
+  server returns only after everything it fetched is saved. A server that fetches on its own schedule gets the same
+  cleanup at the next `sync()`.
 
 ### Presenting references to a service
 
@@ -645,7 +662,7 @@ one does closes that gap in tests.
 - [ ] Saves go parents first and removals children first, where the service needs an order.
 - [ ] `x-reference` properties never become server fields.
 - [ ] References sync flattened, or folded with each one's id and JSON kept, so they round-trip exactly.
-- [ ] The service has no delete rules of its own.
+- [ ] The service enforces no delete rule the app lacks, and `fetchChanges` returns only once everything is saved.
 - [ ] Asset files are uploaded and downloaded, and arrive as file URLs.
 - [ ] An engine-based server enqueues `session.pending()` as it starts.
 - [ ] The server type's name stays stable, since tokens are saved under it.

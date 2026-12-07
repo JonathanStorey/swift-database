@@ -14,6 +14,21 @@ extension Database {
         /// none once closed.
         public var schemas: [String: Server.Schema] { database?.serverSchemas ?? [:] }
 
+        /// Each `@Reference` and `@References` property paired with its other side, keyed by path, such as
+        /// `"Note.tags"`: the type it points at, the property there that answers it, or `nil` for a one-sided
+        /// reference, the kind of relationship, and what deleting the holder does in the app. None once closed.
+        ///
+        /// The app runs every rule itself and sends what it deleted, so a server needs none of its own. A server may
+        /// still enforce a rule where its service does exactly the same, never one the app lacks.
+        ///
+        /// ```swift
+        /// session.relationships["Folder.notes"]   // (target: "Note", inverse: "folder", kind: .oneToMany, deleteRule: .cascade)
+        /// ```
+        public var relationships: [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule)] {
+            let paired: [String: Relationship.Pairing] = (try? database?.schemas.relationships()) ?? [:]
+            return paired.mapValues { (target: $0.target, inverse: $0.inverse, kind: $0.kind, deleteRule: $0.deleteRule) }
+        }
+
         /// The token saved under `key`, or `nil` to fetch everything. A server with one token leaves out `key`.
         public func token(for key: String = "") throws(Error) -> Server.Token? {
             try open().token(for: key)
@@ -160,25 +175,39 @@ extension Database {
     }
 
     /// Applies a server's operations, in order, in one transaction, and returns each row it could not rebase.
+    ///
+    /// Then the database repairs the references, as `repairReferences(deleted:merged:)` describes, whether or not a
+    /// context is open.
     func apply(_ operations: [Session.Operation]) throws(Error) -> [Snapshot] {
         guard !operations.isEmpty else { return [] }
-        return try write(by: serverAuthor) { (connection, ids) throws(Error) in
+        let (unrebased, deleted, merged) = try write(by: serverAuthor) { (connection, ids) throws(Error) in
             var unrebased: [Snapshot] = []
+            // Each value, not a reference, that an operation deleted, leaving out one created here since, which stays,
+            // and each reference merged. A zone or everything deleted takes its references with it.
+            var deleted: [Snapshot.ID] = []
+            var merged: [Snapshot.ID] = []
+            let referenceType: String = String(describing: Relationship.Reference.self)
             for operation in operations {
                 switch operation {
                 case .merge(let row):
                     if let json = row.json {
                         try merge(row, json: json, in: connection)
+                        if row.id.type == referenceType { merged.append(row.id) }
                     } else {
                         try removeFromServer(row.id, in: connection)
+                        if row.id.type != referenceType, try connection.stored(row.id.text) == nil { deleted.append(row.id) }
                     }
                     ids.insert(row.id)
                 case .rebase(let row):
                     if try !rebase(row, in: connection, changing: &ids) { unrebased.append(row) }
                 case .revert(let id):
-                    if try revert(id, in: connection) { ids.insert(id) }
+                    guard try revert(id, in: connection) else { continue }
+                    ids.insert(id)
+                    // A value that never synced is deleted rather than reverted.
+                    if id.type != referenceType, try connection.stored(id.text) == nil { deleted.append(id) }
                 case .delete(let id):
                     try removeFromServer(id, in: connection)
+                    if id.type != referenceType, try connection.stored(id.text) == nil { deleted.append(id) }
                     ids.insert(id)
                 case .rebaseZone(let zone):
                     let (condition, arguments) = Self.condition(for: zone)
@@ -205,8 +234,10 @@ extension Database {
                     try connection.execute("INSERT OR REPLACE INTO sync (name, value) VALUES (?, ?)", [tokenName(key), text])
                 }
             }
-            return unrebased
+            return (unrebased, deleted, merged)
         }
+        if !deleted.isEmpty || !merged.isEmpty { try repairReferences(deleted: deleted, merged: merged) }
+        return unrebased
     }
 
     /// Merges a server value with any unsynced local changes and stores the server's tag.

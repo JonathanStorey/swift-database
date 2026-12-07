@@ -360,8 +360,8 @@ private extension ReferenceTests.Note {
     var noTags: References<ReferenceTests.Tag> { References() }
 }
 
-/// Deleting in a context: references go with their value, `.cascade` follows, and `.deny` refuses before anything
-/// changes.
+/// Deleting in a context: references go with their value, `.cascade` follows, and `.deleteOrphans` deletes only what
+/// nothing else holds.
 @MainActor
 struct ContextDeleteRuleTests {
     typealias Note = ReferenceTests.Note
@@ -374,6 +374,8 @@ struct ContextDeleteRuleTests {
     typealias Contact = RelationshipTests.Contact
     typealias Playlist = RelationshipTests.Playlist
     typealias Song = RelationshipTests.Song
+    typealias Label = RelationshipTests.Label
+    typealias Memo = RelationshipTests.Memo
 
     struct Shelf: Codable, Identifiable {
         var id: Int
@@ -383,11 +385,30 @@ struct ContextDeleteRuleTests {
     struct Book: Codable, Identifiable {
         var id: Int
         @Reference(from: \Shelf.books) var shelf: Reference<Shelf>?
-        @References(deleteRule: .deny) var pages: References<Page>
+        @References(deleteRule: .deleteOrphans) var pages: References<Page>
     }
 
     struct Page: Codable, Identifiable {
         var id: Int
+        @Reference var next: Reference<Page>?
+        init(id: Int) { self.id = id }
+    }
+
+    // A membership belongs to its account and its team, so deleting either deletes it.
+    struct Account: Codable, Identifiable {
+        var id: Int
+        @References(to: Membership.self, deleteRule: .cascade) var memberships: References<Membership>
+    }
+
+    struct Team: Codable, Identifiable {
+        var id: Int
+        @References(to: Membership.self, deleteRule: .cascade) var memberships: References<Membership>
+    }
+
+    struct Membership: Codable, Identifiable {
+        var id: Int
+        @Reference(from: \Account.memberships) var account: Reference<Account>?
+        @Reference(from: \Team.memberships) var team: Reference<Team>?
     }
 
     let references = ContextReferenceTests()
@@ -440,29 +461,92 @@ struct ContextDeleteRuleTests {
         #expect(try context.database.ids().isEmpty, "Never saved, so nothing is left to send.")
     }
 
-    @Test func denyRefusesAndChangesNothing() throws {
-        let context = try context(for: [Playlist.self, Song.self])
-        try context.insert(Song(id: 1), into: try make(Playlist.self, 1), at: \.songs)
+    @Test func aChildOfTwoCascadingParentsGoesWithEither() throws {
+        let context = try context(for: [Account.self, Team.self, Membership.self])
+        try context.insert(try make(Membership.self, 1), into: try make(Account.self, 1), at: \.memberships)
+        try context.insert(try make(Membership.self, 1), into: try make(Team.self, 1), at: \.memberships)
+        try context.insert(try make(Membership.self, 2), into: try make(Account.self, 1), at: \.memberships)
+        try context.insert(try make(Membership.self, 2), into: try make(Team.self, 2), at: \.memberships)
         try context.save()
-        let error = #expect(throws: DatabaseError.self) { try context.delete(Playlist.self, id: 1) }
-        #expect(error?.deleteDeniedMessage != nil)
-        #expect(!context.hasChanges)
-        try context.delete(Song.self, id: 1)
-        #expect(try context.fetch(Playlist.self, id: 1)?.songs.isEmpty == true)
-        try context.delete(Playlist.self, id: 1)
-        try context.save()
-        #expect(try references.savedReferences(in: context) == 0)
+        try context.delete(Team.self, id: 1)
+        #expect(try context.fetch(Membership.self, id: 1) == nil)
+        #expect(try context.fetch(Account.self, id: 1)?.memberships.map(\.id) == [2])
+        try context.delete(Account.self, id: 1)
+        #expect(try context.fetch(Membership.self, id: 2) == nil)
+        #expect(try context.fetch(Team.self, id: 2)?.memberships.isEmpty == true, "The other parent stays.")
     }
 
-    @Test func denyRefusesAlongACascade() throws {
+    @Test func deleteOrphansDeletesOnlyWhatNothingElseHolds() throws {
+        let context = try context(for: [Playlist.self, Song.self])
+        try context.insert(Song(id: 1), into: try make(Playlist.self, 1), at: \.songs)
+        try context.insert(Song(id: 2), into: try make(Playlist.self, 1), at: \.songs)
+        try context.insert(Song(id: 2), into: try make(Playlist.self, 2), at: \.songs)
+        try context.save()
+        try context.delete(Playlist.self, id: 1)
+        #expect(try context.fetch(Song.self, id: 1) == nil)
+        #expect(try context.fetch(Song.self, id: 2) != nil, "Another playlist's one-sided reference still holds it.")
+        try context.delete(Playlist.self, id: 2)
+        #expect(try context.fetch(Song.self, id: 2) == nil, "Gone with the last playlist holding it.")
+        try context.save()
+        #expect(try context.database.ids().isEmpty)
+    }
+
+    @Test func aRelationshipKeepsASharedTarget() throws {
+        let context = try context(for: [Label.self, Memo.self])
+        try context.insert(try make(Memo.self, 1), into: try make(Label.self, 1), at: \.memos)
+        try context.insert(try make(Memo.self, 2), into: try make(Label.self, 1), at: \.memos)
+        try context.insert(try make(Memo.self, 1), into: try make(Label.self, 2), at: \.memos)
+        try context.save()
+        try context.delete(Label.self, id: 1)
+        #expect(try context.fetch(Memo.self, id: 1)?.labels.map(\.id) == [2])
+        #expect(try context.fetch(Memo.self, id: 2) == nil)
+    }
+
+    @Test func deleteOrphansFollowsACascadeAndWhatOnlyTheDeletedHeld() throws {
         let context = try context(for: [Shelf.self, Book.self, Page.self])
         try context.insert(try make(Book.self, 1), into: try make(Shelf.self, 1), at: \.books)
         try context.insert(Page(id: 1), into: try make(Book.self, 1), at: \.pages)
+        try context.insert(Page(id: 2), into: try make(Book.self, 1), at: \.pages)
+        try context.insert(Page(id: 2), into: Page(id: 1), at: \.next)
         try context.save()
-        let error = #expect(throws: DatabaseError.self) { try context.delete(Shelf.self, id: 1) }
-        #expect(error?.deleteDeniedMessage != nil)
-        #expect(!context.hasChanges)
-        #expect(try context.fetch(Book.self, id: 1)?.shelf?.id == 1)
+        try context.delete(Shelf.self, id: 1)
+        #expect(try context.fetch(Book.self, id: 1) == nil)
+        #expect(try context.fetch(Page.self, id: 1) == nil, "Its own one-sided reference never keeps it.")
+        #expect(try context.fetch(Page.self, id: 2) == nil, "Held only by a page that went too.")
+        try context.save()
+        #expect(try context.database.ids().isEmpty)
+    }
+
+    @Test func aOneSidedReferenceKeepsItsTarget() throws {
+        let context = try context(for: [Shelf.self, Book.self, Page.self])
+        try context.insert(Page(id: 3), into: try make(Book.self, 1), at: \.pages)
+        try context.insert(Page(id: 3), into: Page(id: 4), at: \.next)
+        try context.save()
+        try context.delete(Book.self, id: 1)
+        #expect(try context.fetch(Page.self, id: 3) != nil)
+        #expect(try context.fetch(Page.self, id: 4)?.next?.id == 3)
+    }
+
+    @Test func aBatchDeletesWhatAContextDeletes() throws {
+        let types: [any Codable.Type] = [Note.self, Tag.self, Folder.self]
+        func made() throws -> LocalDatabase {
+            let database = try LocalDatabase(for: types, file: nil)
+            try database.transaction { batch in
+                batch.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
+                batch.insert(Note(id: "n2"), into: Folder(id: "f1"), at: \.notes)
+                batch.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+                batch.insert(Note(id: "n3"), into: Note(id: "n1"), at: \.related)
+                batch.insert(Note(id: "n4"), into: Folder(id: "f2"), at: \.notes)
+            }
+            return database
+        }
+        let byContext = LocalDatabase.Context(try made())
+        try byContext.delete(Folder.self, id: "f1")
+        try byContext.save()
+        let byBatch = try made()
+        try byBatch.transaction { $0.delete(Folder.self, id: "f1") }
+        #expect(try byBatch.ids() == byContext.database.ids())
+        #expect(try byBatch.ids().count == 5, "The other folder, its note and reference, the tag and the one-sided target.")
     }
 
     @Test func aDeletedFriendLeavesEveryList() throws {

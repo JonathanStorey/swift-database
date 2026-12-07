@@ -25,7 +25,7 @@ public import SwiftSyntaxMacros
 /// ```
 ///
 /// `to` must be the type in the property's `Reference`, and `deleteRule` is written as `.nullify`, `.cascade` or
-/// `.deny`. `from` is a key path to a property of that type, such as `\Folder.notes`, or `\Contact.self` for a
+/// `.deleteOrphans`. `from` is a key path to a property of that type, such as `\Folder.notes`, or `\Contact.self` for a
 /// property that is its own other side. `@Reference` holds one and `@References` many.
 public struct ReferenceMacro {}
 
@@ -39,7 +39,9 @@ extension ReferenceMacro: AccessorMacro {
         guard let property: (name: String, target: String, isMany: Bool) = try? declaration.relationshipProperty(node) else {
             return []
         }
-        return [property.isMany ? "get { _\(raw: property.name).references }" : "get { _\(raw: property.name).references.first }"]
+        // A `@Reference` reads its newest reference, so when two devices each set it, the later one shows until the
+        // database deletes the other.
+        return [property.isMany ? "get { _\(raw: property.name).references }" : "get { _\(raw: property.name).references.last }"]
     }
 }
 
@@ -74,8 +76,8 @@ extension ReferenceMacro: PeerMacro {
                 }
             case "deleteRule":
                 guard let rule = argument.expression.as(MemberAccessExprSyntax.self)?.declName.baseName.text,
-                      ["nullify", "cascade", "deny"].contains(rule) else {
-                    throw MacroExpansionErrorMessage("\(attribute)'s deleteRule is .nullify, .cascade or .deny.")
+                      ["nullify", "cascade", "deleteOrphans"].contains(rule) else {
+                    throw MacroExpansionErrorMessage("\(attribute)'s deleteRule is .nullify, .cascade or .deleteOrphans.")
                 }
                 deleteRule = rule
             case "from":
