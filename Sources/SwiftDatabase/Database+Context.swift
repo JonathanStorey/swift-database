@@ -1,6 +1,7 @@
 import CSQLite
 public import Foundation
 public import Observation
+import Synchronization
 import Versioning
 
 extension Database {
