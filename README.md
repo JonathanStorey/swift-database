@@ -1,6 +1,9 @@
 # swift-database
 
-An easy-to-use SQLite wrapper for storing Swift structs, built for Swift 6 strict concurrency.
+An easy-to-use SQLite wrapper for storing Swift structs, built for Swift 6 strict concurrency. Its app-facing API
+mirrors SwiftData: a context with `insert`, `delete`, `fetch`, `save` and `rollback`, queries with `#Predicate` and
+`SortDescriptor`, a SwiftUI modifier that opens the database, and references with delete rules. Values are plain
+`Codable` structs, and a database syncs through any server that conforms to `SyncableServer`.
 
 ## Installation
 
@@ -12,169 +15,26 @@ An easy-to-use SQLite wrapper for storing Swift structs, built for Swift 6 stric
 .product(name: "SwiftDatabase", package: "swift-database"),
 ```
 
-## Usage
+`import SwiftDatabase` is the only import an app needs. It re-exports Versioning, home of `JSONDefaultable`,
+`Mergeable`, `JSONFilter` and the JSON types the API is built on.
+
+## Quick start
 
 ```swift
 import SwiftDatabase
-
-struct Note: Codable, Identifiable { var id: String; var title: String }
-
-let database = try LocalDatabase(for: Note.self)   // Application Support/<bundle id>/Database/Database.sqlite
-
-try database.transaction { batch in   // the only way the app writes, saved as one SQLite transaction
-    batch.insert(note)                  // inserts, or replaces the stored value with the same id
-    batch.insert([note, other])
-    batch.delete(old)
-    batch.delete(Note.self, id: "42")
-}
-let note = try database.fetch(Note.self, id: "42")
-
-let observer = database.observe { transaction in   // until `observer` is released
-    print(transaction.ids, transaction.author ?? "the app")
-}
-```
-
-`observe` hands every observer each committed transaction, in commit order: the identifiers it saved or removed, and
-its `author`, `nil` for the app or the server's type name. A handler runs after the write returns, on the database's
-own serial queue, so it may read and write the database, a writer never waits for it, and it hops to the main actor
-itself to update the UI.
-
-`Database<Server>` is generic over the server it syncs with, and `LocalDatabase` is `Database<Local>`, which never
-syncs. Every value lives in one SQLite file, `file: nil` keeps it in memory, and `Database.defaultFile`, the default
-for `file:`, is `Database.sqlite` in a `Database` folder in Application Support, for every server.
-
-A file belongs to no server, so an app built on `Local` can open the same file with a cloud server later and keep every
-value. Tokens are saved under the server's type name. When a file opens with a server other than the one that saved
-its tokens, those tokens and every tag are dropped and every value waits to be sent, as a never-synced `Local` value
-already does, and values in a zone the new server's `Zone` cannot decode, such as one shared from another account, are
-deleted. Values without a zone move to the server's `defaultZone` when its `Zone` is not optional. A server whose zone in
-the user's own account encodes as a plain string, as `Local`'s `String?` does, keeps those zones across the switch.
-
-Each value is stored under its `Snapshot.ID`, its type's name, its `Identifiable.id` and its zone, written as JSON with sorted
-keys and no `null` fields, such as `{"id":"42","type":"Note"}`. Its `type` and `zone` are indexed. Because a `nil` zone
-reads the same as a missing one, a server may move from `DefaultZone` to an optional zone without losing what is
-stored.
-
-Each registered type's `JSONSchema` is kept in memory. A stored value the current type cannot decode is fetched as
-missing. A type's name is its bare name, without its module or enclosing types, so two registered types with one name,
-such as `Library.Item` and `Store.Item`, throw as the database opens.
-
-### Older values
-
-A value saved by an older version lacks the keys of properties added since. `fetch` fills each one with an empty
-value: `false`, `0`, `""`, `[]` or `[:]`. A property type that conforms to `JSONDefaultable` supplies its own default,
-which suits an enum or a struct:
-
-```swift
-enum Priority: String, Codable, JSONDefaultable {
-    case low, high
-    static var defaultValue: Priority { .low }
-}
-```
-
-A value with a missing key that nothing fills is fetched as missing. Only a missing key is filled: a key holding
-another type, a required `null` and an unknown enum case still fail, since a newer version wrote them.
-
-### Zones
-
-Every value has a `zone`, a group of values a server keeps, shares and removes together. The server's `Zone` type
-decides how an app names one, and anything else the server needs in an address, such as a CloudKit zone's owner, goes
-inside it:
-
-- `DefaultZone`, an enum whose only case is `.default`, means a server without zones. It is stored as absent, and `nil`
-  spells it, as it does an optional zone's default.
-- An optional zone, such as `String?`, has a default zone, `nil`. `Local` uses `String?`.
-- Any other zone, such as `String`, names its default with the server's `static var defaultZone`.
-
-Every call takes `in zone:`, and leaving it out means the server's `defaultZone`, which is `nil` wherever the zone is
-`ExpressibleByNilLiteral`:
-
-```swift
-try database.transaction { $0.insert(note, in: "work") }
-let work = try database.fetch(Note.self, id: "42", in: "work")
-try database.transaction { $0.insert(note) }   // the default zone
-try database.transaction { $0.delete(zone: "work") }   // every value in it, as deletions that sync
-```
-
-A default zone, `.default` or `nil`, is stored as absent, so a server that moves from `DefaultZone` to `String?` keeps
-everything it stored.
-
-### Queries
-
-`fetch(_:where:sortBy:offset:limit:in:)` and `count(_:where:in:)` take Foundation's own `Predicate` and
-`SortDescriptor`:
-
-```swift
-let pinned: [Note] = try database.fetch(Note.self, where: #Predicate { $0.isPinned }, sortBy: [SortDescriptor(\.title)], limit: 20)
-let tagged: Int = try database.count(Note.self, where: #Predicate { $0.tags.contains { $0.id == tagID } })
-```
-
-A query returns exactly what Swift would: every value of the type decoded, then `filter`, `sorted(using:)`,
-`dropFirst(offset)` and `prefix(limit)`. SQLite is only a faster way to that answer. A predicate becomes a `JSONFilter`
-and then a `WHERE` clause, each descriptor's key path an `ORDER BY` term, and text compares through collations that call
-Swift itself, so `"é"` and `"e\u{301}"` are equal and `SortDescriptor(\.title)` sorts as Finder does. Whatever SQLite
-cannot express, such as a computed property, runs in Swift. Linux's Foundation has no localized comparators, so there a
-sort by one always runs in Swift.
-
-### References and relationships
-
-`@Reference` holds one reference and `@References` many. A reference is one-sided unless a property on its target
-answers it with `from:`. A two-sided reference is a relationship, and the two shapes decide its kind: one-to-one,
-one-to-many or many-to-many. A one-sided reference's target knows nothing of it. A type holding a reference writes its
-own initializer, since the macro's storage is private.
-
-```swift
-struct Folder: Codable, Identifiable {
-    var id: UUID
-    var name: String
-    @References(to: Note.self, deleteRule: .cascade) var notes: References<Note>
-}
+import SwiftUI
 
 struct Note: Codable, Identifiable {
-    var id: UUID
-    var title: String
-    var isArchived: Bool
-    @Reference(from: \Folder.notes) var folder: Reference<Folder>?   // answers Folder.notes: one-to-many
-    @References var tags: References<Tag>                            // one-sided
+    var id: UUID = UUID()
+    var title: String = ""
+    var isArchived: Bool = false
 }
-```
 
-Each reference is stored as a value of its own, of type `Reference`, which syncs and merges like any other, so a
-property is read-only and never in its holder's JSON. Every fetch fills it from the saved references, in the order they
-were made, and a predicate may test it, as `count` does above. Only a context adds or removes references.
-
-A fetch takes a reference too, and reads its targets from the zone of the value holding it, since references never
-cross zones:
-
-```swift
-let folder: Folder? = try database.fetch(note.folder)   // nil when there is none
-let tags: [Tag] = try database.fetch(note.tags)         // in the order they were added, leaving out any deleted
-```
-
-### Context
-
-A `Database.Context` is where the app edits, as `ModelContext` is in SwiftData. It is `@MainActor` and `@Observable`:
-each change is a draft that every view reading it sees at once, until `save()` writes every draft in one transaction or
-`rollback()` drops them. Background work keeps using the `Sendable` database.
-
-Views share the database's `mainContext`, made on first use, as `ModelContainer.mainContext` is. A context works in one
-zone, its `zone`, which starts as the server's `defaultZone` and which the app sets, such as when a view moves to a
-shared zone. Its drafts in every zone stay until `save()` or `rollback()`. `Context(database, zone: "work")` makes
-another context, for drafts kept apart from the main one.
-
-On Apple platforms, `.database(for:)` opens the database once and puts its `mainContext` in the environment, as
-SwiftData's `modelContainer(for:)` does; `.database(for:server:)` does the same for a server, and `.database(_:)` takes
-one the app opened itself. Each works on a `View` or a `Scene`, and every call asking for the same server, types and
-file shares one database, so no file ever has two servers syncing it; asking for an open file with another server
-fails. A database that fails to open is replaced by an in-memory one, so the views keep working, and `onSetup` hears
-why.
-
-```swift
 @main struct NotesApp: App {
     var body: some Scene {
         // Opens the database once and puts its mainContext in the environment, as SwiftData's modelContainer(for:).
         WindowGroup { NoteList() }
-            .database(for: [Folder.self, Note.self, Tag.self])
+            .database(for: [Note.self])
     }
 }
 
@@ -207,6 +67,161 @@ struct NoteEditor: View {
 }
 ```
 
+A value is a struct, so an edit is a copy until `insert` hands it back to the context. The editor inserts on every
+change, and the list, reading the same context, shows the title as it is typed. `save()` writes every draft in one
+transaction, and `rollback()` drops them.
+
+## Coming from SwiftData
+
+`insert`, `delete`, `save`, `rollback`, `hasChanges`, `mainContext`, `@Transient` and the delete rules `.nullify`,
+`.cascade` and `.deny` mean what they mean in SwiftData. These differ:
+
+| SwiftData | SwiftDatabase |
+|---|---|
+| `@Model final class Note` | `struct Note: Codable, Identifiable` |
+| `.modelContainer(for: [Note.self])` | `.database(for: [Note.self])` |
+| `@Environment(\.modelContext)` | `@Environment(LocalDatabase.Context.self)`, or your server's database type |
+| `@Query(filter:sort:)` | `context.fetch(_:where:sortBy:)` inside `body` |
+| `context.fetch(FetchDescriptor(predicate:sortBy:))` | `context.fetch(Note.self, where:sortBy:offset:limit:)` |
+| `context.fetchCount(_:)` | `context.count(_:where:)` |
+| `note.title = "New"` on a model | `note.title = "New"`, then `context.insert(note)` |
+| autosave | `try context.save()` |
+| `@Relationship(deleteRule:inverse:)` | `@Reference` or `@References(deleteRule:)`, answered with `from:` |
+| `note.folder = folder` | `try context.insert(note, into: folder, at: \.notes)` |
+| `note.folder?.name` | `try context.fetch(note.folder)?.name` |
+| `@Attribute(.externalStorage)` | `@Asset` |
+| `@ModelActor` | the `Sendable` database, from any task |
+| `ModelContext.didSave` | `database.observe(_:)` |
+| `VersionedSchema` | `JSONDefaultable` for properties added since |
+
+## Declaring types
+
+Any `Codable` struct that is `Identifiable` with a `Codable` id is a type the database stores. A database registers its
+types as it opens, as a `ModelContainer` does.
+
+### References and relationships
+
+`@Reference` holds one reference and `@References` many. A reference is one-sided unless a property on its target
+answers it with `from:`. A two-sided reference is a relationship, and the two shapes decide its kind: one-to-one,
+one-to-many or many-to-many. A one-sided reference's target knows nothing of it. The macro keeps each reference in
+private storage with a default value, so the memberwise initializer still works and leaves the references out.
+
+```swift
+struct Folder: Codable, Identifiable {
+    var id: UUID
+    var name: String
+    @References(to: Note.self, deleteRule: .cascade) var notes: References<Note>
+}
+
+struct Note: Codable, Identifiable {
+    var id: UUID
+    var title: String
+    var isArchived: Bool
+    @Reference(from: \Folder.notes) var folder: Reference<Folder>?   // answers Folder.notes: one-to-many
+    @References var tags: References<Tag>                            // one-sided
+}
+```
+
+Each reference is stored as a value of its own, of type `Reference`, which syncs and merges like any other, so a
+property is read-only and never in its holder's JSON. Every fetch fills it from the saved references, in the order they
+were made, and a predicate may test it, as the `count` under [Queries](#queries) does. Only a context adds or removes
+references.
+
+A fetch takes a reference too, and reads its targets from the zone of the value holding it, since references never
+cross zones:
+
+```swift
+let folder: Folder? = try database.fetch(note.folder)   // nil when there is none
+let tags: [Tag] = try database.fetch(note.tags)         // in the order they were added, leaving out any deleted
+```
+
+### Assets
+
+```swift
+struct Drawing: RawRepresentable, Mergeable {
+    var rawValue: Data
+    func merging(with theirs: Drawing, from base: Drawing) throws(MergeConflict) -> Drawing { … }
+}
+
+struct Note: Codable, Identifiable {
+    var id: UUID
+    @Asset var attachment: Data? = nil
+    @Asset var drawing: Drawing? = nil
+}
+
+note.attachment = bytes      // writes the bytes to a temporary file
+note.$attachment = fileURL   // or points at a file you own
+```
+
+`@Asset` keeps a file beside the value rather than inside its JSON, as `@Attribute(.externalStorage)` does in
+SwiftData. The property reads as `Data`, or as your own `RawRepresentable` type whose raw value is `Data`, and its
+projected value is the file's URL. Reading maps the file into memory, so its bytes are paged in only as they are used,
+and a missing file reads as `nil`. Setting the value writes a temporary file named for its bytes, and saving copies it
+into `<file>.assets` beside the database, where a file no value names any more is deleted as the database opens.
+
+Only a top-level property can be an asset, since a server sends each one as a file of its own. Two assets are equal
+when they name the same file. When both sides of a merge changed an asset, a `Mergeable` value merges the bytes, and any
+other two different files conflict.
+
+### Transient values
+
+```swift
+struct Note: Codable, Identifiable {
+    var id: UUID
+    var body: String
+    @Transient var thumbnail: Image? = nil
+}
+```
+
+`@Transient` keeps a value only in memory, such as a cache, as it does in SwiftData. It is never encoded, so it never
+reaches the database or a server, and it is `nil` after every fetch, which is why the property is always optional. Its
+value need not be `Codable`, `Hashable` or `Sendable`, and it takes no part in equality or hashing.
+
+### Older values
+
+A value saved by an older version lacks the keys of properties added since. `fetch` fills each one with an empty
+value: `false`, `0`, `""`, `[]` or `[:]`. A property type that conforms to `JSONDefaultable` supplies its own default,
+which suits an enum or a struct:
+
+```swift
+enum Priority: String, Codable, JSONDefaultable {
+    case low, high
+    static var defaultValue: Priority { .low }
+}
+```
+
+A value with a missing key that nothing fills is fetched as missing. Only a missing key is filled: a key holding
+another type, a required `null` and an unknown enum case still fail, since a newer version wrote them.
+
+## The context
+
+A `Database.Context` is where the app edits, as `ModelContext` is in SwiftData. It is `@MainActor` and `@Observable`:
+each change is a draft that every view reading it sees at once, until `save()` writes every draft in one transaction or
+`rollback()` drops them. Background work keeps using the `Sendable` database.
+
+Views share the database's `mainContext`, made on first use, as `ModelContainer.mainContext` is. A context works in one
+zone, its `zone`, which starts as the server's `defaultZone` and which the app sets, such as when a view moves to a
+shared zone. Its drafts in every zone stay until `save()` or `rollback()`. `Context(database, zone: "work")` makes
+another context, for drafts kept apart from the main one.
+
+On Apple platforms, `.database(for:)` opens the database once and puts its `mainContext` in the environment, as
+SwiftData's `modelContainer(for:)` does; `.database(for:server:)` does the same for a server, and `.database(_:)` takes
+one the app opened itself. Each works on a `View` or a `Scene`, and every call asking for the same server, types and
+file shares one database, so no file ever has two servers syncing it; asking for an open file with another server
+fails. A database that fails to open is replaced by an in-memory one, so the views keep working, and `onSetup` hears
+why.
+
+With a server, the environment holds `Database<Server>.Context`. A typealias keeps every view short, as `LocalDatabase`
+does for `Local`:
+
+```swift
+typealias AppDatabase = Database<CKRecordServer>
+
+struct NoteList: View {
+    @Environment(AppDatabase.Context.self) private var context
+}
+```
+
 References are added and removed from either side of a relationship, and kept to its kind: moving a note into a
 folder takes it out of the old one.
 
@@ -218,9 +233,9 @@ try context.delete(folder)                             // and its notes, which c
 ```
 
 `delete` finds everything a cascade reaches before changing anything, and throws `DatabaseError.deleteDenied`,
-changing nothing, when a `.deny` property still holds a target. A context follows its database: a draft nobody edited takes what another
-device saved, an edit is merged onto it as `save()` would merge it, and the references of a value deleted elsewhere
-are deleted, since a sync never cascades. Its queries lay its drafts over the database's answer.
+changing nothing, when a `.deny` property still holds a target. A context follows its database: a draft nobody edited
+takes what another device saved, an edit is merged onto it as `save()` would merge it, and the references of a value
+deleted elsewhere are deleted, since a sync never cascades. Its queries lay its drafts over the database's answer.
 
 `refresh()` syncs and returns once the context shows what arrived, so `.refreshable` stops its spinner at the right
 moment, and `refresh(note)` reads a value you are holding as the context has it now. Neither saves nor drops a draft.
@@ -230,13 +245,145 @@ List(notes) { … }
     .refreshable { try? await context.refresh() }
 ```
 
-### Merging
+## Queries
+
+`fetch(_:where:sortBy:offset:limit:in:)` and `count(_:where:in:)` take Foundation's own `Predicate` and
+`SortDescriptor`:
+
+```swift
+let pinned: [Note] = try database.fetch(Note.self, where: #Predicate { $0.isPinned }, sortBy: [SortDescriptor(\.title)], limit: 20)
+let tagged: Int = try database.count(Note.self, where: #Predicate { $0.tags.contains { $0.id == tagID } })
+```
+
+A query returns exactly what Swift would: every value of the type decoded, then `filter`, `sorted(using:)`,
+`dropFirst(offset)` and `prefix(limit)`. SQLite is only a faster way to that answer. A predicate becomes a `JSONFilter`
+and then a `WHERE` clause, each descriptor's key path an `ORDER BY` term, and text compares through collations that call
+Swift itself, so `"é"` and `"e\u{301}"` are equal and `SortDescriptor(\.title)` sorts as Finder does. Whatever SQLite
+cannot express, such as a computed property, runs in Swift. Linux's Foundation has no localized comparators, so there a
+sort by one always runs in Swift.
+
+## The database
+
+Background work, tools and tests use the database itself. `Database` is a `Sendable` class whose calls are synchronous
+except `sync()`. A `Mutex` gives one caller at a time exclusive use of the connection, so it can be shared across
+threads and tasks.
+
+```swift
+let database = try LocalDatabase(for: Note.self)   // Application Support/<bundle id>/Database/Database.sqlite
+
+try database.transaction { batch in   // the only way the app writes, saved as one SQLite transaction
+    batch.insert(note)                  // inserts, or replaces the stored value with the same id
+    batch.insert([note, other])
+    batch.delete(old)
+    batch.delete(Note.self, id: "42")
+}
+let note = try database.fetch(Note.self, id: "42")
+
+let observer = database.observe { transaction in   // until `observer` is released
+    if transaction.ids.contains(.init(Note.self, id: "42")) { print("by", transaction.author ?? "the app") }
+}
+```
+
+`observe` hands every observer each committed transaction, in commit order: the identifiers it saved or removed, and
+its `author`, `nil` for the app or the server's type name. A handler runs after the write returns, on the database's
+own serial queue, so it may read and write the database, a writer never waits for it, and it hops to the main actor
+itself to update the UI. `Snapshot.ID(Note.self, id:)`, with a `zone:` when there is one, names a value among the `ids`.
+
+`Database<Server>` is generic over the server it syncs with, and `LocalDatabase` is `Database<Local>`, which never
+syncs. Every value lives in one SQLite file, `file: nil` keeps it in memory, and `Database.defaultFile`, the default
+for `file:`, is `Database.sqlite` in a `Database` folder in Application Support, for every server.
+
+A file belongs to no server, so an app built on `Local` can open the same file with a cloud server later and keep every
+value. Tokens are saved under the server's type name. When a file opens with a server other than the one that saved
+its tokens, those tokens and every tag are dropped and every value waits to be sent, as a never-synced `Local` value
+already does, and values in a zone the new server's `Zone` cannot decode, such as one shared from another account, are
+deleted. Values without a zone move to the server's `defaultZone` when its `Zone` is not optional. A server whose zone
+in the user's own account encodes as a plain string, as `Local`'s `String?` does, keeps those zones across the switch.
+
+Each value is stored under its `Snapshot.ID`, its type's name, its `Identifiable.id` and its zone, written as JSON with
+sorted keys and no `null` fields, such as `{"id":"42","type":"Note"}`. Its `type` and `zone` are indexed. Because a
+`nil` zone reads the same as a missing one, a server may move from `DefaultZone` to an optional zone without losing what
+is stored.
+
+Each registered type's `JSONSchema` is kept in memory. A stored value the current type cannot decode is fetched as
+missing. A type's name is its bare name, without its module or enclosing types, so two registered types with one name,
+such as `Library.Item` and `Store.Item`, throw as the database opens.
+
+## Zones
+
+Every value has a `zone`, a group of values a server keeps, shares and removes together. The server's `Zone` type
+decides how an app names one, and anything else the server needs in an address, such as a CloudKit zone's owner, goes
+inside it:
+
+- `DefaultZone`, an enum whose only case is `.default`, means a server without zones. It is stored as absent, and `nil`
+  spells it, as it does an optional zone's default.
+- An optional zone, such as `String?`, has a default zone, `nil`. `Local` uses `String?`.
+- Any other zone, such as `String`, names its default with the server's `static var defaultZone`.
+
+Every call takes `in zone:`, and leaving it out means the server's `defaultZone`, which is `nil` wherever the zone is
+`ExpressibleByNilLiteral`:
+
+```swift
+try database.transaction { $0.insert(note, in: "work") }
+let work = try database.fetch(Note.self, id: "42", in: "work")
+try database.transaction { $0.insert(note) }   // the default zone
+try database.transaction { $0.delete(zone: "work") }   // every value in it, as deletions that sync
+```
+
+A default zone, `.default` or `nil`, is stored as absent, so a server that moves from `DefaultZone` to `String?` keeps
+everything it stored.
+
+## Errors
+
+Every call that can fail throws `DatabaseError` as a typed error, except `transaction(_:)`, which also passes on the
+closure's own errors. A `catch` can name the case:
+
+```swift
+do { try context.delete(folder) } catch .deleteDenied(let reason) { alert = reason }
+```
+
+| Case | When |
+|---|---|
+| `table(code:message:)` | SQLite failed: the file could not open, the disk is full, the file is corrupt. `code` is SQLite's result code. |
+| `schema(_:)` | A registered type cannot be stored as declared, found as the database opens, or a context cannot reference through a key path. |
+| `deleteDenied(_:)` | A `.deny` property still holds a target, so the delete changed nothing. |
+| `predicate(_:)` | `Predicate.evaluate` threw while a predicate ran in Swift. |
+| `server(_:)` | The server failed, with its own error, such as a `CKError` or a `URLError`. |
+| `validation(_:)` | Values changed on their way through a server's entities, one line for each change. |
+| `closed` | A server's session was used after its database was released. |
+
+`DatabaseError` is a `LocalizedError`, so `localizedDescription` and SwiftUI's `alert(isPresented:error:actions:)` show
+the message each case carries.
+
+## Testing and previews
+
+`file: nil` keeps a database in memory, and the SwiftUI modifiers take `inMemory: true`, so a test or a preview never
+touches the app's file. `onSetup` hands over the database once it opens, to fill it with samples:
+
+```swift
+@Test func archivingHidesANote() throws {
+    let database = try LocalDatabase(for: Note.self, file: nil)
+    try database.transaction { $0.insert(Note(title: "Groceries", isArchived: true)) }
+    #expect(try database.count(Note.self, where: #Predicate { !$0.isArchived }) == 0)
+}
+
+#Preview {
+    NoteList()
+        .database(for: [Note.self], inMemory: true) { result in
+            try? result.get().transaction { $0.insert(Note(title: "Sample")) }
+        }
+}
+```
+
+A server's own tests call `database.validate()`, as [Syncing](#syncing) describes.
+
+## Merging
 
 When a server value meets unsynced local changes, the two merge: a registered type, and each of its properties that
 conforms to `Mergeable`, settles conflicts by its own rules, and anything left keeps the server's `mergeStrategy` side,
 `.ours` unless the server says otherwise. A `LocalDatabase` never merges, since nothing arrives from a server.
 
-Only SQLite errors throw. Everything else is handled and logged:
+A merge never throws. What it cannot settle is handled and logged:
 
 - A body that is not a JSON object is ignored. From a server, its tag is still kept, so the next upload does not
   conflict.
@@ -250,7 +397,7 @@ Only SQLite errors throw. Everything else is handled and logged:
 - An app insert keeps each synced key its registered type cannot read, and saves and sends the rest, so the user's
   edit is kept and another version's data is too. A deletion always applies.
 
-### Syncing
+## Syncing
 
 A server conforms to `SyncableServer` and owns how it syncs. [SyncableServer.md](SyncableServer.md) is the guide to
 writing one: snapshots, zones, tokens, fetching, sending, engines, assets, validating the round trip and moving a
@@ -327,9 +474,6 @@ Overlapping calls to `sync()` share work: while one runs, every new call waits f
 CloudKit lives in its own package, [swift-record](https://github.com/JonathanStorey/swift-record), whose
 `CKRecordServer` syncs the user's private and shared iCloud databases through `CKSyncEngine`, with zones and sharing,
 and whose `CKRecordEncoder` and `CKRecordDecoder` turn values into records with real fields.
-
-`Database` is a `Sendable` class whose calls are synchronous except `sync()`. A `Mutex` gives one caller at a time
-exclusive use of the connection, so it can be shared across threads and tasks.
 
 ## Requirements
 

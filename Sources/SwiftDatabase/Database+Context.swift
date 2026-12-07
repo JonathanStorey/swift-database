@@ -104,7 +104,7 @@ extension Database {
         @discardableResult
         public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
             let value: T? = try fetch(type, id: id)
-            let identifier = Snapshot.ID(type: String(describing: type), id: id, zone: zone)
+            let identifier = Snapshot.ID(type, id: id, zone: zone)
             // Each value to delete, in the order the cascade reaches it, and every reference touching one, by id.
             var deleted: [Snapshot.ID] = [identifier]
             var references: [UUID: Relationship.Reference] = [:]
@@ -134,7 +134,7 @@ extension Database {
                 draft(for: other).ours = nil
             }
             for reference in references.values {
-                draft(for: Snapshot.ID(type: String(describing: Relationship.Reference.self), id: reference.id, zone: zone)).ours = nil
+                draft(for: Snapshot.ID(Relationship.Reference.self, id: reference.id, zone: zone)).ours = nil
             }
             return value
         }
@@ -221,7 +221,7 @@ extension Database {
 
         /// The value of `type` with `id` in `zone`, as `fetch(_:id:)` describes.
         private func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) throws(Error) -> T? where T.ID: Codable & Sendable {
-            let identifier = Snapshot.ID(type: String(describing: type), id: id, zone: zone)
+            let identifier = Snapshot.ID(type, id: id, zone: zone)
             _ = revision
             let json: Data?
             if let draft: Draft = drafts[identifier] {
@@ -298,7 +298,7 @@ extension Database {
             values += try draftedValues(of: type, at: drafted, where: predicate)
             // In id order first, so values that sort the same keep it, as the database's do.
             values = values
-                .sorted { Snapshot.ID(type: String(describing: type), id: $0.id, zone: zone).text < Snapshot.ID(type: String(describing: type), id: $1.id, zone: zone).text }
+                .sorted { Snapshot.ID(type, id: $0.id, zone: zone).text < Snapshot.ID(type, id: $1.id, zone: zone).text }
                 .sorted(using: sortBy)
             return Array(values.dropFirst(offset).prefix(limit ?? .max))
         }
@@ -504,7 +504,7 @@ extension Database {
         /// The draft of the value of `type` with `id` in `zone`, opened from its saved value as `type` decodes and
         /// encodes it, so a value inserted unchanged equals its base.
         private func draft<T: Codable & Identifiable>(of type: T.Type, id: T.ID) -> Draft where T.ID: Codable & Sendable {
-            let identifier = Snapshot.ID(type: String(describing: type), id: id, zone: zone)
+            let identifier = Snapshot.ID(type, id: id, zone: zone)
             return draft(for: identifier) { saved in
                 database.decode(type, from: saved, id: identifier, userInfo: [:]).flatMap { Snapshot($0, zone: zone).json.flatMap(JSONRepresentation.init(data:)) }
             }

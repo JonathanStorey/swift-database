@@ -14,11 +14,13 @@ extension View {
     /// working, and `onSetup` hears the error.
     ///
     /// ```swift
+    /// typealias AppDatabase = Database<CKRecordServer>   // as `LocalDatabase` is for `Local`
+    ///
     /// NoteList()
     ///     .database(for: [Note.self, Tag.self], server: CKRecordServer(container: .default()))
     ///
     /// struct NoteList: View {
-    ///     @Environment(Database<CKRecordServer>.Context.self) private var context
+    ///     @Environment(AppDatabase.Context.self) private var context
     /// }
     /// ```
     public func database<Server: SyncableServer>(

@@ -49,6 +49,16 @@ extension Database.Snapshot {
             self.zone = zone
         }
 
+        /// The address of the value of `type` whose `Identifiable.id` is `id`, in `zone`, such as to find a value
+        /// among a `Transaction`'s ids.
+        ///
+        /// ```swift
+        /// if transaction.ids.contains(.init(Note.self, id: note.id)) { … }
+        /// ```
+        public init<T: Identifiable>(_ type: T.Type, id: T.ID, zone: Server.Zone = Server.defaultZone) where T.ID: Codable & Sendable {
+            self.init(type: String(describing: type), id: id, zone: zone)
+        }
+
         /// Reads a missing `zone` as the default zone, since the database stores a default zone as absent.
         public init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)

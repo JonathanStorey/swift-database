@@ -1,4 +1,4 @@
-public import Foundation
+import Foundation
 import Versioning
 
 extension Database {
@@ -83,7 +83,7 @@ extension Database {
     ///
     /// Each `@Reference` and `@References` property holds the value's saved references.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone = Server.defaultZone) throws(Error) -> T? where T.ID: Codable & Sendable {
-        let identifier = Snapshot.ID(type: String(describing: type), id: id, zone: zone)
+        let identifier = Snapshot.ID(type, id: id, zone: zone)
         guard let text = try execute(#"SELECT value FROM "values" WHERE id = ?"#, [identifier.text]).first?.first as? String else { return nil }
         let userInfo: [CodingUserInfoKey: any Sendable] = try referenceInfo(for: identifier)
         return decode(type, from: resolvingAssets(in: Data(text.utf8), type: identifier.type), id: identifier, userInfo: userInfo)
@@ -234,12 +234,12 @@ extension Database.Snapshot {
     init<T: Codable & Identifiable>(_ value: T, zone: Server.Zone) where T.ID: Codable & Sendable {
         let json: Data
         do { json = try JSONEncoder().encode(value) } catch { preconditionFailure("Cannot encode \(T.self): \(error)") }
-        self.init(id: ID(type: String(describing: T.self), id: value.id, zone: zone), json: json, tag: nil)
+        self.init(id: ID(T.self, id: value.id, zone: zone), json: json, tag: nil)
     }
 
     /// A row from the app that removes the value of `type` with `id` from `zone`.
     init<T: Identifiable>(removing type: T.Type, id: T.ID, zone: Server.Zone) where T.ID: Codable & Sendable {
-        self.init(id: ID(type: String(describing: type), id: id, zone: zone), json: nil, tag: nil)
+        self.init(id: ID(type, id: id, zone: zone), json: nil, tag: nil)
     }
 }
 

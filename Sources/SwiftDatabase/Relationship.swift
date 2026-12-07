@@ -1,8 +1,8 @@
 import CSQLite
 public import Versioning
 
-/// Makes a property a read-only reference to one value, each reference held by a ``Relationship/Reference`` row rather
-/// than inside the holder's JSON, such as `@Reference var cover: Reference<Photo>?`.
+/// Makes a property a read-only reference to one value, each reference held by a reference row of its own rather than
+/// inside the holder's JSON, such as `@Reference var cover: Reference<Photo>?`.
 ///
 /// ```swift
 /// struct Folder: Codable, Identifiable {

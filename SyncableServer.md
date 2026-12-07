@@ -457,9 +457,9 @@ snapshots:
 
 ### What a reference means
 
-A reference snapshot stores no kind and no rule. The holders' schemas say both, as the database records them in
-`database.schemas` and hands them to a server whose `Schema` is `JSONSchema`. A server with its own `Schema` reads them
-from `JSONSchema(for:)` in its `schema(for:)`. Each reference property appears under its name with an underscore,
+A reference snapshot stores no kind and no rule. The holders' schemas say both, and the database hands them to a server
+whose `Schema` is `JSONSchema` as `session.schemas`. A server with its own `Schema` reads them from `JSONSchema(for:)`
+in its `schema(for:)`. Each reference property appears under its name with an underscore,
 which is never a key in the JSON:
 
 ```json
