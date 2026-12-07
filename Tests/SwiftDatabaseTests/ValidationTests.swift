@@ -4,7 +4,7 @@ import Synchronization
 import Testing
 import Versioning
 
-/// A server's `validate(roundTripsIn:)` and `validate(_:against:in:)`: snapshots sent through its entities and compared.
+/// A server's `validate(roundTripsIn:)` and `validate(_:against:session:)`: snapshots sent through its entities and compared.
 struct ValidationTests {
     // The database pairs Specimen.badges with Badge.specimens. Badge.replacement is a one-sided reference.
     enum Mood: String, Codable, CaseIterable { case calm, busy }
@@ -131,12 +131,12 @@ struct ValidationTests {
         // Only the decomposed title changes on the way.
         let expected: String = #"{"id":"n1","type":"Note"} ~ $.title: "Zoe\#u{0308}" → "Zo\#u{00EB}""#
         #expect {
-            try server.validate(entities, against: pending, in: session)
+            try server.validate(entities, against: pending, session: session)
         } throws: { error in
             guard case DatabaseError.validation(let lines) = error else { return false }
             return lines.count == 1 && lines[0].utf8.elementsEqual(expected.utf8)
         }
-        #expect(throws: Never.self) { try server.validate(entities.filter { $0.id.id == "n2" }, against: pending.filter { $0.id.id == "n2" }, in: session) }
+        #expect(throws: Never.self) { try server.validate(entities.filter { $0.id.id == "n2" }, against: pending.filter { $0.id.id == "n2" }, session: session) }
     }
 
     @Test func aServerThatValidatesItsOwnWayIsCalled() throws {

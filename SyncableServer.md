@@ -270,7 +270,7 @@ invisible to the app.
             // A removal has no JSON, so only its id goes, and only the rest become records.
             let records: [NotesService.Record] = try encode(batch.filter { $0.json != nil }, using: session.schemas)
             #if DEBUG
-            try validate(records, against: batch, in: session)   // while the server is built
+            try validate(records, against: batch, session: session)   // while the server is built
             #endif
             let results: [NotesService.Result] = try await service.upload(records, removing: batch.filter { $0.json == nil }.map(\.id))
             try session.transaction { transaction in
@@ -525,7 +525,7 @@ one line of `DatabaseError.validation`, written as `JSONDifference` writes chang
 {"id":"4C6B…","type":"Reference"} did not come back
 ```
 
-**`validate(_:against:in:)` checks one send.** It decodes the entities a send really makes and compares them with the
+**`validate(_:against:session:)` checks one send.** It decodes the entities a send really makes and compares them with the
 snapshots they came from, by the same rules, so real values are checked too. It decodes everything again, so run it
 while the server is built, such as in debug builds.
 

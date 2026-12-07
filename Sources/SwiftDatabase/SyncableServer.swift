@@ -71,7 +71,7 @@ public protocol SyncableServer: Sendable {
     ///
     /// The default builds the samples from `session`'s schemas, with the values that most often change on the way,
     /// such as decomposed Unicode, `Int64.max` and dates below the millisecond, and a reference snapshot for each
-    /// reference, then checks them as `validate(_:against:in:)` does. Override it to check the server another way,
+    /// reference, then checks them as `validate(_:against:session:)` does. Override it to check the server another way,
     /// which replaces the default.
     ///
     /// Nothing calls it on its own. Call it from `start(session:)` to stop a server that disagrees, or from a test with
@@ -127,14 +127,15 @@ extension SyncableServer {
 
     /// Checks that `entities` hold `snapshots` as the app wrote them, such as the entities a send is about to upload.
     ///
-    /// It decodes `entities` with `decode(_:using:)` and compares each snapshot with the one that comes back, as the app
-    /// reads them: decoded as `fetch` decodes, with missing keys filled, then encoded again. Key order, `1` against
+    /// It decodes `entities` with `decode(_:using:)` and compares each snapshot with the one that comes back, as the
+    /// app reads them: decoded as `fetch` decodes, with missing keys filled, then encoded again. Key order, `1` against
     /// `1.0`, a missing optional, the order of a set and a moved asset file do not count, while a rounded date, a
     /// recomposed string or a lost digit do. Tags are the server's, and a removal has no JSON, so neither is compared.
+    /// `session` supplies what the comparison reads them with: the app's types, their schemas and their assets.
     ///
     /// ```swift
     /// let records: [CKRecord] = try encode(batch, using: session.schemas)
-    /// try validate(records, against: batch, in: session)
+    /// try validate(records, against: batch, session: session)
     /// ```
     ///
     /// It decodes every entity again and reads each value through its type, so a server may run it only while it is
@@ -142,7 +143,7 @@ extension SyncableServer {
     ///
     /// - Throws: `DatabaseError.validation`, with one line for each disagreement, such as
     ///   `{"id":"n1","type":"Note"} ~ $.created: 786543210.1234567 → 786543210.123`.
-    public func validate(_ entities: [Entity], against snapshots: [Database<Self>.Snapshot], in session: Database<Self>.Session) throws(DatabaseError) {
+    public func validate(_ entities: [Entity], against snapshots: [Database<Self>.Snapshot], session: Database<Self>.Session) throws(DatabaseError) {
         let lines: [String] = try session.open().disagreements(entities, against: snapshots, through: self)
         guard lines.isEmpty else { throw .validation(lines) }
     }
