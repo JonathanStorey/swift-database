@@ -253,7 +253,8 @@ Only SQLite errors throw. Everything else is handled and logged:
 ### Syncing
 
 A server conforms to `SyncableServer` and owns how it syncs. [SyncableServer.md](SyncableServer.md) is the guide to
-writing one: snapshots, zones, tokens, fetching, sending, engines, assets and moving a file between servers. `sync()`
+writing one: snapshots, zones, tokens, fetching, sending, engines, assets, validating the round trip and moving a
+file between servers. `sync()`
 calls `fetchChanges(into:)`, then `sendChanges(from:)`, so every upload carries the server's latest tag, and each works
 through a `Session`:
 
@@ -262,17 +263,30 @@ public protocol SyncableServer: Sendable {
     associatedtype Zone: Hashable & Codable & Sendable = DefaultZone
     associatedtype Token: Codable & Sendable = Never
     associatedtype Schema: Sendable = JSONSchema
+    associatedtype Entity: Sendable = Database<Self>.Snapshot          // what the server keeps, such as a CKRecord
 
     var mergeStrategy: KeepMerge<JSONRepresentation> { get }           // default: .ours
     func schema(for type: any Codable.Type) throws -> Schema           // default: the type's JSONSchema
+    func encode(_ snapshots: [Database<Self>.Snapshot], using schemas: [String: Schema]) throws -> [Entity]
+    func decode(_ entities: [Entity], using schemas: [String: Schema]) throws -> [Database<Self>.Snapshot]
+    func validate(roundTripsIn session: Database<Self>.Session) throws // default: samples of every type
     func start(session: Database<Self>.Session) async throws          // default: does nothing
     func fetchChanges(into session: Database<Self>.Session) async throws
     func sendChanges(from session: Database<Self>.Session) async throws
 }
 
 let database = try Database(for: Note.self, server: NotesServer())
+try database.validate()   // in a test: samples of every type come back from the server's entities unchanged
 try await database.sync()
 ```
+
+`encode(_:using:)` and `decode(_:using:)` turn snapshots into what the server keeps and back, and both default to the
+snapshots themselves. Because they are the server's whole conversion, `validate(roundTripsIn:)` can check it without
+the service: it sends samples of every registered type and reference through them, with the values most likely to
+change on the way, and throws `DatabaseError.validation` with a line for each one that came back different, such as
+`{"id":"n1","type":"Note"} ~ $.created: 786543210.1234567 → 786543210.123`. Nothing calls it on its own. A test calls
+`database.validate()`, and a server can call it from `start(session:)`, or check the entities a send really makes
+with `validate(_:against:in:)`.
 
 A `Session` is what a server sees of the database. The app never gets one. It hands over each value as a `Snapshot`,
 a value of any registered type as JSON with its address and tag, as SwiftData's `DefaultSnapshot` carries a model to a

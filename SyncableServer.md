@@ -46,10 +46,14 @@ alike.
 app models ─▶ snapshots ─▶ sendChanges ─▶ the service's own form ─▶ fetchChanges ─▶ the same snapshots ─▶ app models
 ```
 
-The service's own form is the server's business: a `CKRecord` with fields, a SQL row, a document, a reference folded
-into a field of its holder's record. The database checks none of it. A lossy step, such as a date rounded to
-milliseconds, a key the service drops, or a relationship kept as a record field and never turned back into reference
-snapshots, is data the app loses on every device but the one that wrote it.
+The service's own form is the server's `Entity`: a `CKRecord` with fields, a SQL row, a document, a reference folded
+into a field of its holder's record. A lossy step, such as a date rounded to milliseconds, a key the service drops, or
+a relationship kept as a record field and never turned back into reference snapshots, is data the app loses on every
+device but the one that wrote it.
+
+`encode(_:using:)` and `decode(_:using:)` are the whole conversion, and both `sendChanges` and `fetchChanges` go
+through them. That makes the promise checkable without the service, as
+[Validating the round trip](#validating-the-round-trip) describes.
 
 ## The life of a server
 
@@ -76,9 +80,13 @@ public struct Local: SyncableServer {
 | `associatedtype Zone` | `DefaultZone` | The server groups values it shares or removes together. |
 | `associatedtype Token` | `Never` | The server syncs at all. `Never` means it never does. |
 | `associatedtype Schema` | `JSONSchema` | The server works out a record layout once per type. |
+| `associatedtype Entity` | `Snapshot` | The server keeps values in its own form, such as a `CKRecord`. |
 | `static var defaultZone: Zone` | `nil` where `Zone` is `ExpressibleByNilLiteral` | `Zone` is not optional. |
 | `var mergeStrategy` | `.ours` | Conflicts should keep the server's side. |
 | `func schema(for:) throws -> Schema` | the type's `JSONSchema` | The server must refuse a type it can never sync. |
+| `func encode(_:using:) throws -> [Entity]` | the snapshots | `Entity` is not `Snapshot`. |
+| `func decode(_:using:) throws -> [Snapshot]` | the entities | `Entity` is not `Snapshot`. |
+| `func validate(roundTripsIn:) throws` | samples of every type | The server checks its conversion another way. |
 | `func start(session:) async throws` | does nothing | The server syncs on its own schedule, such as `CKSyncEngine`. |
 | `func fetchChanges(into:) async throws` | does nothing when `Token == Never` | Always, for a server that syncs. |
 | `func sendChanges(from:) async throws` | does nothing when `Token == Never` | Always, for a server that syncs. |
@@ -212,10 +220,15 @@ struct NotesServer: SyncableServer {
         var cursor: String? = try session.token()
         while true {
             let page: NotesService.Page = try await service.changes(since: cursor)
+            // Each record's value snapshot, and a reference snapshot for each reference folded into it.
+            let snapshots: [Database<NotesServer>.Snapshot] = try decode(page.records, using: session.schemas)
             try session.transaction { batch in
-                for change in page.changes {
-                    let id = Database<NotesServer>.Snapshot.ID(type: change.type, id: change.id, zone: change.zone)
-                    batch.merge(snapshot: Database<NotesServer>.Snapshot(id: id, json: change.json, tag: change.version))
+                for snapshot in snapshots {
+                    batch.merge(snapshot: snapshot)
+                }
+                for removed in page.removals {
+                    let id = Database<NotesServer>.Snapshot.ID(type: removed.type, id: removed.id, zone: removed.zone)
+                    batch.merge(snapshot: Database<NotesServer>.Snapshot(id: id, json: nil, tag: nil))
                 }
                 batch.save(token: page.cursor)
             }
@@ -254,7 +267,12 @@ invisible to the app.
         // Types the server does not know, such as a newer version's, go last.
         let rest = byType.filter { !order.contains($0.key) }.values.flatMap(\.self)
         for batch in (saves + removals + rest).chunked(into: 400) {   // the server's own slicing
-            let results: [NotesService.Result] = try await service.upload(batch)
+            // A removal has no JSON, so only its id goes, and only the rest become records.
+            let records: [NotesService.Record] = try encode(batch.filter { $0.json != nil }, using: session.schemas)
+            #if DEBUG
+            try validate(records, against: batch, in: session)   // while the server is built
+            #endif
+            let results: [NotesService.Result] = try await service.upload(records, removing: batch.filter { $0.json == nil }.map(\.id))
             try session.transaction { transaction in
                 for (snapshot, result) in zip(batch, results) {
                     switch result {
@@ -448,6 +466,83 @@ The server's first sync after a switch fetches everything, since it has no token
 the server already holds merges with the local one on the way in, so it is not uploaded twice. A value deleted while
 the file belonged to another server is not deleted on this one, so it comes back on the first fetch.
 
+## Validating the round trip
+
+A server that keeps values in its own form names that form as `Entity` and converts both ways:
+
+```swift
+extension NotesServer {
+    typealias Entity = NotesService.Record
+
+    func encode(_ snapshots: [Database<NotesServer>.Snapshot], using schemas: [String: JSONSchema]) throws -> [NotesService.Record] {
+        …   // each value snapshot becomes a record, each reference snapshot a field of its holder's record
+    }
+
+    func decode(_ records: [NotesService.Record], using schemas: [String: JSONSchema]) throws -> [Database<NotesServer>.Snapshot] {
+        …   // each record gives back its value snapshot and a reference snapshot for each reference in it
+    }
+}
+```
+
+Three rules make the conversion checkable:
+
+- **`fetchChanges` and `sendChanges` go through `encode` and `decode`**, and nothing else turns a snapshot into an
+  entity or back. A check of the two then checks what really syncs.
+- **`encode` returns what the service will keep.** Where the service keeps less than a snapshot holds, the entity
+  holds that much too: a CloudKit `Date` keeps milliseconds, so a `CKRecord` encode rounds dates. Then the check
+  reports the loss before a real value meets it.
+- **`decode` gives back reference snapshots**, however the entities hold references, since the database rebuilds
+  relationships only from those. A removal has no JSON, so it never becomes an entity.
+
+**`validate(roundTripsIn:)` checks every type.** It builds six samples of each registered type from its schema, in the
+default zone and again in a zone named `"Sample"` when `Zone` can name one, with the values that most often change
+on the way:
+
+| Kind | Samples |
+|---|---|
+| Strings | empty, 1,500 characters, `"Zoe\u{0308}"` decomposed, emoji, quotes, backslashes, newlines, a leading underscore |
+| Integers | `0`, `1`, `-1`, `2147483648`, `Int64.max`, `Int64.min`, within the type's bounds |
+| Numbers | `0.1`, `-273.15`, `123456789.12345679`, `Double.greatestFiniteMagnitude` |
+| Dates | `786543210.1234567` seconds since 2001, below the millisecond, and 1970 |
+| Decimals | `0.1`, `12345678901234567890.123456789` |
+| Collections | empty and full arrays, sets and dictionaries, a dictionary key in decomposed Unicode |
+| Optionals | present and `null` |
+| Assets | a file, and none |
+| References | the first value of each type joined to one target, or three when the property holds many |
+
+An `id`, and everything inside it, gets plain values, so each sample has its own address and the service's name rules
+never refuse it. A sample its type cannot decode is left out, so every sample is a value the app could write.
+
+The samples go through `encode`, then `decode`, and each one that comes back is compared with the one sent as the app
+reads them: decoded as `fetch` decodes, with missing keys filled, and encoded again. Key order, `1` against `1.0`, a
+missing optional, the order of a set and a moved asset file do not count. A rounded date, a recomposed string, a lost
+digit, a missing value and an extra one do. Tags are the server's, so they are not compared. Every disagreement is
+one line of `DatabaseError.validation`, written as `JSONDifference` writes changes:
+
+```text
+{"id":"sample0","type":"Specimen"} ~ $.created: 786543210.1234567 → 786543210.123
+{"id":"sample2","type":"Specimen"} ~ $.text: "Zoë" → "Zoë"
+{"id":"4C6B…","type":"Reference"} did not come back
+```
+
+**`validate(_:against:in:)` checks one send.** It decodes the entities a send really makes and compares them with the
+snapshots they came from, by the same rules, so real values are checked too. It decodes everything again, so run it
+while the server is built, such as in debug builds.
+
+**Nothing calls either on its own.** The server builder decides:
+
+- A test calls `try database.validate()`, which runs `validate(roundTripsIn:)`. This is the first test to write.
+- `start(session:)` can call `try validate(roundTripsIn: session)` and let the error out, so a server that disagrees
+  never syncs.
+- Overriding `validate(roundTripsIn:)` replaces the default, such as with a server's own samples.
+
+When it reports a disagreement, change one side: the app's type, such as a date kept to the millisecond, or the
+server's form, such as a date kept as a number field rather than the service's date type.
+
+**What it cannot see** is the service itself. An entity the service changes after it stores it, such as a field it
+trims, passes the check unless `encode` models the change. A fake service in memory that keeps entities as the real
+one does closes that gap in tests.
+
 ## Errors and concurrency
 
 - A server is `Sendable`. Keep mutable state in a `Mutex` or an actor.
@@ -457,6 +552,7 @@ the file belonged to another server is not deleted on this one, so it comes back
 
 ## Testing a server
 
+- Start with `try database.validate()`, as [Validating the round trip](#validating-the-round-trip) describes.
 - Open with `file: nil` for an in-memory database.
 - Two databases with one fake server that keeps its records in memory are two devices. The package's own
   `CloudTests` work this way.
@@ -472,6 +568,9 @@ the file belonged to another server is not deleted on this one, so it comes back
 - [ ] Conflicts are left pending, and refusals are reverted or saved as errors.
 - [ ] Snapshots without a schema, such as a newer version's, sync as plain JSON.
 - [ ] A server that reshapes snapshots gives them back with the same id and JSON.
+- [ ] `fetchChanges` and `sendChanges` convert only through `encode` and `decode`, and `encode` keeps only what the
+      service keeps.
+- [ ] `database.validate()` passes in a test.
 - [ ] Saves go parents first and removals children first, where the service needs an order.
 - [ ] `x-reference` properties never become server fields.
 - [ ] References sync flattened, or folded with each one's id and JSON kept, so they round-trip exactly.
@@ -489,7 +588,8 @@ hard parts of writing a server are the meanings above, not the API: rebasing as 
 and never changing how a zone encodes.
 
 Fixed since the first draft: undecodable zones are deleted only after a switch of servers, a type named `Reference`
-is refused, references have a schema the server describes, and `session.fetch(_:where:in:)` lets a server join. Order
+is refused, references have a schema the server describes, `session.fetch(_:where:in:)` lets a server join, and the
+round trip, the one promise a server must keep, is checkable through `encode`, `decode` and `validate`. Order
 and batching stay the server's, from `pending()`: its one cost is memory, since after a large switch it holds every
 value at once.
 

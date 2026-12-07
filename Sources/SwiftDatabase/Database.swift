@@ -25,6 +25,10 @@ public final class Database<Server: SyncableServer>: Sendable {
     let olderSchemas: [String: JSONSchema]
     /// The schema of each registered type as the server describes it, keyed by type name.
     let serverSchemas: [String: Server.Schema]
+    /// Each registered type, and the reference rows' type whenever a type has a reference, keyed by type name.
+    ///
+    /// A metatype never changes, so sharing them is safe, though Swift cannot prove it for a protocol's metatypes.
+    nonisolated(unsafe) let types: [String: any Codable.Type]
     /// Each registered type's merge, keyed by type name. It knows the type's schema, its `Mergeable` values
     /// and its `Identifiable` elements, so their choices apply to server saves.
     let merges: [String: DefaultMerge<JSONRepresentation>]
@@ -79,6 +83,7 @@ public final class Database<Server: SyncableServer>: Sendable {
         serverSchemas = try synced.schemas { type in
             do { return try server.schema(for: type) } catch { throw DatabaseError.server(error) }
         }
+        self.types = Dictionary(synced.map { (String(describing: $0), $0) }, uniquingKeysWith: { first, _ in first })
         merges = types.merges()
         assetKeys = try schemas.assetKeys()
         assets = file.map { $0.deletingLastPathComponent().appending(path: $0.lastPathComponent + ".assets", directoryHint: .isDirectory) }
@@ -143,6 +148,10 @@ public enum DatabaseError: Error {
     case predicate(any Error)
     /// The server failed, with its error as it threw it, such as a `CKError`, a `URLError` or a `CancellationError`.
     case server(any Error)
+    /// Values changed on their way through the server's entities, one line for each change, such as
+    /// `{"id":"n1","type":"Note"} ~ $.created: 786543210.1234567 → 786543210.123`, as Core Data's
+    /// `validateForInsert()` lists each failure in one error.
+    case validation([String])
 }
 
 extension Database {

@@ -122,7 +122,7 @@ extension Database {
     func decode<T: Decodable>(_ type: T.Type, from json: Data, id: Snapshot.ID, userInfo: [CodingUserInfoKey: any Sendable]) -> T? {
         let decoder = JSONDecoder()
         decoder.userInfo = userInfo
-        do { return try decoder.decode(type, from: json, defaults: [.booleans, .numbers, .strings, .collections]) } catch {
+        do { return try decoder.decode(type, from: json, defaults: Self.defaults) } catch {
             log("unreadable, fetched as missing", for: id)
             return nil
         }

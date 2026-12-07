@@ -157,7 +157,7 @@ extension KeyedEncodingContainer {
     }
 }
 
-private extension Data {
+extension Data {
     /// A file in the temporary directory holding these bytes, named for them as the database names its own, so the
     /// same bytes set twice share one file.
     func writtenToTemporaryFile() throws -> URL {
