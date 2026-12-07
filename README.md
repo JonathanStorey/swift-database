@@ -116,11 +116,12 @@ Swift itself, so `"é"` and `"e\u{301}"` are equal and `SortDescriptor(\.title)`
 cannot express, such as a computed property, runs in Swift. Linux's Foundation has no localized comparators, so there a
 sort by one always runs in Swift.
 
-### Relationships
+### References and relationships
 
-`@Reference` holds one value and `@References` many. A property that names its other side with `from:` answers it, and
-the two shapes decide the kind: one-to-one, one-to-many or many-to-many. A reference nothing answers is a pointer, which
-its target knows nothing of. A type holding one writes its own initializer, since the macro's storage is private.
+`@Reference` holds one reference and `@References` many. A reference is one-sided unless a property on its target
+answers it with `from:`. A two-sided reference is a relationship, and the two shapes decide its kind: one-to-one,
+one-to-many or many-to-many. A one-sided reference's target knows nothing of it. A type holding a reference writes its
+own initializer, since the macro's storage is private.
 
 ```swift
 struct Folder: Codable, Identifiable {
@@ -134,20 +135,20 @@ struct Note: Codable, Identifiable {
     var title: String
     var isArchived: Bool
     @Reference(from: \Folder.notes) var folder: Reference<Folder>?   // answers Folder.notes: one-to-many
-    @References var tags: References<Tag>                            // a pointer
+    @References var tags: References<Tag>                            // one-sided
 }
 ```
 
-Each link is a row of its own, which syncs and merges like any value, so a property is read-only and never in the
-value's JSON. Every fetch fills it from the saved links, in the order they were made, and a predicate may test it, as
-`count` does above. Only a context writes links.
+Each reference is stored as a value of its own, of type `Reference`, which syncs and merges like any other, so a
+property is read-only and never in its holder's JSON. Every fetch fills it from the saved references, in the order they
+were made, and a predicate may test it, as `count` does above. Only a context adds or removes references.
 
-A fetch takes a reference too, and reads its targets from the zone of the value holding it, since links never cross
-zones:
+A fetch takes a reference too, and reads its targets from the zone of the value holding it, since references never
+cross zones:
 
 ```swift
 let folder: Folder? = try database.fetch(note.folder)   // nil when there is none
-let tags: [Tag] = try database.fetch(note.tags)         // in link order, leaving out any deleted
+let tags: [Tag] = try database.fetch(note.tags)         // in the order they were added, leaving out any deleted
 ```
 
 ### Context
@@ -206,20 +207,20 @@ struct NoteEditor: View {
 }
 ```
 
-Links are made and unmade from either side, and kept to their kind: moving a note into a folder takes it out of the
-old one.
+References are added and removed from either side of a relationship, and kept to its kind: moving a note into a
+folder takes it out of the old one.
 
 ```swift
 try context.insert(note, into: folder, at: \.notes)   // or: try context.insert(folder, into: note, at: \.folder)
-try context.insert(tag, into: note, at: \.tags)        // a new tag is inserted with the link
+try context.insert(tag, into: note, at: \.tags)        // a new tag is inserted with the reference
 try context.remove(tag, from: note, at: \.tags)        // both values stay
-try context.delete(folder)                             // and its notes, which cascade, and every link of each
+try context.delete(folder)                             // and its notes, which cascade, and every reference of each
 ```
 
 `delete` finds everything a cascade reaches before changing anything, and throws `DatabaseError.deleteDenied`,
 changing nothing, when a `.deny` property still holds a target. A context follows its database: a draft nobody edited takes what another
-device saved, an edit is merged onto it as `save()` would merge it, and the links of a value deleted elsewhere are
-deleted, since a sync never cascades. Its queries lay its drafts over the database's answer.
+device saved, an edit is merged onto it as `save()` would merge it, and the references of a value deleted elsewhere
+are deleted, since a sync never cascades. Its queries lay its drafts over the database's answer.
 
 `refresh()` syncs and returns once the context shows what arrived, so `.refreshable` stops its spinner at the right
 moment, and `refresh(note)` reads a value you are holding as the context has it now. Neither saves nor drops a draft.
@@ -277,9 +278,9 @@ A `Session` is what a server sees of the database. The app never gets one. It ha
 a value of any registered type as JSON with its address and tag, as SwiftData's `DefaultSnapshot` carries a model to a
 custom `DataStore`. It reads with `token(for:)`, `tokens()`, `pending()`, `fetch(pending:)`, `fetch(id:)` and
 `fetch(_:where:in:)`, which finds the snapshots of one type a `JSONFilter` accepts, such as to join a value with its
-links, and writes only through `transaction { batch in }`, which applies every operation in one SQLite transaction. Each operation is named for the columns of a stored row: `value` (the
-current JSON), `patch` (the difference back to the base, the last synced JSON) and `tag` (the server's version of
-that base).
+references, and writes only through `transaction { batch in }`, which applies every operation in one SQLite
+transaction. Each operation is named for the columns of a stored row: `value` (the current JSON), `patch` (the
+difference back to the base, the last synced JSON) and `tag` (the server's version of that base).
 
 | Operation | `value` | `patch` | `tag` | Used for |
 |---|---|---|---|---|

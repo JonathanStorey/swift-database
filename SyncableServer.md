@@ -60,23 +60,24 @@ A server reads and writes `Database.Snapshot`s. A snapshot is one stored value o
 The server builds the `Snapshot.ID` of everything it fetches with `Snapshot.ID(type:id:zone:)`. The type name must be the one the
 app registered, which is a key of `session.schemas`.
 
-**Links are snapshots too**, of type `"Reference"`, and the app never sees them.
-[Relationships](#relationships) explains them, since a server must understand them to keep relationships intact.
+**References are snapshots too**, of type `"Reference"`, and the app never sees them as values.
+[References and relationships](#references-and-relationships) explains them, since a server must understand them to
+keep references and relationships intact.
 
 **Not every snapshot has a schema.** A newer app version's types reach an older one as snapshots whose type
 `session.schemas` does not know. A server must sync one it has no schema for as plain JSON, never drop it.
 
 **A server that reshapes snapshots must give them back exactly.** A server may store values however its service
-wants, such as a note's links folded into a `tags` field on the note's record. Whatever it stores must let it rebuild
-each snapshot it was sent, with the same `id` and JSON: a server folding links keeps each link's id and JSON in that
-field. Then it never needs the database's rules, such as how a link's id is made.
+wants, such as a note's references folded into a `tags` field on the note's record. Whatever it stores must let it
+rebuild each snapshot it was sent, with the same `id` and JSON: a server folding references keeps each one's id and
+JSON in that field. Then it never needs the database's rules, such as how a reference's id is made.
 
 **Joins read the database.** `session.fetch(_:where:in:)` returns the snapshots of one type in one zone that a
-`JSONFilter` accepts, as `CKQuery(recordType:predicate:)` finds records, such as every link of a note:
+`JSONFilter` accepts, as `CKQuery(recordType:predicate:)` finds records, such as every reference to or from a note:
 
 ```swift
-let note: String = noteID.text   // the note's id, as a link stores it
-let links: [Database<NotesServer>.Snapshot] = try session.fetch("Reference", where: .or(
+let note: String = noteID.text   // the note's id, as a reference stores it
+let references: [Database<NotesServer>.Snapshot] = try session.fetch("Reference", where: .or(
     .comparison(["source", "id"], .equal, .string(note)),
     .comparison(["target", "id"], .equal, .string(note))), in: zone)
 ```
@@ -123,8 +124,8 @@ struct ZoneID: Hashable, Codable, Sendable {
 }
 ```
 
-Links never cross zones: a link lives in the zone of the value holding it. A server that maps zones onto its own,
-such as CloudKit record zones, keeps every value and its links in the same one.
+References never cross zones: a reference lives in the zone of the value holding it. A server that maps zones onto
+its own, such as CloudKit record zones, keeps every value and its references in the same one.
 
 When the server learns that a zone is gone, it calls `delete(zone:)`. When the server lost a zone the app still has,
 such as after the user reset their data, it calls `rebase(zone:)`, so every value in it is sent again as new. The app's
@@ -194,7 +195,7 @@ struct NotesServer: SyncableServer {
 ```swift
     func sendChanges(from session: Database<NotesServer>.Session) async throws {
         let pending: [Database<NotesServer>.Snapshot] = try session.pending()
-        // Parents before children, so a note's folder exists before the note and both ends before their links.
+        // Parents before children, so a note's folder exists before the note and both ends before their references.
         // Removals go the other way, children first.
         let byType: [String: [Database<NotesServer>.Snapshot]] = Dictionary(grouping: pending, by: \.id.type)
         let order: [String] = ["Folder", "Note", "Tag", "Reference"]
@@ -248,17 +249,20 @@ A server built on an engine that schedules its own work, such as `CKSyncEngine`,
 - **Never call `sync()` or `refresh()` from inside the server.** Both wait for the server's own work to finish, so the
   call never returns.
 
-## Relationships
+## References and relationships
 
-The app never sees a link. It declares `@Reference` and `@References` properties, a context's `insert(_:into:at:)`,
-`remove(_:from:at:)` and `delete` write the links, and every fetch reads them back into those properties. A server sees
-the opposite side. A holder's JSON never contains its references, and every link is a snapshot of its own, of type
-`"Reference"`. Links are the one kind of snapshot whose meaning a server has to know, because they are where every
-relationship lives.
+The app never sees a reference as a value. It declares `@Reference` and `@References` properties, a context's
+`insert(_:into:at:)`, `remove(_:from:at:)` and `delete` add and remove references, and every fetch reads them back
+into those properties. A server sees the other side. A holder's JSON never contains its references, and every
+reference is a snapshot of its own, of type `"Reference"`. They are the one kind of snapshot whose meaning a server
+has to know, because every reference and every relationship lives in them.
 
-### A link
+A reference is **one-sided** when nothing on its target answers it, and **two-sided**, a **relationship**, when a
+property on the target answers it with `from:`. Both are stored the same way.
 
-These types make three links:
+### A reference snapshot
+
+These types make three references:
 
 ```swift
 struct Folder: Codable, Identifiable {
@@ -268,9 +272,9 @@ struct Folder: Codable, Identifiable {
 
 struct Note: Codable, Identifiable {
     var id: String
-    @Reference(from: \Folder.notes) var folder: Reference<Folder>?   // answers Folder.notes: one-to-many
-    @References var tags: References<Tag>                            // answered by Tag.notes: many-to-many
-    @References var related: References<Note>                        // answered by nothing: a pointer
+    @Reference(from: \Folder.notes) var folder: Reference<Folder>?   // answers Folder.notes: a one-to-many relationship
+    @References var tags: References<Tag>                            // answered by Tag.notes: a many-to-many relationship
+    @References var related: References<Note>                        // answered by nothing: one-sided
 }
 
 struct Tag: Codable, Identifiable {
@@ -280,7 +284,8 @@ struct Tag: Codable, Identifiable {
 ```
 
 Putting note `n1` in folder `f1`, tagging it `1` and relating it to `n2` stores the folder, the notes and the tag as
-`{"id":"f1"}`, `{"id":"n1"}`, `{"id":"n2"}` and `{"id":1}`, with no references in them, and these three link snapshots:
+`{"id":"f1"}`, `{"id":"n1"}`, `{"id":"n2"}` and `{"id":1}`, with no references in them, and these three reference
+snapshots:
 
 ```json
 {"id": "05DCC2FD-A08F-C4EB-F402-9BBB27585C96",
@@ -299,24 +304,24 @@ Putting note `n1` in folder `f1`, tagging it `1` and relating it to `n2` stores 
  "timestamp": "01A2517B-A624-74BC-9DAD-75F9A491B63E"}
 ```
 
-- **`source`** is the end whose property has no `from:`: the property another one answers, such as `Folder.notes`, or
-  a pointer, such as `Note.related`. `type` is its type's name, `path` its property, and `id` its `Identifiable.id`
-  as stored JSON text, so a `String` id reads `"\"f1\""` and an `Int` id reads `"1"`.
-- **`target`** is the value pointed at. Its `path` is the property that answers with `from:`, such as `Note.folder`.
-  A pointer's target has no `path`, since its type knows nothing of the link.
-- **`timestamp`** is when the link was made, a version 7 UUID that sorts by time. It orders the links on a to-many
-  side, oldest first, and it never changes.
-- **`id`** is derived from the source, then the target. The same link always has the same id, on every device, so
-  two devices tagging one note with one tag make one snapshot, not two. A property that is its own other side, such as
-  `@References(from: \Contact.self) var friends`, puts the end with the lesser id first, so either end makes the
-  same link. The snapshot's `Snapshot.ID` is that id, with type `"Reference"`, in the holder's zone.
+- **`source`** is the side whose property has no `from:`: the property another one answers, such as `Folder.notes`,
+  or a one-sided reference, such as `Note.related`. `type` is its type's name, `path` its property, and `id` its
+  `Identifiable.id` as stored JSON text, so a `String` id reads `"\"f1\""` and an `Int` id reads `"1"`.
+- **`target`** is the value referenced. In a relationship, its `path` is the property that answers with `from:`, such
+  as `Note.folder`. A one-sided reference's target has no `path`, since its type knows nothing of it.
+- **`timestamp`** is when the reference was added, a version 7 UUID that sorts by time. It orders the references on a
+  to-many side, oldest first, and it never changes.
+- **`id`** is derived from the source, then the target. The same reference always has the same id, on every device,
+  so two devices tagging one note with one tag make one snapshot, not two. A property that is its own other side, such
+  as `@References(from: \Contact.self) var friends`, puts the side with the lesser id first, so either side makes the
+  same reference. The snapshot's `Snapshot.ID` is that id, with type `"Reference"`, in the holder's zone.
 
-### What a link means
+### What a reference means
 
-A link stores no kind and no rule. The holders' schemas say both, as the database records them in `database.schemas`
-and hands them to a server whose `Schema` is `JSONSchema`. A server with its own `Schema` reads them from
-`JSONSchema(for:)` in its `schema(for:)`. Each reference appears under its property's name with an underscore, which
-is never a key in the JSON:
+A reference snapshot stores no kind and no rule. The holders' schemas say both, as the database records them in
+`database.schemas` and hands them to a server whose `Schema` is `JSONSchema`. A server with its own `Schema` reads them
+from `JSONSchema(for:)` in its `schema(for:)`. Each reference property appears under its name with an underscore,
+which is never a key in the JSON:
 
 ```json
 "_folder":  {"type": "string", "x-reference": "Note.folder: Reference<Folder>?", "x-source": "notes"},
@@ -328,40 +333,45 @@ is never a key in the JSON:
 - **`x-source`** is on the side with `from:`, naming the property it answers, or `"self"`.
 - **`x-delete-rule`** is on the source side when it is `cascade` or `deny`, and absent for `nullify`.
 
-The two shapes make the kind. Many answered by one is one-to-many, one answered by one is one-to-one, and many
-answered by many is many-to-many. A reference nothing answers is a pointer. A server that builds fields from schemas
-must skip every `x-reference` property, since the value never holds it.
+Whenever a registered type has a reference property, the database also asks `schema(for:)` about the `Reference`
+type, so `session.schemas["Reference"]` holds its schema and a server can refuse references as the database opens. No
+registered type may be named `Reference`.
+
+A property with `x-source`, or one that another property names in its `x-source`, is a side of a relationship, and the
+two shapes make its kind. Many answered by one is one-to-many, one answered by one is one-to-one, and many answered by
+many is many-to-many. Any other reference property is one-sided. A server that builds fields from schemas must skip
+every `x-reference` property, since the value never holds it.
 
 ### What the database takes care of
 
-- **Each link merges on its own.** Two devices adding different tags to one note make two snapshots, so they never
-  conflict. Unlinking removes the link's snapshot.
-- **Links never cross zones.** A link lives in its holder's zone, with both ends.
-- **Delete rules run in the app.** A cascade reaches the server as ordinary removals of each value and each link, and
-  `nullify` as removals of the links. A server needs no rules of its own, and should add none, such as a service-side
-  cascade, since it would delete what the app never deleted.
-- **Fetched order doesn't matter.** A link may arrive before either end, or outlive one that another device deleted.
-  The database keeps it, and fetching a reference's targets leaves out any that are missing.
+- **Each reference merges on its own.** Two devices adding different tags to one note make two snapshots, so they
+  never conflict. Removing a reference removes its snapshot.
+- **References never cross zones.** A reference lives in its holder's zone, with both of its values.
+- **Delete rules run in the app.** A cascade reaches the server as ordinary removals of each value and each of their
+  references, and `nullify` as removals of the references. A server needs no rules of its own, and should add none,
+  such as a service-side cascade, since it would delete what the app never deleted.
+- **Fetched order doesn't matter.** A reference may arrive before either of its values, or outlive one that another
+  device deleted. The database keeps it, and fetching a reference's targets leaves out any that are missing.
 
-### Presenting links to a service
+### Presenting references to a service
 
-A server may sync links in either of two ways.
+A server may sync references in either of two ways.
 
-**Flattened**, each link snapshot as its own record or table row, such as a `Reference` record type. This is the
-simplest, it keeps per-link merging on the service, and it is what `CKRecordServer` does. A service with foreign keys
-needs both ends before a link, so send links after values and remove them before values.
+**Flattened**, each reference snapshot as its own record or table row, such as a `Reference` record type. This is the
+simplest, it keeps per-reference merging on the service, and it is what `CKRecordServer` does. A service with foreign
+keys needs both values before a reference, so send references after values and remove them before values.
 
 **Folded** into the records of the service's own design, such as a `folder` field on a note record or a `tags` list.
 Then:
 
-- **Round-trip each link exactly.** Keep each link's `id` and JSON, its `timestamp` included, inside the field, so a
-  fetch rebuilds the same snapshots. When the service drops a link from the field, call `delete(id:)` with its stored
-  id. The server never needs the database's rule for link ids.
-- **Send the holder whenever a link changes.** For each pending link, find every link of its holder with
-  `session.fetch("Reference", where:in:)` and send the holder's record with all of them. Then rebase each link snapshot
-  with the record's new tag.
-- **Merge lists yourself.** A folded to-many list gives up per-link merging on the service: two devices adding
-  different tags conflict on one record. Merge the two lists by link id before saving.
+- **Round-trip each reference exactly.** Keep each reference's `id` and JSON, its `timestamp` included, inside the
+  field, so a fetch rebuilds the same snapshots. When the service drops one from the field, call `delete(id:)` with
+  its stored id. The server never needs the database's rule for reference ids.
+- **Send the holder whenever one of its references changes.** For each pending reference, find every reference of its
+  holder with `session.fetch("Reference", where:in:)` and send the holder's record with all of them. Then rebase each
+  reference snapshot with the record's new tag.
+- **Merge lists yourself.** A folded to-many list gives up per-reference merging on the service: two devices adding
+  different tags conflict on one record. Merge the two lists by reference id before saving.
 
 ## Assets
 
@@ -414,7 +424,7 @@ the file belonged to another server is not deleted on this one, so it comes back
 - [ ] A server that reshapes snapshots gives them back with the same id and JSON.
 - [ ] Saves go parents first and removals children first, where the service needs an order.
 - [ ] `x-reference` properties never become server fields.
-- [ ] Links sync flattened, or folded with each link's id and JSON kept, so they round-trip exactly.
+- [ ] References sync flattened, or folded with each one's id and JSON kept, so they round-trip exactly.
 - [ ] The service has no delete rules of its own.
 - [ ] Asset files are uploaded and downloaded, and arrive as file URLs.
 - [ ] An engine-based server enqueues `session.pending()` as it starts.
@@ -429,7 +439,7 @@ hard parts of writing a server are the meanings above, not the API: rebasing as 
 and never changing how a zone encodes.
 
 Fixed since the first draft: undecodable zones are deleted only after a switch of servers, a type named `Reference`
-is refused, the links have a schema the server describes, and `session.fetch(_:where:in:)` lets a server join. Order
+is refused, references have a schema the server describes, and `session.fetch(_:where:in:)` lets a server join. Order
 and batching stay the server's, from `pending()`: its one cost is memory, since after a large switch it holds every
 value at once.
 
