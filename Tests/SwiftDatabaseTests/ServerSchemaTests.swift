@@ -41,7 +41,7 @@ struct ServerSchemaTests {
         let error = #expect(throws: DatabaseError.self) {
             try Database(for: [Note.self, Refused.self], server: NamingServer(), file: nil)
         }
-        #expect(error?.message.contains("Refused") == true)
+        #expect(error?.serverError is NamingServer.Refusal, "The server's own error, as it threw it.")
     }
 
     @Test func aClosedSessionHasNoSchemas() throws {

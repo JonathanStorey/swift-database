@@ -158,7 +158,8 @@ struct SyncTests {
     @Test func aFailedFetchKeepsEveryPageSavedBeforeIt() async throws {
         let server = PagedServer([[note("1")], [note("2")], [note("3")]], failingPage: 3)
         let database = try Database(for: [], server: server, file: nil)
-        await #expect(throws: PagedServer.Failure.self) { try await database.sync() }
+        let error = await #expect(throws: DatabaseError.self) { try await database.sync() }
+        #expect(error?.serverError is PagedServer.Failure, "The server's own error, kept as it threw it.")
         #expect(try database.token() == 2)
         #expect(try database.ids().count == 2)
     }
@@ -263,7 +264,8 @@ struct SyncTests {
         try await database.sync()
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         server.failing.withLock { $0 = true }
-        await #expect(throws: AccountServer.Failure.self) { try await database.sync() }
+        let error = await #expect(throws: DatabaseError.self) { try await database.sync() }
+        #expect(error?.serverError is AccountServer.Failure, "The server's own error, kept as it threw it.")
         #expect(server.fetches.withLock { $0 } == 1)
         #expect(try database.fetch(Note.self, id: "1") != nil)
     }

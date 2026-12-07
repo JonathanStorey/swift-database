@@ -444,7 +444,7 @@ struct ContextDeleteRuleTests {
         try context.insert(Song(id: 1), into: try make(Playlist.self, 1), at: \.songs)
         try context.save()
         let error = #expect(throws: DatabaseError.self) { try context.delete(Playlist.self, id: 1) }
-        #expect(error?.code == SQLITE_CONSTRAINT)
+        #expect(error?.deleteDeniedMessage != nil)
         #expect(!context.hasChanges)
         try context.delete(Song.self, id: 1)
         #expect(try context.fetch(Playlist.self, id: 1)?.songs.isEmpty == true)
@@ -459,7 +459,7 @@ struct ContextDeleteRuleTests {
         try context.insert(Page(id: 1), into: try make(Book.self, 1), at: \.pages)
         try context.save()
         let error = #expect(throws: DatabaseError.self) { try context.delete(Shelf.self, id: 1) }
-        #expect(error?.code == SQLITE_CONSTRAINT)
+        #expect(error?.deleteDeniedMessage != nil)
         #expect(!context.hasChanges)
         #expect(try context.fetch(Book.self, id: 1)?.shelf?.id == 1)
     }

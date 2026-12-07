@@ -97,9 +97,11 @@ struct CoalescingTests {
         let others = (1...3).map { _ in Task { try await database.sync() } }
         try await Task.sleep(for: .milliseconds(200))
         server.open()
-        await #expect(throws: SlowServer.Failure.self) { try await first.value }
+        let error = await #expect(throws: DatabaseError.self) { try await first.value }
+        #expect(error?.serverError is SlowServer.Failure, "The server's own error, kept as it threw it.")
         for other in others {
-            await #expect(throws: SlowServer.Failure.self) { try await other.value }
+            let error = await #expect(throws: DatabaseError.self) { try await other.value }
+            #expect(error?.serverError is SlowServer.Failure, "The server's own error, kept as it threw it.")
         }
         #expect(server.count("fetch") == 2)
     }
@@ -108,8 +110,10 @@ struct CoalescingTests {
         let server = SlowServer(fails: true)
         server.open()
         let database = try Database(for: [], server: server, file: nil)
-        await #expect(throws: SlowServer.Failure.self) { try await database.sync() }
-        await #expect(throws: SlowServer.Failure.self) { try await database.sync() }
+        let error = await #expect(throws: DatabaseError.self) { try await database.sync() }
+        #expect(error?.serverError is SlowServer.Failure, "The server's own error, kept as it threw it.")
+        let again = await #expect(throws: DatabaseError.self) { try await database.sync() }
+        #expect(again?.serverError is SlowServer.Failure, "The server's own error, kept as it threw it.")
         #expect(server.count("fetch") == 2)
         #expect(database.runs.withLock { $0.running == nil && $0.queued == nil })
     }

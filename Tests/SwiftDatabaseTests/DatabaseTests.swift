@@ -23,15 +23,18 @@ struct DatabaseTests {
         let error = #expect(throws: DatabaseError.self) {
             try database.execute("NOT VALID SQL")
         }
-        #expect(error?.code == SQLITE_ERROR)
-        #expect(error?.message.isEmpty == false)
+        guard case .table(SQLITE_ERROR, let message)? = error else {
+            Issue.record("Expected a table error, got \(String(describing: error)).")
+            return
+        }
+        #expect(!message.isEmpty)
     }
 
     @Test func reportsOpenErrors() {
         let error = #expect(throws: DatabaseError.self) {
             try LocalDatabase(for: [], file: URL(filePath: "/dev/null/Database.sqlite"))
         }
-        #expect(error?.code == SQLITE_CANTOPEN)
+        #expect(error?.tableCode == SQLITE_CANTOPEN)
     }
 
     @Test func defaultsToAFileNamedForTheServer() {
@@ -53,8 +56,7 @@ struct DatabaseTests {
         let error = #expect(throws: DatabaseError.self) {
             try LocalDatabase(for: [V1.Item.self, V2.Item.self], file: nil)
         }
-        #expect(error?.code == SQLITE_MISUSE)
-        #expect(error?.message.hasSuffix("V1.Item and SwiftDatabaseTests.V2.Item are both named Item.") == true, "\(String(describing: error))")
+        #expect(error?.schemaMessage?.hasSuffix("V1.Item and SwiftDatabaseTests.V2.Item are both named Item.") == true, "\(String(describing: error))")
     }
 
     @Test func oneTypeRegisteredTwiceOpens() throws {

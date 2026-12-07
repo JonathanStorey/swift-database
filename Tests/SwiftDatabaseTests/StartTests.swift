@@ -1,3 +1,4 @@
+import CSQLite
 import Foundation
 @testable import SwiftDatabase
 import Synchronization
@@ -42,12 +43,24 @@ struct StartTests {
         #expect(server.fetches.withLock { $0 } == 2)
     }
 
+    @Test func aDatabaseErrorFromTheServerIsKeptAsItIs() async throws {
+        struct Closed: SyncableServer {
+            typealias Zone = String?
+            func start(session: Database<Closed>.Session) async throws { throw DatabaseError.closed }
+        }
+        let database = try Database(for: [Note.self], server: Closed(), file: nil)
+        let error = await #expect(throws: DatabaseError.self) { try await database.sync() }
+        #expect(error?.tableCode == SQLITE_MISUSE, "Not wrapped as the server's error.")
+    }
+
     @Test func aFailedStartIsTriedAgainAndStopsTheSync() async throws {
         let server = StartingServer()
         server.failing.withLock { $0 = true }
         let database = try Database(for: [Note.self], server: server, file: nil)
-        await #expect(throws: StartingServer.Failure.self) { try await database.start() }
-        await #expect(throws: StartingServer.Failure.self) { try await database.sync() }
+        let error = await #expect(throws: DatabaseError.self) { try await database.start() }
+        #expect(error?.serverError is StartingServer.Failure, "The server's own error, kept as it threw it.")
+        let again = await #expect(throws: DatabaseError.self) { try await database.sync() }
+        #expect(again?.serverError is StartingServer.Failure, "The server's own error, kept as it threw it.")
         #expect(server.fetches.withLock { $0 } == 0)
         server.failing.withLock { $0 = false }
         try await database.sync()

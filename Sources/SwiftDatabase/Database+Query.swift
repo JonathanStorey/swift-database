@@ -8,12 +8,12 @@ extension Database {
     /// The filter runs in SQLite, reading each value as `fetch` decodes it: a non-optional `Bool`, number or `String`
     /// missing from an older version's JSON reads as `false`, `0` or `""`, and text compares as Swift's `String` does.
     ///
-    /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when part of `filter` has no SQL form, such as a key holding `"`.
+    /// - Throws: `DatabaseError.table` with `SQLITE_MISUSE` when part of `filter` has no SQL form, such as a key holding `"`.
     func rows(of type: String, where filter: JSONFilter, in zone: Server.Zone) throws(Error) -> [Row] {
         var arguments: [(any Sendable)?] = []
         // Qualified, since inside `json_each` a bare `value` names the element's own column.
         guard let condition: String = filter.sql(on: #""values".value"#, schema: schemas[type], arguments: &arguments) else {
-            throw Error(code: SQLITE_MISUSE, message: "\(filter) has no SQL form.")
+            throw .table(code: SQLITE_MISUSE, message: "\(filter) has no SQL form.")
         }
         let (zoneCondition, zoneArguments) = Self.condition(for: zone)
         // The type is written out, not bound, so a partial index on one type, such as the links' own, applies.
@@ -60,7 +60,7 @@ extension Database {
         guard !isExact else { return values }
         if !isFiltered, let predicate {
             do { values = try values.filter { try predicate.evaluate($0) } } catch {
-                throw Error(code: SQLITE_ERROR, message: "\(predicate) failed: \(error)")
+                throw .predicate(error)
             }
         }
         if !isSorted { values = values.sorted(using: sortBy) }

@@ -98,7 +98,7 @@ extension Database {
         /// try context.delete(Folder.self, id: id)   // its notes cascade, and every link of each goes
         /// ```
         ///
-        /// - Throws: `DatabaseError` with `SQLITE_CONSTRAINT`, changing nothing, when a `.deny` property of any value
+        /// - Throws: `DatabaseError.deleteDenied`, changing nothing, when a `.deny` property of any value
         ///   the deletion reaches still holds a target.
         @discardableResult
         public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
@@ -120,7 +120,7 @@ extension Database {
                     case .nullify:
                         break
                     case .deny:
-                        throw Error(code: SQLITE_CONSTRAINT, message: "\(near.name) still holds \(far.type) \(far.id), so \(near.type) \(current.id.text) cannot be deleted.")
+                        throw .deleteDenied("\(near.name) still holds \(far.type) \(far.id), so \(near.type) \(current.id.text) cannot be deleted.")
                     case .cascade:
                         guard let id = JSONRepresentation(text: far.id) else { continue }
                         let target = Row.ID(type: far.type, id: id, zone: zone)
@@ -207,8 +207,9 @@ extension Database {
         ///     .refreshable { try? await context.refresh() }
         /// ```
         ///
-        /// - Throws: Whatever `Database.sync()` throws, such as the server's own error when it cannot be reached.
-        public func refresh() async throws {
+        /// - Throws: What `Database.sync()` throws, such as `.server` with the server's own error when it cannot be
+        ///   reached.
+        public func refresh() async throws(Error) {
             try await database.sync()
             await withCheckedContinuation { (refresh: CheckedContinuation<Void, Never>) in
                 refreshes.append(refresh)
@@ -244,7 +245,7 @@ extension Database {
         /// folder. A link already there keeps its place, so order never shuffles. A source or target this context has
         /// no value for is inserted, so a new folder and a new note link in one call.
         ///
-        /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `keyPath` is not a `@References` property pointing at
+        /// - Throws: `DatabaseError.schema` when `keyPath` is not a `@References` property pointing at
         ///   `Target`, or links a value to itself through one property.
         public func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, into source: Source, at keyPath: KeyPath<Source, References<Target>>
@@ -415,7 +416,7 @@ extension Database {
                 do {
                     if try predicate?.evaluate(value) ?? true { values.append(value) }
                 } catch {
-                    throw Error(code: SQLITE_ERROR, message: "\(String(describing: predicate)) failed: \(error)")
+                    throw .predicate(error)
                 }
             }
             return values
@@ -451,7 +452,7 @@ extension Database {
         /// The property is found where `JSONRepresentation.Path(keyPath:)` finds it, such as `$._tags` for
         /// `\Note.tags`, and its pairing in `relationships`.
         ///
-        /// - Throws: `DatabaseError` with `SQLITE_MISUSE` when `keyPath` is not a relationship to `Target`, or the link
+        /// - Throws: `DatabaseError.schema` when `keyPath` is not a relationship to `Target`, or the link
         ///   would join a value to itself through one property.
         private func link<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, _ source: Source, at keyPath: PartialKeyPath<Source>
@@ -460,12 +461,12 @@ extension Database {
             let sourceType: String = String(describing: Source.self), targetType: String = String(describing: Target.self)
             guard let path = JSONRepresentation.Path(keyPath: keyPath), path.count == 1, case .key(let key)? = path.first, key.hasPrefix("_"),
                   let relationship = relationships["\(sourceType).\(key.dropFirst())"], relationship.target == targetType else {
-                throw Error(code: SQLITE_MISUSE, message: "\(keyPath) is not a @Reference or @References property pointing at \(targetType).")
+                throw .schema("\(keyPath) is not a @Reference or @References property pointing at \(targetType).")
             }
             let near = Relationship.Reference.Path(type: sourceType, path: String(key.dropFirst()), id: JSONRepresentation(identifier: source.id))
             let far = Relationship.Reference.Path(type: targetType, path: relationship.inverse, id: JSONRepresentation(identifier: target.id))
             guard near != far else {
-                throw Error(code: SQLITE_MISUSE, message: "\(near.name) cannot link a value to itself.")
+                throw .schema("\(near.name) cannot link a value to itself.")
             }
             let holdsMany: Bool = keyPath is KeyPath<Source, References<Target>>
             return (

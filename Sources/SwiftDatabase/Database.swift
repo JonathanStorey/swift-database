@@ -62,7 +62,10 @@ public final class Database<Server: SyncableServer>: Sendable {
         // Checked here, and paired again by each `Context`, so the database itself holds no relationships.
         _ = try schemas.relationships()
         olderSchemas = schemas.mapValues(\.allowingMissingKeys)
-        serverSchemas = try types.schemas(server.schema(for:))
+        // A type the server refuses is the server's error, kept as it threw it.
+        serverSchemas = try types.schemas { type in
+            do { return try server.schema(for: type) } catch { throw DatabaseError.server(error) }
+        }
         merges = types.merges()
         assetKeys = try schemas.assetKeys()
         assets = file.map { $0.deletingLastPathComponent().appending(path: $0.lastPathComponent + ".assets", directoryHint: .isDirectory) }
@@ -71,7 +74,7 @@ public final class Database<Server: SyncableServer>: Sendable {
         let path: String
         if let file {
             do { try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true) } catch {
-                throw Error(code: SQLITE_CANTOPEN, message: "\(error)")
+                throw .table(code: SQLITE_CANTOPEN, message: "\(error)")
             }
             path = file.path(percentEncoded: false)
         } else {
@@ -110,12 +113,27 @@ extension Database where Server == Local {
     }
 }
 
-/// An error reported by SQLite, or by the database using SQLite's result codes.
-public struct DatabaseError: Error {
-    /// The SQLite result code, such as `SQLITE_CANTOPEN`.
-    public let code: Int32
-    /// A description of the failure.
-    public let message: String
+/// Every error the package throws, by where it comes from, as `DecodingError` names its failures.
+///
+/// ```swift
+/// do { try context.delete(playlist) } catch .deleteDenied(let reason) { alert = reason }
+/// do { try await context.refresh() } catch .server(let error as CKError) where error.code == .networkUnavailable { … }
+/// ```
+public enum DatabaseError: Error {
+    /// The table failed: the file could not open, the disk is full, the file is corrupt. `code` is SQLite's result
+    /// code, such as `SQLITE_CANTOPEN`.
+    case table(code: Int32, message: String)
+    /// A registered type cannot be stored as declared, found as the database opens, such as relationships that do not
+    /// pair or two types with one name, or a key path a context cannot link through, such as one that is not a
+    /// `@Reference` or `@References` pointing at the target's type.
+    case schema(String)
+    /// A `.deny` property of a value the delete reached still holds a target, so nothing changed. The message names
+    /// the property and the target.
+    case deleteDenied(String)
+    /// `Predicate.evaluate` threw while a predicate ran in Swift, such as one reading past the end of an array.
+    case predicate(any Error)
+    /// The server failed, with its error as it threw it, such as a `CKError`, a `URLError` or a `CancellationError`.
+    case server(any Error)
 }
 
 extension Database {
@@ -186,12 +204,12 @@ extension Database {
 
 extension DatabaseError {
     /// The error a server's session throws once its database was released.
-    public static var closed: DatabaseError { DatabaseError(code: SQLITE_MISUSE, message: "The database was released.") }
+    public static var closed: DatabaseError { .table(code: SQLITE_MISUSE, message: "The database was released.") }
 
     /// Reads the message for `code` from `handle`, or SQLite's generic text when there is no connection.
     init(code: Int32, handle: OpaquePointer?) {
         let text: UnsafePointer<CChar>? = if let handle { sqlite3_errmsg(handle) } else { sqlite3_errstr(code) }
-        self.init(code: code, message: text.map { String(cString: $0) } ?? "")
+        self = .table(code: code, message: text.map { String(cString: $0) } ?? "")
     }
 }
 
@@ -215,16 +233,17 @@ private extension [any Codable.Type] {
     /// Each type's schema as `describe` gives it, keyed by type name.
     ///
     /// Two types with one name, such as `Library.Item` and `Store.Item`, throw, since their values would share a
-    /// schema and a server's record type. One type registered twice is the same type, so it does not.
+    /// schema and a server's record type. One type registered twice is the same type, so it does not. A
+    /// `DatabaseError` from `describe`, such as a server's refusal, is thrown as it is.
     func schemas<Schema>(_ describe: (any Codable.Type) throws -> Schema) throws(DatabaseError) -> [String: Schema] {
         var schemas: [String: Schema] = [:], fullNames: [String: String] = [:]
         for type in self {
             let name = String(describing: type), fullName = String(reflecting: type)
             if let other = fullNames.updateValue(fullName, forKey: name), other != fullName {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(other) and \(fullName) are both named \(name).")
+                throw .schema("\(other) and \(fullName) are both named \(name).")
             }
-            do { schemas[name] = try describe(type) } catch {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "Cannot describe \(type): \(error)")
+            do { schemas[name] = try describe(type) } catch let error as DatabaseError { throw error } catch {
+                throw .schema("Cannot describe \(type): \(error)")
             }
         }
         return schemas

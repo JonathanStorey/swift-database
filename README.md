@@ -202,8 +202,8 @@ try context.remove(tag, from: note, at: \.tags)        // both values stay
 try context.delete(folder)                             // and its notes, which cascade, and every link of each
 ```
 
-`delete` finds everything a cascade reaches before changing anything, and throws `SQLITE_CONSTRAINT`, changing nothing,
-when a `.deny` property still holds a target. A context follows its database: a draft nobody edited takes what another
+`delete` finds everything a cascade reaches before changing anything, and throws `DatabaseError.deleteDenied`,
+changing nothing, when a `.deny` property still holds a target. A context follows its database: a draft nobody edited takes what another
 device saved, an edit is merged onto it as `save()` would merge it, and the links of a value deleted elsewhere are
 deleted, since a sync never cascades. Its queries lay its drafts over the database's answer.
 

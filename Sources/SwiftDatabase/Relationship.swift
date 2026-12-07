@@ -254,7 +254,7 @@ extension [String: JSONSchema] {
     ///
     /// `isSource` says whether a link starts from this side: true unless it answers another property with `from:`.
     ///
-    /// - Throws: `DatabaseError` with `SQLITE_MISUSE` for a reference below a type's top level, which no link can name;
+    /// - Throws: `DatabaseError.schema` for a reference below a type's top level, which no link can name;
     ///   for a `from:` that is missing, answers another itself, targets another type or is answered twice; for
     ///   `cascade` unless the answer holds one; and for `deny` on a holder of one, unless it is a one-to-one.
     func relationships() throws(DatabaseError) -> [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule, isSource: Bool)] {
@@ -268,7 +268,7 @@ extension [String: JSONSchema] {
                     for case .keyword("reference", let values) in property.annotations {
                         let parts: [Substring] = values.first?.split(separator: ": ", maxSplits: 1) ?? []
                         guard parts.count == 2, parts[0].hasPrefix(type + ".") else {
-                            throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) has a reference it cannot describe: \(values).")
+                            throw .schema("\(type) has a reference it cannot describe: \(values).")
                         }
                         let name: String = String(parts[0].dropFirst(type.count + 1))
                         let declared: Substring = parts[1]
@@ -285,14 +285,14 @@ extension [String: JSONSchema] {
                         } else if declared.hasPrefix("Reference<") && declared.hasSuffix(">?") {
                             properties.append((type, name, String(declared.dropFirst(10).dropLast(2)), false, source, deleteRule))
                         } else {
-                            throw DatabaseError(code: SQLITE_MISUSE, message: "\(type).\(name) is a reference of an unknown shape: \(declared).")
+                            throw .schema("\(type).\(name) is a reference of an unknown shape: \(declared).")
                         }
                         count += 1
                     }
                 }
             }
             guard schema.json.count(of: "x-reference") == count else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) has a @Reference or @References below its top level. Only a top-level property can hold one.")
+                throw .schema("\(type) has a @Reference or @References below its top level. Only a top-level property can hold one.")
             }
         }
 
@@ -306,22 +306,22 @@ extension [String: JSONSchema] {
             let path: String = "\(property.holder).\(property.name)"
             if source == "self" {
                 guard property.target == property.holder else {
-                    throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) answers itself, but it points at \(property.target), not \(property.holder).")
+                    throw .schema("\(path) answers itself, but it points at \(property.target), not \(property.holder).")
                 }
                 continue
             }
             let named: String = "\(property.target).\(source)"
             guard let declaring = properties.first(where: { $0.holder == property.target && $0.name == source }) else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) answers \(named), but \(property.target) has no such reference.")
+                throw .schema("\(path) answers \(named), but \(property.target) has no such reference.")
             }
             guard declaring.source == nil else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) answers \(named), but \(named) answers another reference itself. Only a reference without from: can be answered.")
+                throw .schema("\(path) answers \(named), but \(named) answers another reference itself. Only a reference without from: can be answered.")
             }
             guard declaring.target == property.holder else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) answers \(named), but \(named) targets \(declaring.target), not \(property.holder).")
+                throw .schema("\(path) answers \(named), but \(named) targets \(declaring.target), not \(property.holder).")
             }
             if let other = answers[named] {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(named) is answered by both \(other.holder).\(other.name) and \(path). Only one property can answer it.")
+                throw .schema("\(named) is answered by both \(other.holder).\(other.name) and \(path). Only one property can answer it.")
             }
             answers[named] = (property.holder, property.name, property.isMany)
         }
@@ -352,11 +352,11 @@ extension [String: JSONSchema] {
             // its one target holds it alone.
             switch property.deleteRule {
             case .cascade where other == nil:
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) cascades, but nothing answers it, so each \(property.target) may belong to others. Only a reference whose answer holds one can cascade: answer it on \(property.target) with @Reference(from: \\\(property.holder).\(property.name)).")
+                throw .schema("\(path) cascades, but nothing answers it, so each \(property.target) may belong to others. Only a reference whose answer holds one can cascade: answer it on \(property.target) with @Reference(from: \\\(property.holder).\(property.name)).")
             case .cascade where other?.isMany == true:
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) cascades, but \(property.target).\(other!.name) holds many, so each \(property.target) may belong to others. Only a reference whose answer holds one can cascade.")
+                throw .schema("\(path) cascades, but \(property.target).\(other!.name) holds many, so each \(property.target) may belong to others. Only a reference whose answer holds one can cascade.")
             case .deny where !property.isMany && kind != .oneToOne:
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) denies, but it holds one \(property.target) that others may hold too. Only a reference holding many, or a one-to-one, can deny.")
+                throw .schema("\(path) denies, but it holds one \(property.target) that others may hold too. Only a reference holding many, or a one-to-one, can deny.")
             default:
                 break
             }

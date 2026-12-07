@@ -57,7 +57,7 @@ struct SessionTests {
         #expect(throws: DatabaseError.self) {
             try session.transaction { (batch) throws(DatabaseError) in
                 batch.merge(row: row("1", "A", tag: 1))
-                throw DatabaseError(code: 1, message: "stop")
+                throw DatabaseError.table(code: 1, message: "stop")
             }
         }
         #expect(try session.fetch(id: id("1")) == nil)
