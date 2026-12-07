@@ -286,7 +286,7 @@ the service: it sends samples of every registered type and reference through the
 change on the way, and throws `DatabaseError.validation` with a line for each one that came back different, such as
 `{"id":"n1","type":"Note"} ~ $.created: 786543210.1234567 → 786543210.123`. Nothing calls it on its own. A test calls
 `database.validate()`, and a server can call it from `start(session:)`, or check the entities a send really makes
-with `validate(_:against:session:)`.
+with `validate(_:against:using:)`.
 
 A `Session` is what a server sees of the database. The app never gets one. It hands over each value as a `Snapshot`,
 a value of any registered type as JSON with its address and tag, as SwiftData's `DefaultSnapshot` carries a model to a

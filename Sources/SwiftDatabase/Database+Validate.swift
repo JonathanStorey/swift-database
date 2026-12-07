@@ -94,7 +94,7 @@ extension Database {
     }
 
     /// Every way `snapshots` changed on their way into `entities`, as `server` decodes them, one line each, or none
-    /// when each comes back as it went, as `validate(_:against:session:)` describes.
+    /// when each comes back as it went, as `validate(_:against:using:)` describes.
     ///
     /// Each value is read as the app reads it, then encoded again with each set's elements in one order and each asset
     /// named for its bytes. A snapshot that does not come back, and one that comes back but was never sent, each have a

@@ -71,7 +71,7 @@ public protocol SyncableServer: Sendable {
     ///
     /// The default builds the samples from `session`'s schemas, with the values that most often change on the way,
     /// such as decomposed Unicode, `Int64.max` and dates below the millisecond, and a reference snapshot for each
-    /// reference, then checks them as `validate(_:against:session:)` does. Override it to check the server another way,
+    /// reference, then checks them as `validate(_:against:using:)` does. Override it to check the server another way,
     /// which replaces the default.
     ///
     /// Nothing calls it on its own. Call it from `start(session:)` to stop a server that disagrees, or from a test with
@@ -135,7 +135,7 @@ extension SyncableServer {
     ///
     /// ```swift
     /// let records: [CKRecord] = try encode(batch, using: session.schemas)
-    /// try validate(records, against: batch, session: session)
+    /// try validate(records, against: batch, using: session)
     /// ```
     ///
     /// It decodes every entity again and reads each value through its type, so a server may run it only while it is
@@ -143,7 +143,7 @@ extension SyncableServer {
     ///
     /// - Throws: `DatabaseError.validation`, with one line for each disagreement, such as
     ///   `{"id":"n1","type":"Note"} ~ $.created: 786543210.1234567 → 786543210.123`.
-    public func validate(_ entities: [Entity], against snapshots: [Database<Self>.Snapshot], session: Database<Self>.Session) throws(DatabaseError) {
+    public func validate(_ entities: [Entity], against snapshots: [Database<Self>.Snapshot], using session: Database<Self>.Session) throws(DatabaseError) {
         let lines: [String] = try session.open().disagreements(entities, against: snapshots, through: self)
         guard lines.isEmpty else { throw .validation(lines) }
     }
