@@ -78,7 +78,7 @@ struct RelationshipTests {
 
     struct Label: Codable, Identifiable {
         var id: Int
-        @References(to: Memo.self, deleteRule: .deny) var memos: References<Memo>
+        @References(to: Memo.self, deleteRule: .deleteOrphans) var memos: References<Memo>
     }
 
     struct Memo: Codable, Identifiable {
@@ -88,7 +88,7 @@ struct RelationshipTests {
 
     struct Playlist: Codable, Identifiable {
         var id: Int
-        @References(deleteRule: .deny) var songs: References<Song>
+        @References(deleteRule: .deleteOrphans) var songs: References<Song>
     }
 
     struct Song: Codable, Identifiable {
@@ -102,7 +102,7 @@ struct RelationshipTests {
 
     struct Record: Codable, Identifiable {
         var id: Int
-        @Reference(deleteRule: .deny) var disc: Reference<Disc>?
+        @Reference(deleteRule: .deleteOrphans) var disc: Reference<Disc>?
     }
 
     struct Disc: Codable, Identifiable {
@@ -266,9 +266,10 @@ struct RelationshipTests {
         #expect(try pairs([Poster.self, Frame.self]) == ["Poster.frame": "Frame poster oneToOne", "Frame.poster": "Poster frame oneToOne"])
     }
 
-    @Test func denyFitsAHolderOfMany() throws {
-        #expect(try pairs([Label.self, Memo.self])["Label.memos"] == "Memo labels manyToMany deny")
-        #expect(try pairs([Playlist.self, Song.self])["Playlist.songs"] == "Song nil toMany deny", "Even a one-sided reference.")
+    @Test func deleteOrphansFitsAnyReference() throws {
+        #expect(try pairs([Label.self, Memo.self])["Label.memos"] == "Memo labels manyToMany deleteOrphans")
+        #expect(try pairs([Playlist.self, Song.self])["Playlist.songs"] == "Song nil toMany deleteOrphans", "Even a one-sided reference.")
+        #expect(try pairs([Record.self, Disc.self])["Record.disc"] == "Disc records oneToMany deleteOrphans", "Even a holder of one.")
     }
 
     @Test func aSourceThatDoesNotAnswerFailsThePairing() {
@@ -292,16 +293,13 @@ struct RelationshipTests {
     @Test func aDeleteRuleThatDoesNotFitFailsThePairing() {
         let oneSided = refusal([Box.self, Song.self])
         #expect(oneSided?.schemaMessage != nil)
-        #expect(oneSided?.schemaMessage == "Box.songs cascades, but nothing answers it, so each Song may belong to others. Only a reference whose answer holds one can cascade: answer it on Song with @Reference(from: \\Box.songs).")
+        #expect(oneSided?.schemaMessage == "Box.songs cascades, but nothing answers it, so each Song may belong to others. Use .deleteOrphans to delete each Song nothing else refers to, or answer it on Song with @Reference(from: \\Box.songs).")
 
         let shared = refusal([Student.self, Course.self])
-        #expect(shared?.schemaMessage == "Student.courses cascades, but Course.students holds many, so each Course may belong to others. Only a reference whose answer holds one can cascade.")
+        #expect(shared?.schemaMessage == "Student.courses cascades, but Course.students holds many, so each Course may belong to others. Use .deleteOrphans to delete each Course nothing else refers to.")
 
         let parent = refusal([Page.self, Chapter.self])
-        #expect(parent?.schemaMessage == "Page.chapter cascades, but Chapter.pages holds many, so each Chapter may belong to others. Only a reference whose answer holds one can cascade.")
-
-        let one = refusal([Record.self, Disc.self])
-        #expect(one?.schemaMessage == "Record.disc denies, but it holds one Disc that others may hold too. Only a reference holding many, or a one-to-one, can deny.")
+        #expect(parent?.schemaMessage == "Page.chapter cascades, but Chapter.pages holds many, so each Chapter may belong to others. Use .deleteOrphans to delete each Chapter nothing else refers to.")
     }
 
     @Test func aReferenceBelowTheTopLevelFailsThePairing() {

@@ -69,7 +69,7 @@ struct ReferenceMacroTests {
                 final class Note {
                     public var folder: Reference<Folder>? {
                         get {
-                            _folder.references.first
+                            _folder.references.last
                         }
                     }
 
@@ -146,7 +146,7 @@ struct ReferenceMacroTests {
             struct Album {
                 var cover: Reference<Photo>? {
                     get {
-                        _cover.references.first
+                        _cover.references.last
                     }
                 }
 
@@ -185,7 +185,7 @@ struct ReferenceMacroTests {
             """
         for (attribute, message) in [
             ("@References(to: Folder.self)", "@References points at Tag, so its to: is Tag.self."),
-            ("@References(to: Tag.self, deleteRule: rule)", "@References's deleteRule is .nullify, .cascade or .deny."),
+            ("@References(to: Tag.self, deleteRule: rule)", "@References's deleteRule is .nullify, .cascade or .deleteOrphans."),
             ("@References(from: \\Folder.notes)", "@References's from: is a key path to a property of Tag, such as \\Tag.items, or \\Tag.self for its own other side."),
             ("@References(from: \\Tag.notes.first)", "@References's from: is a key path to a property of Tag, such as \\Tag.items, or \\Tag.self for its own other side."),
             ("@References(inverse: \\Tag.notes)", "@References takes no inverse:."),

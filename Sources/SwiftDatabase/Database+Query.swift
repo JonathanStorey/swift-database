@@ -1,5 +1,6 @@
 import CSQLite
 public import Foundation
+import Synchronization
 import Versioning
 
 extension Database {
@@ -109,25 +110,52 @@ extension Database {
     /// What decoding the value `id` needs in `userInfo` to fill its `@Reference` and `@References` properties: every
     /// saved reference touching it, and its id. Empty for a type without any.
     func referenceInfo(for id: Snapshot.ID) throws(Error) -> [CodingUserInfoKey: any Sendable] {
-        guard let schema = schemas[id.type], case .object(let properties, _) = schema else { return [:] }
-        // Each property's name, such as `tags` for the macro's `_tags`.
-        let names: [String] = properties.compactMap { property in
+        guard schemas[id.type]?.referenceNames.isEmpty == false else { return [:] }
+        return [.references: try references(of: id), .holder: id.id, .zone: JSONRepresentation(identifier: id.zone)]
+    }
+
+    /// Every saved reference touching the value `id`, through any of its `@Reference` and `@References` properties or
+    /// as the target of a one-sided reference.
+    func references(of id: Snapshot.ID) throws(Error) -> [Relationship.Reference] {
+        try connection.withLock { (connection) throws(Error) in try references(of: id, in: connection) }
+    }
+
+    /// Every saved reference touching the value `id`, as `references(of:)` reads them, through `connection`, such as
+    /// inside a write.
+    ///
+    /// Each end that can hold the value is matched exactly, which the `values_source` and `values_target` indexes
+    /// serve: one for each of its properties, such as `{"id":"\"n1\"","path":"tags","type":"Note"}`, and one without
+    /// a property for the target of a one-sided reference.
+    func references(of id: Snapshot.ID, in connection: borrowing Connection) throws(Error) -> [Relationship.Reference] {
+        var filter: JSONFilter = .comparison(["target"], .equal, JSONRepresentation(identifier: Relationship.Reference.Path(type: id.type, path: nil, id: id.id)))
+        for name in schemas[id.type]?.referenceNames ?? [] {
+            let end = JSONRepresentation(identifier: Relationship.Reference.Path(type: id.type, path: name, id: id.id))
+            filter = .or(filter, .or(.comparison(["source"], .equal, end), .comparison(["target"], .equal, end)))
+        }
+        let (zoneCondition, zoneArguments) = Self.condition(for: id.zone)
+        var arguments: [(any Sendable)?] = zoneArguments
+        guard let condition: String = filter.sql(on: #""values".value"#, schema: nil, arguments: &arguments) else { return [] }
+        // The type is written out, not bound, so the partial indexes on the references apply.
+        let sql: String = #"SELECT id, value FROM "values" WHERE id ->> '$.type' = 'Reference' AND \#(zoneCondition) AND value IS NOT NULL AND \#(condition)"#
+        var references: [Relationship.Reference] = []
+        for columns in try connection.execute(sql, arguments) {
+            guard let text = columns[1] as? String, let reference = try? JSONDecoder().decode(Relationship.Reference.self, from: Data(text.utf8)) else {
+                log("\(columns[0] as? String ?? "?") unreadable reference, left out")
+                continue
+            }
+            references.append(reference)
+        }
+        return references
+    }
+}
+
+extension JSONSchema {
+    /// The name of each top-level `@Reference` and `@References` property, such as `tags` for the macro's `_tags`.
+    var referenceNames: [String] {
+        guard case .object(let properties, _) = self else { return [] }
+        return properties.compactMap { property in
             property.value.annotations.contains { if case .keyword("reference", _) = $0 { true } else { false } } ? String(property.key.dropFirst()) : nil
         }
-        guard !names.isEmpty else { return [:] }
-        var references: [Relationship.Reference] = []
-        for name in names {
-            let holder = JSONRepresentation(identifier: Relationship.Reference.Path(type: id.type, path: name, id: id.id))
-            let filter: JSONFilter = .or(.comparison(["source"], .equal, holder), .comparison(["target"], .equal, holder))
-            for row in try rows(of: "Reference", where: filter, in: id.zone) {
-                guard let json = row.json, let reference = try? JSONDecoder().decode(Relationship.Reference.self, from: json) else {
-                    log("unreadable reference, left out", for: row.id)
-                    continue
-                }
-                references.append(reference)
-            }
-        }
-        return [.references: references, .holder: id.id, .zone: JSONRepresentation(identifier: id.zone)]
     }
 }
 

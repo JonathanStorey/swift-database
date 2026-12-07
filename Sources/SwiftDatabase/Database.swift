@@ -32,8 +32,9 @@ public final class Database<Server: SyncableServer>: Sendable {
     ///
     /// A metatype never changes, so sharing them is safe, though Swift cannot prove it for a protocol's metatypes.
     nonisolated(unsafe) let types: [String: any Codable.Type]
-    /// Each registered type's merge, keyed by type name. It knows the type's schema, its `Mergeable` values
-    /// and its `Identifiable` elements, so their choices apply to server saves.
+    /// Each registered type's merge, keyed by type name, and the reference rows' own, which keeps the later timestamp.
+    /// It knows the type's schema, its `Mergeable` values and its `Identifiable` elements, so their choices apply to
+    /// server saves.
     let merges: [String: DefaultMerge<JSONRepresentation>]
     /// The properties that hold an `@Asset` of each type that has any, keyed by type name.
     let assetKeys: [String: Set<String>]
@@ -87,7 +88,7 @@ public final class Database<Server: SyncableServer>: Sendable {
             do { return try server.schema(for: type) } catch { throw DatabaseError.server(error) }
         }
         self.types = Dictionary(synced.map { (String(describing: $0), $0) }, uniquingKeysWith: { first, _ in first })
-        merges = types.merges()
+        merges = synced.merges()
         assetKeys = try schemas.assetKeys()
         assets = file.map { $0.deletingLastPathComponent().appending(path: $0.lastPathComponent + ".assets", directoryHint: .isDirectory) }
             ?? URL.temporaryDirectory.appending(path: UUID().uuidString + ".assets", directoryHint: .isDirectory)
@@ -133,7 +134,7 @@ extension Database where Server == Local {
 /// Every error the package throws, by where it comes from, as `DecodingError` names its failures.
 ///
 /// ```swift
-/// do { try context.delete(playlist) } catch .deleteDenied(let reason) { alert = reason }
+/// do { notes = try context.fetch(Note.self, where: predicate) } catch .predicate(let error) { alert = error.localizedDescription }
 /// do { try await context.refresh() } catch .server(let error as CKError) where error.code == .networkUnavailable { … }
 /// ```
 public enum DatabaseError: Error {
@@ -144,9 +145,6 @@ public enum DatabaseError: Error {
     /// pair or two types with one name, or a key path a context cannot reference through, such as one that is not a
     /// `@Reference` or `@References` pointing at the target's type.
     case schema(String)
-    /// A `.deny` property of a value the delete reached still holds a target, so nothing changed. The message names
-    /// the property and the target.
-    case deleteDenied(String)
     /// `Predicate.evaluate` threw while a predicate ran in Swift, such as one reading past the end of an array.
     case predicate(any Error)
     /// The server failed, with its error as it threw it, such as a `CKError`, a `URLError` or a `CancellationError`.
@@ -161,11 +159,11 @@ public enum DatabaseError: Error {
 
 extension DatabaseError: LocalizedError {
     /// The message each case carries, so `localizedDescription` and SwiftUI's `alert(isPresented:error:actions:)` show
-    /// it, such as the `.deleteDenied` reason.
+    /// it, such as the `.schema` reason.
     public var errorDescription: String? {
         switch self {
         case .table(let code, let message): "SQLite error \(code): \(message)"
-        case .schema(let message), .deleteDenied(let message): message
+        case .schema(let message): message
         case .predicate(let error), .server(let error): error.localizedDescription
         case .validation(let lines): lines.joined(separator: "\n")
         case .closed: "The database was released."

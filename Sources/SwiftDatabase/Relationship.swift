@@ -35,8 +35,8 @@ public import Versioning
 /// target knows nothing of it.
 ///
 /// `deleteRule` says what deleting the holder does, and only a side without `from:` has one. The pairing checks it:
-/// `.cascade` needs an answer that holds one, so that each target belongs to this holder alone, and `.deny` needs a
-/// holder that holds many, or a one-to-one.
+/// `.cascade` needs an answer that holds one, so that each target belongs to this holder alone. A target others may
+/// hold too, such as a tag, takes `.deleteOrphans`, which any reference can have.
 ///
 /// The macro stores the property privately as `_cover`, whose type carries the reference, so it survives decoding and
 /// the holder's schema records it under `_cover`, such as `{"x-reference": "Album.cover: Reference<Photo>?"}`, with
@@ -91,21 +91,28 @@ public macro References<Root>(from inverse: PartialKeyPath<Root>) =
 /// The types `@Reference` and `@References` use.
 public enum Relationship {
 
-    /// What deleting a value does to the values its relationship points at, named as SwiftData names it.
+    /// What deleting a value does to the values its reference points at. `.nullify` and `.cascade` mean what they
+    /// mean in SwiftData.
     public enum DeleteRule: String, Hashable, Sendable {
         /// The references are deleted, so the targets simply lose their reference back. The default, and what happens
         /// to every reference of a deleted value anyway.
         case nullify
-        /// The references and the targets are deleted, and each target's own rules follow.
+        /// The references and the targets are deleted, and each target's own rules follow. Only a reference whose
+        /// answer holds one can cascade, so that each target belongs to this holder alone.
         case cascade
-        /// The holder cannot be deleted while the relationship holds any target.
-        case deny
+        /// The references are deleted, then each target nothing else refers to is deleted too, by its own rules, as
+        /// Hibernate's `orphanRemoval` does. A target another value still holds, through any property, stays.
+        ///
+        /// A relationship counts from either side, so a tag stays while any note holds it, and while a property of
+        /// its own answers a value that stays. A one-sided reference counts only for its target: a value's own
+        /// one-sided references never keep it.
+        case deleteOrphans
     }
 }
 
 extension Relationship {
     /// The kind of relationship a property belongs to, from the shapes of its two sides.
-    enum Kind: String, Sendable {
+    public enum Kind: String, Hashable, Sendable {
         /// A `@Reference` nothing answers: it points at one value, and the far side knows nothing of it.
         case toOne
         /// A `@References` nothing answers: it points at many values, and the far side knows nothing of them.
@@ -117,6 +124,11 @@ extension Relationship {
         /// Each side holds many values.
         case manyToMany
     }
+
+    /// One property paired with its other side, as `[String: JSONSchema].relationships()` pairs it: the type it points
+    /// at, the property there that is its other side, if any, the kind of relationship, what deleting the holder does,
+    /// whether its references start from this side, and whether it holds many values.
+    typealias Pairing = (target: String, inverse: String?, kind: Kind, deleteRule: DeleteRule, isSource: Bool, isMany: Bool)
 }
 
 /// A property as `@Reference` or `@References` describes it, in a type the macro writes for each
@@ -256,11 +268,12 @@ extension [String: JSONSchema] {
     /// other side. A reference nothing answers is a one-sided reference, `toOne` or `toMany`, with no inverse.
     ///
     /// `isSource` says whether a reference starts from this side: true unless it answers another property with `from:`.
+    /// `isMany` says whether it is a `@References`.
     ///
     /// - Throws: `DatabaseError.schema` for a reference below a type's top level, which no reference can name;
-    ///   for a `from:` that is missing, answers another itself, targets another type or is answered twice; for
-    ///   `cascade` unless the answer holds one; and for `deny` on a holder of one, unless it is a one-to-one.
-    func relationships() throws(DatabaseError) -> [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule, isSource: Bool)] {
+    ///   for a `from:` that is missing, answers another itself, targets another type or is answered twice; and for
+    ///   `cascade` unless the answer holds one.
+    func relationships() throws(DatabaseError) -> [String: Relationship.Pairing] {
         // Every top-level reference, read from its `x-reference`, such as "Note.tags: References<Tag>", its `x-source`
         // on an answering side, and its `x-delete-rule`.
         var properties: [(holder: String, name: String, target: String, isMany: Bool, source: String?, deleteRule: Relationship.DeleteRule)] = []
@@ -329,7 +342,7 @@ extension [String: JSONSchema] {
             answers[named] = (property.holder, property.name, property.isMany)
         }
 
-        var relationships: [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule, isSource: Bool)] = [:]
+        var relationships: [String: Relationship.Pairing] = [:]
         for property in properties {
             let path: String = "\(property.holder).\(property.name)"
             // The other side, if any, and whether it holds many.
@@ -351,19 +364,14 @@ extension [String: JSONSchema] {
             default: .oneToMany
             }
 
-            // Cascade only where each target belongs to this holder alone, deny only where the holder holds many or
-            // its one target holds it alone.
-            switch property.deleteRule {
-            case .cascade where other == nil:
-                throw .schema("\(path) cascades, but nothing answers it, so each \(property.target) may belong to others. Only a reference whose answer holds one can cascade: answer it on \(property.target) with @Reference(from: \\\(property.holder).\(property.name)).")
-            case .cascade where other?.isMany == true:
-                throw .schema("\(path) cascades, but \(property.target).\(other!.name) holds many, so each \(property.target) may belong to others. Only a reference whose answer holds one can cascade.")
-            case .deny where !property.isMany && kind != .oneToOne:
-                throw .schema("\(path) denies, but it holds one \(property.target) that others may hold too. Only a reference holding many, or a one-to-one, can deny.")
-            default:
-                break
+            // Cascade only where each target belongs to this holder alone. A shared target takes `deleteOrphans`.
+            if property.deleteRule == .cascade, other == nil {
+                throw .schema("\(path) cascades, but nothing answers it, so each \(property.target) may belong to others. Use .deleteOrphans to delete each \(property.target) nothing else refers to, or answer it on \(property.target) with @Reference(from: \\\(property.holder).\(property.name)).")
             }
-            relationships[path] = (property.target, other?.name, kind, property.deleteRule, property.source == nil || property.source == "self")
+            if property.deleteRule == .cascade, let other, other.isMany {
+                throw .schema("\(path) cascades, but \(property.target).\(other.name) holds many, so each \(property.target) may belong to others. Use .deleteOrphans to delete each \(property.target) nothing else refers to.")
+            }
+            relationships[path] = (property.target, other?.name, kind, property.deleteRule, property.source == nil || property.source == "self", property.isMany)
         }
         return relationships
     }

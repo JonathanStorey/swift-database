@@ -371,3 +371,115 @@ struct CloudTests {
         #expect(try device.pending().isEmpty)
     }
 }
+
+/// References between two devices syncing through one server: every device ends with the same references, and none
+/// outlives its value.
+struct CloudReferenceTests {
+    typealias Note = ReferenceTests.Note
+    typealias Tag = ReferenceTests.Tag
+    typealias Folder = ReferenceTests.Folder
+
+    /// A device whose values hold references.
+    private func device(_ cloud: FakeCloud) throws -> Database<FakeCloud> {
+        try Database(for: [Note.self, Tag.self, Folder.self], server: cloud, file: nil)
+    }
+
+    /// Every reference `device` saved, not counting removals waiting to be sent.
+    private func references(on device: Database<FakeCloud>) throws -> [Relationship.Reference] {
+        try device.text(#"SELECT value FROM "values" WHERE id ->> '$.type' = 'Reference' AND value IS NOT NULL"#)
+            .compactMap { $0[0] }
+            .map { try JSONDecoder().decode(Relationship.Reference.self, from: Data($0.utf8)) }
+    }
+
+    /// How many references the server holds.
+    private func references(on cloud: FakeCloud) -> Int {
+        cloud.state.withLock { $0.records.values.count { $0.id.type == "Reference" && $0.json != nil } }
+    }
+
+    @Test func aReferenceReachesTheOtherDevice() async throws {
+        let cloud = FakeCloud()
+        let (a, b) = (try device(cloud), try device(cloud))
+        try a.transaction { $0.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags) }
+        try await a.sync()
+        try await b.sync()
+        #expect(try b.fetch(Note.self, id: "n1")?.tags.map(\.id) == [1])
+    }
+
+    @Test func aTagAddedToANoteDeletedElsewhereGoesEverywhere() async throws {
+        let cloud = FakeCloud()
+        let (a, b) = (try device(cloud), try device(cloud))
+        try a.transaction { $0.insert(Note(id: "n1")) }
+        try await a.sync()
+        try await b.sync()
+        // Each works offline: a deletes the note while b tags it, and b's tag reaches the server first.
+        try a.transaction { $0.delete(Note.self, id: "n1") }
+        try b.transaction { $0.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags) }
+        try await b.sync()
+        try await a.sync()
+        try await b.sync()
+        #expect(try references(on: a).isEmpty, "a received the reference after deleting its note, and deleted it.")
+        #expect(try references(on: b).isEmpty)
+        #expect(references(on: cloud) == 0)
+        #expect(try a.fetch(Tag.self, id: 1) != nil && b.fetch(Tag.self, id: 1) != nil, "A sync never cascades.")
+    }
+
+    @Test func twoDevicesMovingANoteKeepTheLaterFolder() async throws {
+        let cloud = FakeCloud()
+        let (a, b) = (try device(cloud), try device(cloud))
+        try a.transaction { $0.insert(Note(id: "n1"), into: Folder(id: "f0"), at: \.notes) }
+        try await a.sync()
+        try await b.sync()
+        try a.transaction { $0.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes) }
+        try b.transaction { $0.insert(Note(id: "n1"), into: Folder(id: "f2"), at: \.notes) }
+        try await a.sync()
+        try await b.sync()
+        try await a.sync()
+        for device in [a, b] {
+            #expect(try device.fetch(Note.self, id: "n1")?.folder?.id == "f2")
+            #expect(try device.fetch(Folder.self, id: "f1")?.notes.isEmpty == true)
+            #expect(try references(on: device).count == 1)
+        }
+        #expect(references(on: cloud) == 1)
+    }
+
+    @Test func bothDevicesAddingOneTagKeepTheLaterPlace() async throws {
+        let cloud = FakeCloud()
+        let (a, b) = (try device(cloud), try device(cloud))
+        try a.transaction { $0.insert(Note(id: "n1")) }
+        try await a.sync()
+        try await b.sync()
+        // b tags the note first, then a adds another tag and the same one, later, and syncs first.
+        try b.transaction { $0.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags) }
+        try a.transaction { batch in
+            batch.insert(Tag(id: 2), into: Note(id: "n1"), at: \.tags)
+            batch.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        }
+        try await a.sync()
+        try await b.sync()
+        try await a.sync()
+        for device in [a, b] {
+            #expect(try device.fetch(Note.self, id: "n1")?.tags.map(\.id) == [2, 1])
+            #expect(try references(on: device).count == 2)
+        }
+        let versions: [Int] = cloud.state.withLock { $0.records.values.filter { $0.id.type == "Reference" }.map(\.version) }
+        #expect(versions == [1, 1], "b took the later place, so it sent nothing more.")
+    }
+
+    @Test func aMovedTagReachesTheOtherDevice() async throws {
+        let cloud = FakeCloud()
+        let (a, b) = (try device(cloud), try device(cloud))
+        try a.transaction { batch in
+            for id in [1, 2, 3] { batch.insert(Tag(id: id), into: Note(id: "n1"), at: \.tags) }
+        }
+        try await a.sync()
+        try await b.sync()
+        try a.transaction { batch in
+            batch.remove(Tag(id: 1), from: Note(id: "n1"), at: \.tags)
+            batch.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        }
+        try await a.sync()
+        try await b.sync()
+        #expect(try b.fetch(Note.self, id: "n1")?.tags.map(\.id) == [2, 3, 1])
+        #expect(references(on: cloud) == 3, "Moved as one edit, not a deletion and a new reference.")
+    }
+}

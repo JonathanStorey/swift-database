@@ -103,3 +103,18 @@ extension Relationship.Reference {
         case id, source, target, timestamp
     }
 }
+
+/// Two versions of one reference differ only in when it was made, since its id is the checksum of its ends, so a
+/// conflict keeps the later one. Its timestamp is its place on a to-many side, so the place it was last given wins, as
+/// when the app moves a reference by removing it and adding it again. A version only one side changed is that side's.
+extension Relationship.Reference: Mergeable {
+    func merging(with theirs: Self, from base: Self) -> Self {
+        if theirs.timestamp == base.timestamp { return self }
+        if timestamp == base.timestamp { return theirs }
+        return merging(with: theirs)
+    }
+
+    func merging(with theirs: Self) -> Self {
+        theirs.timestamp > timestamp ? theirs : self
+    }
+}
