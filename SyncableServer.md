@@ -7,6 +7,50 @@ The two meet only through a `Database.Session`, which the app never sees.
 This guide explains what the database expects of a server, the parts that are easy to get wrong, and how a file moves
 from one server to another.
 
+## What the app writes, and what a server sees
+
+An app works with its own models, such as a `Note` and a `Tag`. It relates them with `@Reference` and `@References`
+properties, and adds and removes references through a context:
+
+```swift
+struct Note: Codable, Identifiable {
+    var id: String
+    var title: String
+    @References var tags: References<Tag>
+}
+
+try context.insert(tag, into: note, at: \.tags)
+```
+
+A server never sees those models. It sees **snapshots**, each one stored value as JSON with its address, in two
+kinds:
+
+- **A value snapshot** for each model, of the model's type, such as `"Note"`. Its JSON holds the model's stored
+  properties, `{"id": "n1", "title": "Groceries"}`, and never its references: `tags` is not in it.
+- **A reference snapshot** for each reference, of type `"Reference"`, which the database defines and the app never
+  declares or sees. Its JSON names the value holding the reference and the value it refers to,
+  `{"source": {"type": "Note", "path": "tags", "id": "\"n1\""}, "target": {"type": "Tag", …}, …}`. A note with three
+  tags is one value snapshot and three reference snapshots.
+
+So every relationship a server syncs lives only in reference snapshots. Whatever form the server gives them on its
+service, it must hand them back as reference snapshots, or the app loses them.
+[References and relationships](#references-and-relationships) describes them in full.
+
+## The round trip
+
+Everything a server does comes down to one promise: **every snapshot it sends comes back from a later fetch as the same
+snapshot.** The same `Snapshot.ID`, and JSON equal to what was sent, for value snapshots and reference snapshots
+alike.
+
+```text
+app models ─▶ snapshots ─▶ sendChanges ─▶ the service's own form ─▶ fetchChanges ─▶ the same snapshots ─▶ app models
+```
+
+The service's own form is the server's business: a `CKRecord` with fields, a SQL row, a document, a reference folded
+into a field of its holder's record. The database checks none of it. A lossy step, such as a date rounded to
+milliseconds, a key the service drops, or a relationship kept as a record field and never turned back into reference
+snapshots, is data the app loses on every device but the one that wrote it.
+
 ## The life of a server
 
 1. **`Database.init(for:server:file:)`** calls `schema(for:)` once for each registered type. A throw fails the open.
@@ -60,17 +104,17 @@ A server reads and writes `Database.Snapshot`s. A snapshot is one stored value o
 The server builds the `Snapshot.ID` of everything it fetches with `Snapshot.ID(type:id:zone:)`. The type name must be the one the
 app registered, which is a key of `session.schemas`.
 
-**References are snapshots too**, of type `"Reference"`, and the app never sees them as values.
-[References and relationships](#references-and-relationships) explains them, since a server must understand them to
-keep references and relationships intact.
+**Reference snapshots have the same shape**: type `"Reference"`, the reference's id, and JSON naming both of its
+values, as [What the app writes](#what-the-app-writes-and-what-a-server-sees) introduces.
 
 **Not every snapshot has a schema.** A newer app version's types reach an older one as snapshots whose type
 `session.schemas` does not know. A server must sync one it has no schema for as plain JSON, never drop it.
 
-**A server that reshapes snapshots must give them back exactly.** A server may store values however its service
-wants, such as a note's references folded into a `tags` field on the note's record. Whatever it stores must let it
-rebuild each snapshot it was sent, with the same `id` and JSON: a server folding references keeps each one's id and
-JSON in that field. Then it never needs the database's rules, such as how a reference's id is made.
+**A server that reshapes snapshots must give them back exactly**, as [The round trip](#the-round-trip) promises. A
+server may store values however its service wants, such as a note's references folded into a `tags` field on the
+note's record. Whatever it stores must let it rebuild each snapshot it was sent, with the same `id` and JSON: a server
+folding references keeps each one's id and JSON in that field. Then it never needs the database's rules, such as how
+a reference's id is made.
 
 **Joins read the database.** `session.fetch(_:where:in:)` returns the snapshots of one type in one zone that a
 `JSONFilter` accepts, as `CKQuery(recordType:predicate:)` finds records, such as every reference to or from a note:
@@ -181,6 +225,12 @@ struct NotesServer: SyncableServer {
     }
 }
 ```
+
+**Fetch hands back references as reference snapshots.** The database reads a relationship only from reference
+snapshots, never from a value's JSON. A server that keeps relationships its own way, such as a `CKRecord.Reference`
+field or a foreign key column, merges one reference snapshot for each reference it finds there, with the id and JSON
+it was sent, and calls `delete(id:)` for each one the service no longer has. A reference kept only as a field is
+invisible to the app.
 
 `merge(snapshot:)` does all the work of meeting local changes:
 
@@ -365,8 +415,8 @@ keys needs both values before a reference, so send references after values and r
 Then:
 
 - **Round-trip each reference exactly.** Keep each reference's `id` and JSON, its `timestamp` included, inside the
-  field, so a fetch rebuilds the same snapshots. When the service drops one from the field, call `delete(id:)` with
-  its stored id. The server never needs the database's rule for reference ids.
+  field. On every fetch of the holder's record, merge one reference snapshot for each entry, and call `delete(id:)`
+  with the stored id of each entry the service dropped. The server never needs the database's rule for reference ids.
 - **Send the holder whenever one of its references changes.** For each pending reference, find every reference of its
   holder with `session.fetch("Reference", where:in:)` and send the holder's record with all of them. Then rebase each
   reference snapshot with the record's new tag.
