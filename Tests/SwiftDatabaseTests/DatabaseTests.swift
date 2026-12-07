@@ -37,28 +37,28 @@ struct DatabaseTests {
         #expect(error?.tableCode == SQLITE_CANTOPEN)
     }
 
-    @Test func aTypeNamedLikeTheLinkRowsIsRefused() {
+    @Test func aTypeNamedReferenceIsRefused() {
         enum Mine { struct Reference: Codable, Identifiable { var id: String } }
         let error = #expect(throws: DatabaseError.self) {
             try LocalDatabase(for: [Mine.Reference.self], file: nil)
         }
-        #expect(error?.schemaMessage?.contains("link rows") == true)
+        #expect(error?.schemaMessage?.contains("reference rows") == true)
     }
 
-    @Test func theServerDescribesTheLinkRowsWheneverATypeHasAReference() throws {
+    @Test func theServerDescribesReferencesWheneverATypeHasOne() throws {
         struct Named: SyncableServer {
             typealias Schema = String
             func schema(for type: any Codable.Type) throws -> String { String(reflecting: type) }
         }
-        let linked = try Database(for: [ReferenceTests.Folder.self, ReferenceTests.Note.self, ReferenceTests.Tag.self], server: Named(), file: nil)
-        #expect(Database<Named>.Session(database: linked).schemas["Reference"] == "SwiftDatabase.Relationship.Reference")
-        #expect(linked.schemas["Reference"] == nil)
+        let referencing = try Database(for: [ReferenceTests.Folder.self, ReferenceTests.Note.self, ReferenceTests.Tag.self], server: Named(), file: nil)
+        #expect(Database<Named>.Session(database: referencing).schemas["Reference"] == "SwiftDatabase.Relationship.Reference")
+        #expect(referencing.schemas["Reference"] == nil)
         let plain = try Database(for: [Note.self], server: Named(), file: nil)
         #expect(Database<Named>.Session(database: plain).schemas.keys.sorted() == ["Note"])
     }
 
-    @Test func aServerRefusingTheLinkRowsFailsTheOpen() {
-        struct Unlinked: SyncableServer {
+    @Test func aServerRefusingReferencesFailsTheOpen() {
+        struct Unreferenced: SyncableServer {
             struct Refused: Error {}
             func schema(for type: any Codable.Type) throws -> JSONSchema {
                 guard String(describing: type) != "Reference" else { throw Refused() }
@@ -66,9 +66,9 @@ struct DatabaseTests {
             }
         }
         let error = #expect(throws: DatabaseError.self) {
-            try Database(for: [ReferenceTests.Folder.self, ReferenceTests.Note.self, ReferenceTests.Tag.self], server: Unlinked(), file: nil)
+            try Database(for: [ReferenceTests.Folder.self, ReferenceTests.Note.self, ReferenceTests.Tag.self], server: Unreferenced(), file: nil)
         }
-        #expect(error?.serverError is Unlinked.Refused)
+        #expect(error?.serverError is Unreferenced.Refused)
     }
 
     @Test func everyServerDefaultsToOneFile() {
@@ -104,7 +104,7 @@ struct DatabaseTests {
         #expect(try database.text(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#) == [["id"], ["value"], ["patch"], ["tag"], ["error"]])
         #expect(try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'values' AND sql IS NOT NULL ORDER BY name"#)
             == [["values_pending"], ["values_source"], ["values_target"], ["values_type"], ["values_zone"]])
-        #expect(try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'view'"#) == [["links"]])
+        #expect(try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'view'"#) == [["references"]])
     }
 
     @Test func queriesByTypeAndZoneUseTheirIndexes() throws {

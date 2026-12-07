@@ -24,8 +24,8 @@ extension Database {
         public let database: Database
         /// The zone every read and change goes to, such as the shared zone a view is showing.
         ///
-        /// Changing it keeps every draft, so `hasChanges`, `save()` and `rollback()` still cover the drafts of each zone
-        /// this context worked in. A view reading the context refreshes when it changes.
+        /// Changing it keeps every draft, so `hasChanges`, `save()` and `rollback()` still cover the drafts of each
+        /// zone this context worked in. A view reading the context refreshes when it changes.
         public var zone: Server.Zone
         /// Each `@Reference` and `@References` property paired with its other side, keyed by path, such as
         /// `"Note.tags"`.
@@ -88,14 +88,15 @@ extension Database {
             draft(of: T.self, id: value.id).ours = Snapshot(value, zone: zone).json.flatMap(JSONRepresentation.init(data:))
         }
 
-        /// Deletes the value of `type` with `id` from `zone` with every link touching it, follows each `.cascade`, and
-        /// returns the value as it was, or `nil` when there was none or `type` cannot read it.
+        /// Deletes the value of `type` with `id` from `zone` with every reference touching it, follows each `.cascade`,
+        /// and returns the value as it was, or `nil` when there was none or `type` cannot read it.
         ///
-        /// Every value the deletion reaches is found before anything changes. A link is deleted from either end, which
-        /// is what `.nullify` means, and a `.cascade` property deletes its targets the same way, each by its own rules.
+        /// Every value the deletion reaches is found before anything changes. A reference is deleted from either end,
+        /// which is what `.nullify` means, and a `.cascade` property deletes its targets the same way, each by its own
+        /// rules.
         ///
         /// ```swift
-        /// try context.delete(Folder.self, id: id)   // its notes cascade, and every link of each goes
+        /// try context.delete(Folder.self, id: id)   // its notes cascade, and every reference of each goes
         /// ```
         ///
         /// - Throws: `DatabaseError.deleteDenied`, changing nothing, when a `.deny` property of any value
@@ -104,18 +105,18 @@ extension Database {
         public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
             let value: T? = try fetch(type, id: id)
             let identifier = Snapshot.ID(type: String(describing: type), id: id, zone: zone)
-            // Each value to delete, in the order the cascade reaches it, and every link touching one, by id.
+            // Each value to delete, in the order the cascade reaches it, and every reference touching one, by id.
             var deleted: [Snapshot.ID] = [identifier]
-            var links: [UUID: Relationship.Reference] = [:]
+            var references: [UUID: Relationship.Reference] = [:]
             var index: Int = 0
             while index < deleted.count {
                 let current: Snapshot.ID = deleted[index]
                 index += 1
-                for link in try self.links(of: current) {
-                    links[link.id] = link
-                    let isSource: Bool = link.source.type == current.type && link.source.id == current.id.text
-                    let (near, far) = isSource ? (link.source, link.target) : (link.target, link.source)
-                    // A pointer's target has no property, so its end of the link only nullifies.
+                for reference in try self.references(of: current) {
+                    references[reference.id] = reference
+                    let isSource: Bool = reference.source.type == current.type && reference.source.id == current.id.text
+                    let (near, far) = isSource ? (reference.source, reference.target) : (reference.target, reference.source)
+                    // A one-sided reference's target has no property, so its side of the reference only nullifies.
                     switch near.path.flatMap({ relationships["\(near.type).\($0)"]?.deleteRule }) ?? .nullify {
                     case .nullify:
                         break
@@ -132,8 +133,8 @@ extension Database {
             for other in deleted.dropFirst() {
                 draft(for: other).ours = nil
             }
-            for link in links.values {
-                draft(for: Snapshot.ID(type: String(describing: Relationship.Reference.self), id: link.id, zone: zone)).ours = nil
+            for reference in references.values {
+                draft(for: Snapshot.ID(type: String(describing: Relationship.Reference.self), id: reference.id, zone: zone)).ours = nil
             }
             return value
         }
@@ -147,8 +148,8 @@ extension Database {
         /// The draft of the value of `type` with `id` in `zone`, or else its saved value, decoded as `Database.fetch`
         /// decodes it, or `nil` when it was deleted, there is none, or `type` cannot read it.
         ///
-        /// Each `@Reference` and `@References` property holds the value's links as this context has them, unsaved links
-        /// included.
+        /// Each `@Reference` and `@References` property holds the value's references as this context has them, unsaved
+        /// references included.
         public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
             try fetch(type, id: id, in: zone)
         }
@@ -156,8 +157,8 @@ extension Database {
         /// The value `reference` points at, as this context has it, or `nil` when `reference` is `nil` or its target
         /// was deleted.
         ///
-        /// It is read from the zone of the value holding `reference`, since links never cross zones, whatever `zone`
-        /// is now, or from `zone` for a reference that was not fetched.
+        /// It is read from the zone of the value holding `reference`, since references never cross zones, whatever
+        /// `zone` is now, or from `zone` for a reference that was not fetched.
         ///
         /// ```swift
         /// let folder: Folder? = try context.fetch(note.folder)
@@ -185,8 +186,8 @@ extension Database {
 
         /// `value` as this context has it now: its draft, else its saved value, or `nil` when it was deleted.
         ///
-        /// It reads and never writes, so a draft stays a draft, and `rollback()` is what drops one. It reads from `zone`,
-        /// since a value does not know the zone it came from.
+        /// It reads and never writes, so a draft stays a draft, and `rollback()` is what drops one. It reads from
+        /// `zone`, since a value does not know the zone it came from.
         ///
         /// ```swift
         /// note = try context.refresh(note) ?? note
@@ -199,8 +200,8 @@ extension Database {
         /// `.refreshable` wants.
         ///
         /// Drafts are neither saved nor dropped: each is rebased onto what arrived, as a change from elsewhere always
-        /// rebases it. A sync already running is joined. A database that never syncs, such as a `LocalDatabase`, returns
-        /// once the context has followed what was already committed.
+        /// rebases it. A sync already running is joined. A database that never syncs, such as a `LocalDatabase`,
+        /// returns once the context has followed what was already committed.
         ///
         /// ```swift
         /// List(notes) { … }
@@ -229,11 +230,11 @@ extension Database {
                 json = try database.rows(where: "id = ?", [identifier.text]).first?.json
             }
             guard let json else { return nil }
-            let found: [Relationship.Reference] = try links(of: identifier)
-            return database.decode(type, from: json, id: identifier, userInfo: [.links: found, .holder: identifier.id, .zone: JSONRepresentation(identifier: identifier.zone)])
+            let found: [Relationship.Reference] = try references(of: identifier)
+            return database.decode(type, from: json, id: identifier, userInfo: [.references: found, .holder: identifier.id, .zone: JSONRepresentation(identifier: identifier.zone)])
         }
 
-        /// Links `target` into the relationship at `keyPath` of `source`, from either side, as setting it in SwiftData
+        /// Adds `target` to the relationship at `keyPath` of `source`, from either side, as setting it in SwiftData
         /// does.
         ///
         /// ```swift
@@ -242,25 +243,25 @@ extension Database {
         /// ```
         ///
         /// A side holding one value holds only the new one, so adding a note to a folder takes it out of its old
-        /// folder. A link already there keeps its place, so order never shuffles. A source or target this context has
-        /// no value for is inserted, so a new folder and a new note link in one call.
+        /// folder. A reference already there keeps its place, so order never shuffles. A source or target this context
+        /// has no value for is inserted, so a new folder and a new note are related in one call.
         ///
         /// - Throws: `DatabaseError.schema` when `keyPath` is not a `@References` property pointing at
-        ///   `Target`, or links a value to itself through one property.
+        ///   `Target`, or relates a value to itself through one property.
         public func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, into source: Source, at keyPath: KeyPath<Source, References<Target>>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             try insert(target, into: source, at: keyPath as PartialKeyPath<Source>)
         }
 
-        /// Links `target` into the `@Reference` property at `keyPath` of `source`, replacing what it held.
+        /// Sets the `@Reference` property at `keyPath` of `source` to `target`, replacing what it held.
         public func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, into source: Source, at keyPath: KeyPath<Source, Reference<Target>?>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             try insert(target, into: source, at: keyPath as PartialKeyPath<Source>)
         }
 
-        /// Unlinks `target` from the `@References` property at `keyPath` of `source`. Both values stay.
+        /// Removes `target` from the `@References` property at `keyPath` of `source`. Both values stay.
         ///
         /// ```swift
         /// try context.remove(tag, from: note, at: \.tags)
@@ -268,22 +269,22 @@ extension Database {
         public func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, from source: Source, at keyPath: KeyPath<Source, References<Target>>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            draft(of: Relationship.Reference.self, id: try link(target, source, at: keyPath).link.id).ours = nil
+            draft(of: Relationship.Reference.self, id: try reference(target, source, at: keyPath).reference.id).ours = nil
         }
 
-        /// Unlinks `target` from the `@Reference` property at `keyPath` of `source`. Both values stay.
+        /// Removes `target` from the `@Reference` property at `keyPath` of `source`. Both values stay.
         public func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, from source: Source, at keyPath: KeyPath<Source, Reference<Target>?>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            draft(of: Relationship.Reference.self, id: try link(target, source, at: keyPath).link.id).ours = nil
+            draft(of: Relationship.Reference.self, id: try reference(target, source, at: keyPath).reference.id).ours = nil
         }
 
         /// The values of `type` in `zone` that `predicate` accepts, sorted by `sortBy`, past the first `offset`, and at
         /// most `limit` of them, as this context has them, as `ModelContext.fetch(_:)`.
         ///
         /// The answer is exactly what `Database.fetch` would give if every draft were saved: the database answers for
-        /// every value this context has not touched, and each drafted value, or value with a drafted link, is read from
-        /// the context and tested in Swift. A view reading it refreshes when a draft or the database changes.
+        /// every value this context has not touched, and each drafted value, or value with a drafted reference, is read
+        /// from the context and tested in Swift. A view reading it refreshes when a draft or the database changes.
         ///
         /// ```swift
         /// let notes: [Note] = try context.fetch(Note.self, where: #Predicate { !$0.isArchived }, sortBy: [SortDescriptor(\.title)])
@@ -343,7 +344,8 @@ extension Database {
             drafts = [:]
         }
 
-        /// Discards every draft, links included, so reads show the saved values again, as `ModelContext.rollback()`.
+        /// Discards every draft, references included, so reads show the saved values again, as
+        /// `ModelContext.rollback()`.
         ///
         /// ```swift
         /// Button("Cancel", role: .cancel) { context.rollback() }
@@ -355,13 +357,13 @@ extension Database {
         /// Brings this context up to date with `transaction`, which the database committed.
         ///
         /// Each draft of a changed value is rebased onto what is saved now: an untouched draft takes the saved value,
-        /// an edit is merged onto it as `save()` would merge it, and an edit of a value deleted elsewhere is kept, to be
-        /// saved as new. A value deleted by anyone leaves its links behind, since a sync never cascades, so this
-        /// context deletes them, as its own change to send, and drops any draft of them.
+        /// an edit is merged onto it as `save()` would merge it, and an edit of a value deleted elsewhere is kept, to
+        /// be saved as new. A value deleted by anyone leaves its references behind, since a sync never cascades, so
+        /// this context deletes them, as its own change to send, and drops any draft of them.
         func follow(_ transaction: Transaction) {
             revision += 1
-            let linkType: String = String(describing: Relationship.Reference.self)
-            var dangling: [(link: Relationship.Reference, zone: Server.Zone)] = []
+            let referenceType: String = String(describing: Relationship.Reference.self)
+            var dangling: [(reference: Relationship.Reference, zone: Server.Zone)] = []
             for id in transaction.ids {
                 guard let rows: [Snapshot] = try? database.rows(where: "id = ?", [id.text]) else { continue }
                 let saved: JSONRepresentation? = rows.first?.json.flatMap(JSONRepresentation.init(data:))
@@ -373,34 +375,35 @@ extension Database {
                     }
                     draft.base = saved
                 }
-                if saved == nil, id.type != linkType, let links: [Relationship.Reference] = try? self.links(of: id) {
-                    dangling += links.map { (link: $0, zone: id.zone) }
+                if saved == nil, id.type != referenceType, let references: [Relationship.Reference] = try? self.references(of: id) {
+                    dangling += references.map { (reference: $0, zone: id.zone) }
                 }
             }
             guard !dangling.isEmpty else { return }
-            for (link, zone) in dangling {
-                drafts[Snapshot.ID(type: linkType, id: link.id, zone: zone)] = nil
+            for (reference, zone) in dangling {
+                drafts[Snapshot.ID(type: referenceType, id: reference.id, zone: zone)] = nil
             }
             do {
                 try database.transaction { batch in
-                    for (link, zone) in dangling { batch.delete(link, in: zone) }
+                    for (reference, zone) in dangling { batch.delete(reference, in: zone) }
                 }
             } catch {
-                database.log("links of a deleted value not deleted: \(error)")
+                database.log("references of a deleted value not deleted: \(error)")
             }
         }
 
-        /// The ids of each value of type `name` in `zone` that this context drafted, or whose links it drafted, so a query
-        /// reads it here rather than in the database. Reading them observes the drafts and the database's revision.
+        /// The ids of each value of type `name` in `zone` that this context drafted, or whose references it drafted, so
+        /// a query reads it here rather than in the database. Reading them observes the drafts and the database's
+        /// revision.
         private func draftedIDs(of name: String) -> Set<Snapshot.ID> {
             _ = revision
-            let linkType: String = String(describing: Relationship.Reference.self)
+            let referenceType: String = String(describing: Relationship.Reference.self)
             var ids: Set<Snapshot.ID> = []
             for (id, draft) in drafts where id.zone == zone {
                 if id.type == name {
                     ids.insert(id)
-                } else if id.type == linkType, let link = (draft.ours ?? draft.base).flatMap({ try? $0.decode(Relationship.Reference.self) }) {
-                    for end in [link.source, link.target] where end.type == name {
+                } else if id.type == referenceType, let reference = (draft.ours ?? draft.base).flatMap({ try? $0.decode(Relationship.Reference.self) }) {
+                    for end in [reference.source, reference.target] where end.type == name {
                         if let value = JSONRepresentation(text: end.id) { ids.insert(Snapshot.ID(type: name, id: value, zone: zone)) }
                     }
                 }
@@ -422,41 +425,41 @@ extension Database {
             return values
         }
 
-        /// Links `target` into the relationship at `keyPath` of `source`, as the public overloads describe.
+        /// Adds `target` to the relationship at `keyPath` of `source`, as the public overloads describe.
         private func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, into source: Source, at keyPath: PartialKeyPath<Source>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            let found = try link(target, source, at: keyPath)
+            let found = try reference(target, source, at: keyPath)
             if try fetch(Source.self, id: source.id) == nil { insert(source) }
             if try fetch(Target.self, id: target.id) == nil { insert(target) }
-            let sourceLinks: [Relationship.Reference] = try links(of: Snapshot.ID(type: found.sourcePath.type, id: source.id, zone: zone))
-            // Linked already, so it keeps its timestamp and its place.
-            guard !sourceLinks.contains(where: { $0.id == found.link.id }) else { return }
+            let sourceReferences: [Relationship.Reference] = try references(of: Snapshot.ID(type: found.sourcePath.type, id: source.id, zone: zone))
+            // Added already, so it keeps its timestamp and its place.
+            guard !sourceReferences.contains(where: { $0.id == found.reference.id }) else { return }
             // Each side holding one value lets go of the one it held, such as the note's old folder.
             var replaced: [Relationship.Reference] = []
             if found.sourceHoldsOne {
-                replaced += sourceLinks.filter { $0.source == found.sourcePath || $0.target == found.sourcePath }
+                replaced += sourceReferences.filter { $0.source == found.sourcePath || $0.target == found.sourcePath }
             }
             if found.targetHoldsOne {
-                replaced += try links(of: Snapshot.ID(type: found.targetPath.type, id: target.id, zone: zone)).filter { $0.source == found.targetPath || $0.target == found.targetPath }
+                replaced += try references(of: Snapshot.ID(type: found.targetPath.type, id: target.id, zone: zone)).filter { $0.source == found.targetPath || $0.target == found.targetPath }
             }
             for old in replaced {
                 draft(of: Relationship.Reference.self, id: old.id).ours = nil
             }
-            insert(found.link)
+            insert(found.reference)
         }
 
-        /// The link joining `source` to `target` through the relationship at `keyPath`, from the side without `from:` to
-        /// the other, each end's path, and whether each side holds one value.
+        /// The reference joining `source` to `target` through the relationship at `keyPath`, from the side without
+        /// `from:` to the other, each end's path, and whether each side holds one value.
         ///
         /// The property is found where `JSONRepresentation.Path(keyPath:)` finds it, such as `$._tags` for
         /// `\Note.tags`, and its pairing in `relationships`.
         ///
-        /// - Throws: `DatabaseError.schema` when `keyPath` is not a relationship to `Target`, or the link
+        /// - Throws: `DatabaseError.schema` when `keyPath` is not a relationship to `Target`, or the reference
         ///   would join a value to itself through one property.
-        private func link<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+        private func reference<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, _ source: Source, at keyPath: PartialKeyPath<Source>
-        ) throws(Error) -> (link: Relationship.Reference, sourcePath: Relationship.Reference.Path, targetPath: Relationship.Reference.Path, sourceHoldsOne: Bool, targetHoldsOne: Bool)
+        ) throws(Error) -> (reference: Relationship.Reference, sourcePath: Relationship.Reference.Path, targetPath: Relationship.Reference.Path, sourceHoldsOne: Bool, targetHoldsOne: Bool)
         where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             let sourceType: String = String(describing: Source.self), targetType: String = String(describing: Target.self)
             guard let path = JSONRepresentation.Path(keyPath: keyPath), path.count == 1, case .key(let key)? = path.first, key.hasPrefix("_"),
@@ -466,11 +469,11 @@ extension Database {
             let near = Relationship.Reference.Path(type: sourceType, path: String(key.dropFirst()), id: JSONRepresentation(identifier: source.id))
             let far = Relationship.Reference.Path(type: targetType, path: relationship.inverse, id: JSONRepresentation(identifier: target.id))
             guard near != far else {
-                throw .schema("\(near.name) cannot link a value to itself.")
+                throw .schema("\(near.name) cannot relate a value to itself.")
             }
             let holdsMany: Bool = keyPath is KeyPath<Source, References<Target>>
             return (
-                link: relationship.isSource ? Relationship.Reference(source: near, target: far) : Relationship.Reference(source: far, target: near),
+                reference: relationship.isSource ? Relationship.Reference(source: near, target: far) : Relationship.Reference(source: far, target: near),
                 sourcePath: near,
                 targetPath: far,
                 sourceHoldsOne: !holdsMany,
@@ -478,23 +481,24 @@ extension Database {
             )
         }
 
-        /// Every link touching the value `id`, from its own properties or as a pointer's target: its saved links as its
-        /// drafted links change them.
-        func links(of id: Snapshot.ID) throws(Error) -> [Relationship.Reference] {
+        /// Every reference touching the value `id`, from its own properties or as a one-sided reference's target: its
+        /// saved references as its drafted references change them.
+        func references(of id: Snapshot.ID) throws(Error) -> [Relationship.Reference] {
             let type: String = String(describing: Relationship.Reference.self)
-            var saved: [Relationship.Reference] = try database.linkInfo(for: id)[.links] as? [Relationship.Reference] ?? []
-            // A pointer's target has no property naming the link, so it is found by the target's path alone.
+            var saved: [Relationship.Reference] = try database.referenceInfo(for: id)[.references] as? [Relationship.Reference] ?? []
+            // A one-sided reference's target has no property naming the reference, so it is found by the target's path
+            // alone.
             let pointed = JSONRepresentation(identifier: Relationship.Reference.Path(type: id.type, path: nil, id: id.id))
             for row in try database.rows(of: type, where: .comparison(["target"], .equal, pointed), in: id.zone) {
-                if let link = row.json.flatMap({ try? JSONDecoder().decode(Relationship.Reference.self, from: $0) }) { saved.append(link) }
+                if let reference = row.json.flatMap({ try? JSONDecoder().decode(Relationship.Reference.self, from: $0) }) { saved.append(reference) }
             }
-            var links: [Relationship.Reference] = saved.filter { drafts[Snapshot.ID(type: type, id: $0.id, zone: id.zone)] == nil }
+            var references: [Relationship.Reference] = saved.filter { drafts[Snapshot.ID(type: type, id: $0.id, zone: id.zone)] == nil }
             for (key, draft) in drafts where key.type == type && key.zone == id.zone {
-                guard let link = draft.ours.flatMap({ try? $0.decode(Relationship.Reference.self) }),
-                      [link.source, link.target].contains(where: { $0.type == id.type && $0.id == id.id.text }) else { continue }
-                links.append(link)
+                guard let reference = draft.ours.flatMap({ try? $0.decode(Relationship.Reference.self) }),
+                      [reference.source, reference.target].contains(where: { $0.type == id.type && $0.id == id.id.text }) else { continue }
+                references.append(reference)
             }
-            return links
+            return references
         }
 
         /// The draft of the value of `type` with `id` in `zone`, opened from its saved value as `type` decodes and

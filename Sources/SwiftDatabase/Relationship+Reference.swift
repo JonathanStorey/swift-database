@@ -2,34 +2,34 @@ import Foundation
 import Versioning
 
 extension Relationship {
-    /// One link between two values, stored as its own row.
+    /// One reference between two values, stored as its own row.
     ///
     /// The source is the value whose property is answered, or answers nothing, such as a folder's `notes`, and the
     /// target is the value it points at, with the property answering it with `from:`, such as a note's `folder`. A
-    /// target with no property is the far side of a pointer, which its type knows nothing of.
+    /// target with no property is the target of a one-sided reference, which its type knows nothing of.
     ///
     /// ```json
     /// {"id": "…", "source": {"type": "Folder", "path": "notes", "id": "\"f1\""},
     ///  "target": {"type": "Note", "path": "folder", "id": "\"n1\""}, "timestamp": "…"}
     /// ```
     ///
-    /// The id is the checksum of the source, then the target, so the same link always makes the same row. A path's
-    /// property is part of it, so a pointer from `Note.tags` to `Tag` and a relationship from `Note.tags` to
-    /// `Tag.notes` between the same two values are different rows. The timestamp is not part of it: it only orders
-    /// links on a to-many side, so links are appended and never reordered. The kind of relationship is not stored: the
-    /// schemas say it.
+    /// The id is the checksum of the source, then the target, so the same reference always makes the same row. A path's
+    /// property is part of it, so a one-sided reference from `Note.tags` to `Tag` and a relationship from `Note.tags`
+    /// to `Tag.notes` between the same two values are different rows. The timestamp is not part of it: it only orders
+    /// references on a to-many side, so references are appended and never reordered. The kind of relationship is not
+    /// stored: the schemas say it.
     ///
-    /// A property that is its own other side, such as `Contact.friends`, is both source and target, so its link puts
-    /// the lesser id first, and links from either end are the same row.
+    /// A property that is its own other side, such as `Contact.friends`, is both source and target, so its reference
+    /// puts the lesser id first, and references from either end are the same row.
     ///
     /// It is registered like any other type, so its schema and rows are named `Reference`. It is nested in
     /// ``Relationship`` so that its name does not clash with `Reference<Target>`, the value a property reads from it.
     struct Reference: Identifiable, Codable, Sendable {
-        /// One value in a link, and the property that holds it.
+        /// One value in a reference, and the property that holds it.
         struct Path: Codable, Hashable, Sendable {
             /// The value's type name, such as `"Note"`.
             let type: String
-            /// The property holding the link, such as `"tags"`, or `nil` when the type declares nothing for it.
+            /// The property holding the reference, such as `"tags"`, or `nil` when the type declares nothing for it.
             let path: String?
             /// The value's id as canonical JSON text, so a schema can record it and an index can match it exactly,
             /// whatever the key order of a composite id.
@@ -54,20 +54,20 @@ extension Relationship {
         let source: Path
         /// The value the source points at.
         let target: Path
-        /// When the link was made, which orders it among the links on a to-many side.
+        /// When the reference was made, which orders it among the references on a to-many side.
         let timestamp: Timestamp
 
-        /// The link from `source` to `target`, made at `timestamp`. Two ends of one property are put in order of their
-        /// ids.
+        /// The reference from `source` to `target`, made at `timestamp`. Two ends of one property are put in order of
+        /// their ids.
         ///
         /// - Precondition: `source` and `target` differ, and `source` has a property.
         init(source: Path, target: Path, timestamp: Timestamp = Timestamp()) {
-            precondition(source != target, "A link joins two different paths.")
-            precondition(source.path != nil, "A link's source has a property.")
+            precondition(source != target, "A reference joins two different paths.")
+            precondition(source.path != nil, "A reference's source has a property.")
             self.init(unchecked: source, target: target, timestamp: timestamp)
         }
 
-        /// The link from `source` to `target`, as ``init(source:target:timestamp:)`` makes it, without its checks.
+        /// The reference from `source` to `target`, as ``init(source:target:timestamp:)`` makes it, without its checks.
         private init(unchecked source: Path, target: Path, timestamp: Timestamp) {
             let isOneProperty: Bool = source.type == target.type && source.path == target.path
             (self.source, self.target) = isOneProperty && target.id < source.id ? (target, source) : (source, target)
@@ -90,8 +90,8 @@ extension Relationship.Reference {
     /// Reads the source and target and derives the id from them, so the id always matches its paths. The stored id is
     /// read only so the schema declares it.
     ///
-    /// The paths are not checked, since recording a schema decodes placeholders for both. Whoever reads a link checks
-    /// that it holds the value it reads from, as ``Reference`` does.
+    /// The paths are not checked, since recording a schema decodes placeholders for both. Whoever reads a reference
+    /// checks that it holds the value it reads from, as ``Reference`` does.
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         _ = try container.decode(UUID.self, forKey: .id)

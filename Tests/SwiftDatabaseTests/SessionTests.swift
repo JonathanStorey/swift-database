@@ -219,14 +219,14 @@ struct SessionTests {
     }
 }
 
-/// A server joining values with their links through `Session.fetch(_:where:in:)`.
+/// A server joining values with their references through `Session.fetch(_:where:in:)`.
 @MainActor
-struct SessionLinkTests {
+struct SessionReferenceTests {
     typealias Note = ReferenceTests.Note
     typealias Tag = ReferenceTests.Tag
     typealias Folder = ReferenceTests.Folder
 
-    @Test func aServerFindsEveryLinkOfAValue() throws {
+    @Test func aServerFindsEveryReferenceOfAValue() throws {
         let database = try LocalDatabase(for: [Note.self, Tag.self, Folder.self], file: nil)
         let context = LocalDatabase.Context(database)
         try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
@@ -235,9 +235,9 @@ struct SessionLinkTests {
         try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
         try context.save()
         let note: String = JSONRepresentation.string("n1").text
-        let links = try LocalDatabase.Session(database: database).fetch(
+        let references = try LocalDatabase.Session(database: database).fetch(
             "Reference", where: .or(.comparison(["source", "id"], .equal, .string(note)), .comparison(["target", "id"], .equal, .string(note))), in: nil)
-        #expect(links.count == 3)
-        #expect(Set(try links.map { try JSONDecoder().decode(Relationship.Reference.self, from: #require($0.json)).source.type }) == ["Note", "Folder"])
+        #expect(references.count == 3)
+        #expect(Set(try references.map { try JSONDecoder().decode(Relationship.Reference.self, from: #require($0.json)).source.type }) == ["Note", "Folder"])
     }
 }

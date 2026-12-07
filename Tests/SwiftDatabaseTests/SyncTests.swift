@@ -78,7 +78,7 @@ private final class AccountServer: SyncableServer {
     func sendChanges(from session: Database<AccountServer>.Session) async throws {}
 }
 
-/// A server that sends each `Link` with the title of the `Note` with the same id, read while sending.
+/// A server that sends each `Bookmark` with the title of the `Note` with the same id, read while sending.
 private final class RelationServer: SyncableServer {
     typealias Zone = String?
     typealias Identifier = Database<RelationServer>.Snapshot.ID
@@ -97,7 +97,7 @@ private final class RelationServer: SyncableServer {
 
     func sendChanges(from session: Database<RelationServer>.Session) async throws {
         let records = try session.pending().map { row in
-            guard row.id.type == "Link" else { return Record(row: row) }
+            guard row.id.type == "Bookmark" else { return Record(row: row) }
             let note = try session.fetch(id: Identifier(type: "Note", id: row.id.id, zone: row.id.zone))?.json
                 .flatMap { try? JSONDecoder().decode(Note.self, from: $0) }
             return Record(row: row, related: note?.title)
@@ -110,7 +110,7 @@ private final class RelationServer: SyncableServer {
 }
 
 /// A value that points at the `Note` with the same id.
-private struct Link: Codable, Identifiable {
+private struct Bookmark: Codable, Identifiable {
     var id: String
 }
 
@@ -274,12 +274,12 @@ struct SyncTests {
 
     @Test func aServerReadsOtherStoredValuesWhileSending() async throws {
         let server = RelationServer()
-        let database = try Database(for: [Note.self, Link.self], server: server, file: nil)
+        let database = try Database(for: [Note.self, Bookmark.self], server: server, file: nil)
         try database.transaction { $0.insert(Note(id: "groceries", title: "Milk and eggs"), in: "home") }
-        try database.transaction { $0.insert(Link(id: "groceries"), in: "home") }
+        try database.transaction { $0.insert(Bookmark(id: "groceries"), in: "home") }
         try await database.sync()
-        let link = try #require(server.sent.withLock { $0 }.first { $0.row.id.type == "Link" })
-        #expect(link.related == "Milk and eggs")
+        let bookmark = try #require(server.sent.withLock { $0 }.first { $0.row.id.type == "Bookmark" })
+        #expect(bookmark.related == "Milk and eggs")
         #expect(try database.pending().isEmpty)
     }
 }

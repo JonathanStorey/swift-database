@@ -8,7 +8,8 @@ extension Database {
     /// The filter runs in SQLite, reading each value as `fetch` decodes it: a non-optional `Bool`, number or `String`
     /// missing from an older version's JSON reads as `false`, `0` or `""`, and text compares as Swift's `String` does.
     ///
-    /// - Throws: `DatabaseError.table` with `SQLITE_MISUSE` when part of `filter` has no SQL form, such as a key holding `"`.
+    /// - Throws: `DatabaseError.table` with `SQLITE_MISUSE` when part of `filter` has no SQL form, such as a key
+    ///   holding `"`.
     func rows(of type: String, where filter: JSONFilter, in zone: Server.Zone) throws(Error) -> [Snapshot] {
         var arguments: [(any Sendable)?] = []
         // Qualified, since inside `json_each` a bare `value` names the element's own column.
@@ -16,7 +17,7 @@ extension Database {
             throw .table(code: SQLITE_MISUSE, message: "\(filter) has no SQL form.")
         }
         let (zoneCondition, zoneArguments) = Self.condition(for: zone)
-        // The type is written out, not bound, so a partial index on one type, such as the links' own, applies.
+        // The type is written out, not bound, so a partial index on one type, such as the references' own, applies.
         return try rows(where: "id ->> '$.type' = \(type.sqlLiteral) AND \(zoneCondition) AND value IS NOT NULL AND (\(condition))",
                         zoneArguments + arguments)
     }
@@ -54,7 +55,7 @@ extension Database {
         var values: [T] = []
         for columns in try execute(#"SELECT id, value FROM "values" WHERE \#(condition) ORDER BY \#(order)\#(isExact ? " LIMIT ? OFFSET ?" : "")"#, arguments) {
             guard let text = columns[0] as? String, let id = Snapshot.ID(text: text), let json = columns[1] as? String else { continue }
-            let userInfo: [CodingUserInfoKey: any Sendable] = try linkInfo(for: id)
+            let userInfo: [CodingUserInfoKey: any Sendable] = try referenceInfo(for: id)
             if let value: T = decode(type, from: resolvingAssets(in: Data(json.utf8), type: name), id: id, userInfo: userInfo) { values.append(value) }
         }
         guard !isExact else { return values }
@@ -90,7 +91,7 @@ extension Database {
     ) -> (String, isFiltered: Bool) {
         let (zoneCondition, zoneArguments) = Self.condition(for: zone)
         arguments += zoneArguments
-        // The type is written out, not bound, so a partial index on one type, such as the links' own, applies.
+        // The type is written out, not bound, so a partial index on one type, such as the references' own, applies.
         var condition: String = "id ->> '$.type' = \(name.sqlLiteral) AND \(zoneCondition) AND value IS NOT NULL"
         if !excluded.isEmpty {
             condition += " AND id NOT IN (SELECT value FROM json_each(?))"
@@ -106,27 +107,27 @@ extension Database {
     }
 
     /// What decoding the value `id` needs in `userInfo` to fill its `@Reference` and `@References` properties: every
-    /// saved link touching it, and its id. Empty for a type without any.
-    func linkInfo(for id: Snapshot.ID) throws(Error) -> [CodingUserInfoKey: any Sendable] {
+    /// saved reference touching it, and its id. Empty for a type without any.
+    func referenceInfo(for id: Snapshot.ID) throws(Error) -> [CodingUserInfoKey: any Sendable] {
         guard let schema = schemas[id.type], case .object(let properties, _) = schema else { return [:] }
         // Each property's name, such as `tags` for the macro's `_tags`.
         let names: [String] = properties.compactMap { property in
             property.value.annotations.contains { if case .keyword("reference", _) = $0 { true } else { false } } ? String(property.key.dropFirst()) : nil
         }
         guard !names.isEmpty else { return [:] }
-        var links: [Relationship.Reference] = []
+        var references: [Relationship.Reference] = []
         for name in names {
             let holder = JSONRepresentation(identifier: Relationship.Reference.Path(type: id.type, path: name, id: id.id))
             let filter: JSONFilter = .or(.comparison(["source"], .equal, holder), .comparison(["target"], .equal, holder))
             for row in try rows(of: "Reference", where: filter, in: id.zone) {
-                guard let json = row.json, let link = try? JSONDecoder().decode(Relationship.Reference.self, from: json) else {
-                    log("unreadable link, left out", for: row.id)
+                guard let json = row.json, let reference = try? JSONDecoder().decode(Relationship.Reference.self, from: json) else {
+                    log("unreadable reference, left out", for: row.id)
                     continue
                 }
-                links.append(link)
+                references.append(reference)
             }
         }
-        return [.links: links, .holder: id.id, .zone: JSONRepresentation(identifier: id.zone)]
+        return [.references: references, .holder: id.id, .zone: JSONRepresentation(identifier: id.zone)]
     }
 }
 
@@ -147,10 +148,10 @@ extension JSONFilter {
             if depth == 0, let first = path.first, let reference = schema?.reference(at: [first]) {
                 guard path.count == 1 else { return nil }
                 return switch (op, constant) {
-                case (.equal, .null): Self.sql(linksOf: reference, where: .constant(true), arguments: &arguments).map { "NOT \($0)" }
-                case (.notEqual, .null): Self.sql(linksOf: reference, where: .constant(true), arguments: &arguments)
-                case (.equal, _): Self.sql(linksOf: reference, where: .comparison([], .equal, constant), arguments: &arguments)
-                case (.notEqual, _): Self.sql(linksOf: reference, where: .comparison([], .equal, constant), arguments: &arguments).map { "NOT \($0)" }
+                case (.equal, .null): Self.sql(referencesOf: reference, where: .constant(true), arguments: &arguments).map { "NOT \($0)" }
+                case (.notEqual, .null): Self.sql(referencesOf: reference, where: .constant(true), arguments: &arguments)
+                case (.equal, _): Self.sql(referencesOf: reference, where: .comparison([], .equal, constant), arguments: &arguments)
+                case (.notEqual, _): Self.sql(referencesOf: reference, where: .comparison([], .equal, constant), arguments: &arguments).map { "NOT \($0)" }
                 default: nil
                 }
             }
@@ -191,7 +192,7 @@ extension JSONFilter {
         case let .contains(path, filter):
             // A to-many relationship, such as `note.tags.contains { $0.id == id }`.
             if depth == 0, let first = path.first, let reference = schema?.reference(at: [first]) {
-                return path.count == 1 ? Self.sql(linksOf: reference, where: filter, arguments: &arguments) : nil
+                return path.count == 1 ? Self.sql(referencesOf: reference, where: filter, arguments: &arguments) : nil
             }
             guard let location: String = path.sqlLiteral else { return nil }
             let element: String = "e\(depth)"
@@ -218,13 +219,15 @@ extension JSONFilter {
 }
 
 extension JSONFilter {
-    /// An `EXISTS` over the `links` view: whether the stored value holds a link through `reference` whose other end's
-    /// id `filter` accepts. Either end of a link may be the holder, as on a property that is its own other side.
+    /// An `EXISTS` over the `references` view: whether the stored value holds a reference through `reference` whose
+    /// other end's id `filter` accepts. Either end of a reference may be the holder, as on a property that is its own
+    /// other side.
     ///
-    /// Each link stores the holder's end with its keys sorted and the value's id as canonical JSON text in a string, so
-    /// that end is rebuilt from the row's id and matched exactly, which the `values_source` and `values_target` indexes
-    /// serve. The other end's id reads as `json_each` reads an element: a number or text as itself, an object as JSON.
-    fileprivate static func sql(linksOf reference: (type: String, name: String, element: JSONSchema?), where filter: JSONFilter, arguments: inout [(any Sendable)?]) -> String? {
+    /// Each reference stores the holder's end with its keys sorted and the value's id as canonical JSON text in a
+    /// string, so that end is rebuilt from the row's id and matched exactly, which the `values_source` and
+    /// `values_target` indexes serve. The other end's id reads as `json_each` reads an element: a number or text as
+    /// itself, an object as JSON.
+    fileprivate static func sql(referencesOf reference: (type: String, name: String, element: JSONSchema?), where filter: JSONFilter, arguments: inout [(any Sendable)?]) -> String? {
         // `|| ''` drops the JSON subtype `->` gives, so `json_quote` quotes the id's text rather than passing it on.
         let holder: String = #"json('{"id":' || json_quote(("values".id -> '$.id') || '') || "#
             + ",\"path\":\"\(reference.name)\",\"type\":\"\(reference.type)\"}".sqlLiteral + ")"
@@ -235,7 +238,7 @@ extension JSONFilter {
             }
             sides.append("(l.\(near) = \(holder) AND \(condition))")
         }
-        return "EXISTS (SELECT 1 FROM links AS l WHERE \(sides.joined(separator: " OR ")))"
+        return "EXISTS (SELECT 1 FROM \"references\" AS l WHERE \(sides.joined(separator: " OR ")))"
     }
 }
 
@@ -359,8 +362,9 @@ private extension JSONSchema {
 }
 
 private extension JSONRepresentation.Path {
-    /// The path as a quoted SQLite JSON path, such as `'$.rooms[0].name'`, or `nil` when a key holds `"`, which SQLite's
-    /// paths cannot quote. A key of letters, digits and underscores is written bare, as an index's expression is.
+    /// The path as a quoted SQLite JSON path, such as `'$.rooms[0].name'`, or `nil` when a key holds `"`, which
+    /// SQLite's paths cannot quote. A key of letters, digits and underscores is written bare, as an index's expression
+    /// is.
     var sqlLiteral: String? {
         var text: String = "$"
         for segment in self {

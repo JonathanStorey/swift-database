@@ -37,7 +37,8 @@ extension Connection {
     /// - `error`: optional opaque bytes the server saved about its last refusal, cleared by any other write.
     ///
     /// The identifier's `type` and `zone` are indexed, so a query on either reads only what it needs, and so are both
-    /// ends of every link, a row of type `Reference`, which the `links` view reads as `source` and `target` columns.
+    /// ends of every reference, a row of type `Reference`, which the `references` view reads as `source` and `target`
+    /// columns.
     ///
     /// The `SWIFT` collation compares text as Swift's `String` does, so `"é"` written as one scalar equals `"e"` with a
     /// combining accent, as it does in a `Predicate`. No index uses it.
@@ -83,7 +84,7 @@ extension Connection {
         try execute(#"CREATE INDEX IF NOT EXISTS values_source ON "values" (value -> '$.source') WHERE id ->> '$.type' = 'Reference'"#)
         try execute(#"CREATE INDEX IF NOT EXISTS values_target ON "values" (value -> '$.target') WHERE id ->> '$.type' = 'Reference'"#)
         try execute(#"""
-            CREATE VIEW IF NOT EXISTS links AS SELECT id, value -> '$.source' AS source, value -> '$.target' AS target
+            CREATE VIEW IF NOT EXISTS "references" AS SELECT id, value -> '$.source' AS source, value -> '$.target' AS target
             FROM "values" WHERE id ->> '$.type' = 'Reference' AND value IS NOT NULL
             """#)
         // What is known of the server: `token`, encoded as JSON, and `account`, the account last synced.

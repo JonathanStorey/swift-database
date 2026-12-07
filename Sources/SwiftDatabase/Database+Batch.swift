@@ -32,9 +32,9 @@ extension Database {
         /// Inserts `value` in `zone`, or replaces the stored value with the same id, as an upsert.
         ///
         /// Top-level keys the registered type does not declare, such as a newer version's, are kept from the stored
-        /// value, so an older app never removes them. So is each synced key the registered type cannot read, such as another
-        /// version's change of type or a case this app does not know, so this app never uploads its own shape over
-        /// it. The rest is saved and sent.
+        /// value, so an older app never removes them. So is each synced key the registered type cannot read, such as
+        /// another version's change of type or a case this app does not know, so this app never uploads its own shape
+        /// over it. The rest is saved and sent.
         ///
         /// - Precondition: `value` encodes as a JSON object.
         public mutating func insert<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone = Server.defaultZone) where T.ID: Codable & Sendable {
@@ -81,17 +81,17 @@ extension Database {
     /// `[:]`. A property type that conforms to `JSONDefaultable`, such as an enum, supplies its own default. A value
     /// whose missing key nothing fills, such as a `Date`, is fetched as missing.
     ///
-    /// Each `@Reference` and `@References` property holds the value's saved links.
+    /// Each `@Reference` and `@References` property holds the value's saved references.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone = Server.defaultZone) throws(Error) -> T? where T.ID: Codable & Sendable {
         let identifier = Snapshot.ID(type: String(describing: type), id: id, zone: zone)
         guard let text = try execute(#"SELECT value FROM "values" WHERE id = ?"#, [identifier.text]).first?.first as? String else { return nil }
-        let userInfo: [CodingUserInfoKey: any Sendable] = try linkInfo(for: identifier)
+        let userInfo: [CodingUserInfoKey: any Sendable] = try referenceInfo(for: identifier)
         return decode(type, from: resolvingAssets(in: Data(text.utf8), type: identifier.type), id: identifier, userInfo: userInfo)
     }
 
     /// The value `reference` points at, or `nil` when `reference` is `nil` or its target was deleted.
     ///
-    /// It is read from the zone of the value holding `reference`, since links never cross zones, or from
+    /// It is read from the zone of the value holding `reference`, since references never cross zones, or from
     /// `Server.defaultZone` for a reference that was not fetched.
     ///
     /// ```swift

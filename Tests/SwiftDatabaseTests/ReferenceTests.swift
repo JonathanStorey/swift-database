@@ -3,9 +3,10 @@ import Foundation
 import Testing
 import Versioning
 
-/// `@Reference` and `@References` properties and their references, which read links and leave the JSON as it is.
+/// `@Reference` and `@References` properties and their references, which read references and leave the JSON as it is.
 struct ReferenceTests {
-    // The database pairs Note.tags with Tag.notes and Note.folder with Folder.notes. Note.related is a pointer.
+    // The database pairs Note.tags with Tag.notes and Note.folder with Folder.notes. Note.related is a one-sided
+    // reference.
     struct Folder: Codable, Identifiable {
         var id: String
         @References(to: Note.self, deleteRule: .cascade) var notes: References<Note>
@@ -28,7 +29,7 @@ struct ReferenceTests {
 
     let holder = Relationship.Reference.Path(type: "Note", path: "tags", id: .string("n1"))
 
-    /// A reference from the holder to the tag `id`, linked at `timestamp`, to the tag's property `path`.
+    /// A reference from the holder to the tag `id`, added at `timestamp`, to the tag's property `path`.
     func tag(_ id: Int, at timestamp: Timestamp = Timestamp(), path: String? = "notes") throws -> Reference<Tag> {
         let target = Relationship.Reference.Path(type: "Tag", path: path, id: .number(String(id)))
         let reference = Relationship.Reference(source: holder, target: target, timestamp: timestamp)
@@ -93,10 +94,10 @@ struct ReferenceTests {
         #expect(fetched.tags.isEmpty)
     }
 
-    @Test func referencesListInLinkOrderWithTheirSource() throws {
+    @Test func referencesListInTheOrderTheyWereAddedWithTheirSource() throws {
         let (older, newer) = (try tag(2, at: second(1)), try tag(1, at: second(2)))
         let tags = References<Tag>([newer, older], source: holder, zone: .null)
-        #expect(tags.map(\.id) == [2, 1], "In the order they were linked.")
+        #expect(tags.map(\.id) == [2, 1], "In the order they were added.")
         #expect(tags.source == holder && tags.zone == .null)
         #expect(tags == References<Tag>([older, newer], source: holder, zone: .null))
         #expect(References<Tag>() != References<Tag>(source: holder), "Empty lists from different values differ.")
@@ -106,15 +107,15 @@ struct ReferenceTests {
         let reference = try tag(7)
         #expect(reference.id == 7)
         #expect(reference.value.id == Relationship.Reference(source: holder, target: Relationship.Reference.Path(type: "Tag", path: "notes", id: .number("7"))).id)
-        #expect(try tag(7, path: nil).id == 7, "A pointer reads its target too.")
+        #expect(try tag(7, path: nil).id == 7, "A one-sided reference reads its target too.")
     }
 
     @Test func aReferenceReadsTheOtherEndFromEitherSide() throws {
         let folder = Relationship.Reference.Path(type: "Folder", path: "notes", id: .string("f1"))
         let note = Relationship.Reference.Path(type: "Note", path: "folder", id: .string("n1"))
-        let link = Relationship.Reference(source: folder, target: note)
-        #expect(try Reference<Note>(link, holder: folder).id == "n1")
-        #expect(try Reference<Folder>(link, holder: note).id == "f1")
+        let reference = Relationship.Reference(source: folder, target: note)
+        #expect(try Reference<Note>(reference, holder: folder).id == "n1")
+        #expect(try Reference<Folder>(reference, holder: note).id == "f1")
     }
 
     @Test func aSelfRelationshipPointsAtTheOtherNote() throws {
@@ -131,18 +132,18 @@ struct ReferenceTests {
         #expect(throws: DecodingError.self, "The holder is not a path.") { try Reference<Tag>(reference, holder: stranger) }
     }
 
-    @Test func equalityIgnoresWhenTheyWereLinked() throws {
+    @Test func equalityIgnoresWhenTheyWereAdded() throws {
         #expect(try tag(7, at: second(1)) == tag(7, at: second(5)))
         #expect(try tag(7).hashValue == tag(7, at: second(5)).hashValue)
         #expect(try tag(7) != tag(8))
     }
 
-    @Test func referencesSortInTheOrderTheyWereLinked() throws {
+    @Test func referencesSortInTheOrderTheyWereAdded() throws {
         let references = [try tag(3, at: second(4)), try tag(1, at: second(2)), try tag(2, at: second(1)), try tag(4, at: second(3))]
         #expect(references.sorted().map(\.id) == [2, 1, 4, 3])
     }
 
-    @Test func linksWithOneTimestampSortByTheTargetsID() throws {
+    @Test func referencesWithOneTimestampSortByTheTargetsID() throws {
         let timestamp = Timestamp()
         #expect([try tag(3, at: timestamp), try tag(1, at: timestamp), try tag(2, at: timestamp)].sorted().map(\.id) == [1, 2, 3])
     }

@@ -41,15 +41,15 @@ extension Database {
         }
 
         /// The snapshots of `type` in `zone` that `filter` accepts, in identifier order, leaving out local removals,
-        /// such as to join a value with its links, as `CKQuery(recordType:predicate:)` finds records of one type.
+        /// such as to join a value with its references, as `CKQuery(recordType:predicate:)` finds records of one type.
         ///
-        /// The type and zone are the snapshot's address, kept beside its JSON, so they are arguments rather than part of
-        /// `filter`, which reads inside the JSON. The filter runs in SQLite, as the app's queries do.
+        /// The type and zone are the snapshot's address, kept beside its JSON, so they are arguments rather than part
+        /// of `filter`, which reads inside the JSON. The filter runs in SQLite, as the app's queries do.
         ///
         /// ```swift
-        /// let note: String = noteID.text   // the id as a link stores it
-        /// let links = try session.fetch("Reference", where: .or(.comparison(["source", "id"], .equal, .string(note)),
-        ///                                                       .comparison(["target", "id"], .equal, .string(note))), in: zone)
+        /// let note: String = noteID.text   // the id as a reference stores it
+        /// let references = try session.fetch("Reference", where: .or(.comparison(["source", "id"], .equal, .string(note)),
+        ///                                                            .comparison(["target", "id"], .equal, .string(note))), in: zone)
         /// ```
         ///
         /// - Throws: `DatabaseError.table` with `SQLITE_MISUSE` when part of `filter` has no SQL form.
@@ -58,8 +58,8 @@ extension Database {
         }
 
         /// Runs `body`, then applies every operation it made, in order, in one SQLite transaction, and returns each
-        /// snapshot `rebase(snapshot:)` could not move the base to, which stays pending, such as one whose JSON is not an
-        /// object. Send those again only after they change.
+        /// snapshot `rebase(snapshot:)` could not move the base to, which stays pending, such as one whose JSON is not
+        /// an object. Send those again only after they change.
         ///
         /// When `body` throws, nothing is written.
         @discardableResult
@@ -421,8 +421,8 @@ extension Database.Session {
         }
 
         /// Moves the base to `snapshot`'s JSON and the `tag` to its tag, leaving `value` as it is, such as when the
-        /// server accepted `snapshot` as it was sent. Whatever `value` holds beyond the new base, such as an edit made during the
-        /// upload, stays pending.
+        /// server accepted `snapshot` as it was sent. Whatever `value` holds beyond the new base, such as an edit made
+        /// during the upload, stays pending.
         ///
         /// A snapshot without JSON or tag moves the base to nothing, so `value` is sent again as new, such as after the
         /// server lost it, and a local removal is dropped, since there is nothing left to remove.
@@ -442,8 +442,8 @@ extension Database.Session {
             operations.append(.delete(id))
         }
 
-        /// Moves the base of every row in `zone` to nothing, as `rebase(snapshot:)` does with an empty row, such as after
-        /// the server lost the zone.
+        /// Moves the base of every row in `zone` to nothing, as `rebase(snapshot:)` does with an empty row, such as
+        /// after the server lost the zone.
         public mutating func rebase(zone: Server.Zone) {
             operations.append(.rebaseZone(zone))
         }

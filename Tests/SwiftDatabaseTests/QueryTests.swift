@@ -160,8 +160,8 @@ struct FilterSQLTests {
     }
 }
 
-/// Links read by either end, and the values they fill.
-struct LinkReadTests {
+/// References read by either end, and the values they fill.
+struct ReferenceReadTests {
     typealias Note = ReferenceTests.Note
     typealias Tag = ReferenceTests.Tag
     typealias Folder = ReferenceTests.Folder
@@ -171,7 +171,7 @@ struct LinkReadTests {
         Path(type: type, path: property, id: id)
     }
 
-    /// A database holding note n1 linked to tags 1 then 2, in folder f1, and pointing at note n2.
+    /// A database holding note n1 added to tags 1 then 2, in folder f1, and pointing at note n2.
     func database() throws -> LocalDatabase {
         let database = try LocalDatabase(for: [Note.self, Tag.self, Folder.self], file: nil)
         try database.transaction { batch in
@@ -188,7 +188,7 @@ struct LinkReadTests {
         return database
     }
 
-    @Test func aLinkIsFoundByEitherEnd() throws {
+    @Test func aReferenceIsFoundByEitherSide() throws {
         let database = try database()
         let note = JSONRepresentation(identifier: path("Note", "tags", .string("n1")))
         #expect(try database.rows(of: "Reference", where: .comparison(["source"], .equal, note), in: nil).count == 2)
@@ -198,10 +198,10 @@ struct LinkReadTests {
         #expect(try database.rows(of: "Reference", where: .comparison(["target"], .equal, note), in: nil).isEmpty)
     }
 
-    @Test func aDeletedLinkIsNotFound() throws {
+    @Test func aDeletedReferenceIsNotFound() throws {
         let database = try database()
-        let link = Relationship.Reference(source: path("Note", "tags", .string("n1")), target: path("Tag", "notes", .number("2")))
-        try database.transaction { $0.delete(link) }
+        let reference = Relationship.Reference(source: path("Note", "tags", .string("n1")), target: path("Tag", "notes", .number("2")))
+        try database.transaction { $0.delete(reference) }
         let note = JSONRepresentation(identifier: path("Note", "tags", .string("n1")))
         #expect(try database.rows(of: "Reference", where: .comparison(["source"], .equal, note), in: nil).count == 1)
     }
@@ -209,18 +209,18 @@ struct LinkReadTests {
     @Test func fetchFillsEveryRelationship() throws {
         let database = try database()
         let note = try #require(try database.fetch(Note.self, id: "n1"))
-        #expect(note.tags.map(\.id) == [1, 2], "In the order they were linked.")
-        #expect(note.folder?.id == "f1", "From the other side's link.")
-        #expect(note.related.map(\.id) == ["n2"], "A pointer.")
-        #expect(try database.fetch(Tag.self, id: 1)?.notes.map(\.id) == ["n1"], "The answering side reads the same link.")
+        #expect(note.tags.map(\.id) == [1, 2], "In the order they were added.")
+        #expect(note.folder?.id == "f1", "From the other side's reference.")
+        #expect(note.related.map(\.id) == ["n2"], "A one-sided reference.")
+        #expect(try database.fetch(Tag.self, id: 1)?.notes.map(\.id) == ["n1"], "The answering side reads the same reference.")
         #expect(try database.fetch(Tag.self, id: 3)?.notes.isEmpty == true)
         #expect(try database.fetch(Folder.self, id: "f1")?.notes.map(\.id) == ["n1"])
         let other = try #require(try database.fetch(Note.self, id: "n2"))
-        #expect(other.related.isEmpty, "A pointer's target knows nothing of it.")
+        #expect(other.related.isEmpty, "A one-sided reference's target knows nothing of it.")
         #expect(other.tags.isEmpty)
     }
 
-    @Test func aLinkLookupUsesItsIndex() throws {
+    @Test func aReferenceLookupUsesItsIndex() throws {
         let database = try database()
         try database.transaction { batch in
             for id in 10..<60 {
@@ -324,10 +324,10 @@ struct QueryAgreementTests {
         }
     }
 
-    @Test func aRelationshipPredicateReadsTheLinks() throws {
+    @Test func aRelationshipPredicateReadsTheReferences() throws {
         typealias Note = ReferenceTests.Note
         typealias Tag = ReferenceTests.Tag
-        let database = try LinkReadTests().database()
+        let database = try ReferenceReadTests().database()
         let two = 2, three = 3, one = 1
         let first = "f1", other = "n2", note = "n1"
         let predicates: [Predicate<Note>] = [

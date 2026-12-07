@@ -2,8 +2,8 @@ import CSQLite
 @testable import SwiftDatabase
 import Testing
 
-/// How the database pairs each `from:` with the reference it answers, keeps the rest unpaired as pointers, and checks
-/// delete rules, when it opens.
+/// How the database pairs each `from:` with the reference it answers, keeps the rest unpaired as one-sided references,
+/// and checks delete rules, when it opens.
 struct RelationshipTests {
     typealias Note = ReferenceTests.Note
     typealias Tag = ReferenceTests.Tag
@@ -250,10 +250,10 @@ struct RelationshipTests {
             "Message.sender": "Member nil toOne",
             "Message.recipients": "Member messages manyToMany",
             "Member.messages": "Message recipients manyToMany",
-        ], "A pointer sits beside a pair to the same target.")
+        ], "A one-sided reference sits beside a pair to the same target.")
     }
 
-    @Test func aReferenceIsAPointer() throws {
+    @Test func aReferenceNothingAnswersIsOneSided() throws {
         #expect(try pairs([Album.self, Photo.self]) == ["Album.cover": "Photo nil toOne", "Album.photos": "Photo nil toMany"])
         #expect(try pairs([Album.self]) == ["Album.cover": "Photo nil toOne", "Album.photos": "Photo nil toMany"], "An unregistered target answers nothing.")
         #expect(try pairs([Employee.self]) == ["Employee.manager": "Employee nil toOne"], "A reference to its own type points one way.")
@@ -268,7 +268,7 @@ struct RelationshipTests {
 
     @Test func denyFitsAHolderOfMany() throws {
         #expect(try pairs([Label.self, Memo.self])["Label.memos"] == "Memo labels manyToMany deny")
-        #expect(try pairs([Playlist.self, Song.self])["Playlist.songs"] == "Song nil toMany deny", "Even a pointer.")
+        #expect(try pairs([Playlist.self, Song.self])["Playlist.songs"] == "Song nil toMany deny", "Even a one-sided reference.")
     }
 
     @Test func aSourceThatDoesNotAnswerFailsThePairing() {
@@ -290,9 +290,9 @@ struct RelationshipTests {
     }
 
     @Test func aDeleteRuleThatDoesNotFitFailsThePairing() {
-        let pointer = refusal([Box.self, Song.self])
-        #expect(pointer?.schemaMessage != nil)
-        #expect(pointer?.schemaMessage == "Box.songs cascades, but nothing answers it, so each Song may belong to others. Only a reference whose answer holds one can cascade: answer it on Song with @Reference(from: \\Box.songs).")
+        let oneSided = refusal([Box.self, Song.self])
+        #expect(oneSided?.schemaMessage != nil)
+        #expect(oneSided?.schemaMessage == "Box.songs cascades, but nothing answers it, so each Song may belong to others. Only a reference whose answer holds one can cascade: answer it on Song with @Reference(from: \\Box.songs).")
 
         let shared = refusal([Student.self, Course.self])
         #expect(shared?.schemaMessage == "Student.courses cascades, but Course.students holds many, so each Course may belong to others. Only a reference whose answer holds one can cascade.")

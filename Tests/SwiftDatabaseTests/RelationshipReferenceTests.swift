@@ -3,7 +3,7 @@ import Foundation
 import Testing
 import Versioning
 
-/// A link's identity, direction and encoding, without a database.
+/// A reference's identity, direction and encoding, without a database.
 struct RelationshipReferenceTests {
     let note = Relationship.Reference.Path(type: "Note", path: "tags", id: .string("n1"))
     let tag = Relationship.Reference.Path(type: "Tag", path: "notes", id: .string("t1"))
@@ -14,7 +14,7 @@ struct RelationshipReferenceTests {
         return String(decoding: try encoder.encode(reference), as: UTF8.self)
     }
 
-    /// A stored link's text, with `source` and `target` as written.
+    /// A stored reference's text, with `source` and `target` as written.
     func text(source: String, target: String) throws -> String {
         let timestamp = String(decoding: try JSONEncoder().encode(Timestamp()), as: UTF8.self)
         return #"{"id":"00000000-0000-0000-0000-000000000000","source":"# + source + #","target":"# + target + #","timestamp":"# + timestamp + "}"
@@ -23,18 +23,18 @@ struct RelationshipReferenceTests {
     @Test func theIDIsTheChecksumOfTheSourceThenTheTarget() {
         let reference = Relationship.Reference(source: note, target: tag)
         #expect(reference.id == [note, tag].checksum().uuid)
-        #expect(Relationship.Reference(source: tag, target: note).id != reference.id, "A link has a direction.")
+        #expect(Relationship.Reference(source: tag, target: note).id != reference.id, "A reference has a direction.")
     }
 
-    @Test func differentLinksHaveDifferentIDs() {
+    @Test func differentReferencesHaveDifferentIDs() {
         let id = Relationship.Reference(source: note, target: tag).id
         #expect(Relationship.Reference(source: note, target: Relationship.Reference.Path(type: "Tag", path: "notes", id: .string("t2"))).id != id)
         #expect(Relationship.Reference(source: note, target: Relationship.Reference.Path(type: "Tag", path: "pinned", id: .string("t1"))).id != id)
     }
 
-    @Test func aPointerAndARelationshipBetweenTheSameValuesDiffer() {
-        let pointer = Relationship.Reference(source: note, target: Relationship.Reference.Path(type: "Tag", path: nil, id: .string("t1")))
-        #expect(pointer.id != Relationship.Reference(source: note, target: tag).id)
+    @Test func aOneSidedReferenceAndARelationshipBetweenTheSameValuesDiffer() {
+        let oneSided = Relationship.Reference(source: note, target: Relationship.Reference.Path(type: "Tag", path: nil, id: .string("t1")))
+        #expect(oneSided.id != Relationship.Reference(source: note, target: tag).id)
     }
 
     @Test func theTimestampIsNotPartOfTheIdentity() throws {
@@ -51,7 +51,7 @@ struct RelationshipReferenceTests {
         #expect(!text.contains("relationship"), "\(text)")
     }
 
-    @Test func aPointersTargetHasNoProperty() throws {
+    @Test func aOneSidedReferencesTargetHasNoProperty() throws {
         let far = Relationship.Reference.Path(type: "Tag", path: nil, id: .string("t1"))
         #expect(far.name == "Tag")
         #expect(note.name == "Note.tags")
@@ -59,7 +59,7 @@ struct RelationshipReferenceTests {
         #expect(text.contains(#""target":{"id":"\"t1\"","type":"Tag"}"#), "\(text)")
     }
 
-    @Test func aLinkRoundTrips() throws {
+    @Test func aReferenceRoundTrips() throws {
         let reference = Relationship.Reference(source: tag, target: note)
         let decoded = try JSONDecoder().decode(Relationship.Reference.self, from: JSONEncoder().encode(reference))
         #expect(decoded.id == reference.id)
