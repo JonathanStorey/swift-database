@@ -251,7 +251,8 @@ Only SQLite errors throw. Everything else is handled and logged:
 
 ### Syncing
 
-A server conforms to `SyncableServer` and owns how it syncs. `sync()` calls `fetchChanges(into:)`, then
+A server conforms to `SyncableServer` and owns how it syncs. [SyncableServer.md](SyncableServer.md) is the guide to
+writing one: rows, zones, tokens, fetching, sending, engines, assets and moving a file between servers. `sync()` calls `fetchChanges(into:)`, then
 `sendChanges(from:)`, so every upload carries the server's latest tag, and each works through a `Session`:
 
 ```swift
