@@ -49,6 +49,12 @@ public final class Database<Server: SyncableServer>: Sendable {
 
     /// Opens the database in `file`, or in memory when `file` is `nil`, registers `types`, and syncs with `server`.
     ///
+    /// A file belongs to no server, so an app can open it with `Local` while it is built, then with a cloud server,
+    /// and keep every value. A file another server synced is taken over as it opens: that server's tokens and tags
+    /// are dropped and every value waits to be sent, values without a zone move to `server`'s `defaultZone` when its
+    /// zone is not optional, and values in a zone `server` cannot decode, such as one shared from another account,
+    /// are deleted.
+    ///
     /// Asset files live in `<file>.assets` beside it. A type with an `@Asset` below its top level throws, since no
     /// server can send it as a file.
     ///
@@ -56,7 +62,7 @@ public final class Database<Server: SyncableServer>: Sendable {
     /// value the current type still cannot decode is fetched as missing. A type the server refuses in `schema(for:)`
     /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`, and relationships that do
     /// not pair, such as a `from:` naming a property that does not point back.
-    public init(for types: [any Codable.Type], server: Server, file: URL?) throws(Error) {
+    public init(for types: [any Codable.Type], server: Server, file: URL? = Database.defaultFile) throws(Error) {
         self.server = server
         schemas = try types.schemas { type in try JSONSchema(for: type) }
         // Checked here, and paired again by each `Context`, so the database itself holds no relationships.
@@ -83,6 +89,7 @@ public final class Database<Server: SyncableServer>: Sendable {
         let connection = try Connection(path: path)
         try connection.configure()
         self.connection = Mutex(connection)
+        try adopt()
         try removeUnusedAssets()
     }
 
@@ -90,25 +97,20 @@ public final class Database<Server: SyncableServer>: Sendable {
         if removesAssets { try? FileManager.default.removeItem(at: assets) }
     }
 
-    /// Opens the database in `defaultFile`, registers `types`, and syncs with `server`.
-    public convenience init(for types: [any Codable.Type], server: Server) throws(Error) {
-        try self.init(for: types, server: server, file: Self.defaultFile)
-    }
-
-    /// Opens the database in `defaultFile`, registers `types`, and syncs with `server`.
-    public convenience init(for types: any Codable.Type..., server: Server) throws(Error) {
-        try self.init(for: types, server: server, file: Self.defaultFile)
+    /// Opens the database in `file`, or in memory when `file` is `nil`, registers `types`, and syncs with `server`.
+    public convenience init(for types: any Codable.Type..., server: Server, file: URL? = Database.defaultFile) throws(Error) {
+        try self.init(for: types, server: server, file: file)
     }
 }
 
 extension Database where Server == Local {
-    /// Opens the local database in `defaultFile` and registers `types`.
-    public convenience init(for types: any Codable.Type...) throws(Error) {
-        try self.init(for: types, server: Local(), file: Self.defaultFile)
+    /// Opens the local database in `file`, or in memory when `file` is `nil`, and registers `types`.
+    public convenience init(for types: [any Codable.Type], file: URL? = Database.defaultFile) throws(Error) {
+        try self.init(for: types, server: Local(), file: file)
     }
 
     /// Opens the local database in `file`, or in memory when `file` is `nil`, and registers `types`.
-    public convenience init(for types: [any Codable.Type], file: URL?) throws(Error) {
+    public convenience init(for types: any Codable.Type..., file: URL? = Database.defaultFile) throws(Error) {
         try self.init(for: types, server: Local(), file: file)
     }
 }
@@ -139,12 +141,12 @@ public enum DatabaseError: Error {
 extension Database {
     public typealias Error = DatabaseError
 
-    /// The file used when none is named: `<Server>.sqlite` in a `Database` folder in Application Support, inside a
+    /// The file used when none is named: `Database.sqlite` in a `Database` folder in Application Support, inside a
     /// folder named for the app's bundle identifier when it has one, since Application Support is shared by every
-    /// app on macOS without a sandbox.
+    /// app on macOS without a sandbox. It is the same for every server, so switching servers keeps the data.
     public static var defaultFile: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appending(path: "\(Bundle.main.bundleIdentifier.map { $0 + "/" } ?? "")Database/\(Server.self).sqlite")
+            .appending(path: "\(Bundle.main.bundleIdentifier.map { $0 + "/" } ?? "")Database/Database.sqlite")
     }
 
     /// One stored value, as the database hands it to a server and a server hands it back.

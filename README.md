@@ -19,7 +19,7 @@ import SwiftDatabase
 
 struct Note: Codable, Identifiable { var id: String; var title: String }
 
-let database = try LocalDatabase(for: Note.self)   // Application Support/<bundle id>/Database/Local.sqlite
+let database = try LocalDatabase(for: Note.self)   // Application Support/<bundle id>/Database/Database.sqlite
 
 try database.transaction { batch in   // the only way the app writes, saved as one SQLite transaction
     batch.insert(note)                  // inserts, or replaces the stored value with the same id
@@ -40,8 +40,15 @@ own serial queue, so it may read and write the database, a writer never waits fo
 itself to update the UI.
 
 `Database<Server>` is generic over the server it syncs with, and `LocalDatabase` is `Database<Local>`, which never
-syncs. Every value lives in one SQLite file, `file: nil` keeps it in memory, and `Database.defaultFile` is
-`<Server>.sqlite` in a `Database` folder in Application Support.
+syncs. Every value lives in one SQLite file, `file: nil` keeps it in memory, and `Database.defaultFile`, the default
+for `file:`, is `Database.sqlite` in a `Database` folder in Application Support, for every server.
+
+A file belongs to no server, so an app built on `Local` can open the same file with a cloud server later and keep every
+value. Tokens are saved under the server's type name. When a file opens with a server other than the one that saved
+its tokens, those tokens and every tag are dropped and every value waits to be sent, as a never-synced `Local` value
+already does. Values without a zone move to the server's `defaultZone` when its `Zone` is not optional, and values in a
+zone the server's `Zone` cannot decode, such as one shared from another account, are deleted. A server whose zone in
+the user's own account encodes as a plain string, as `Local`'s `String?` does, keeps those zones across the switch.
 
 Each value is stored under its `Row.ID`, its type's name, its `Identifiable.id` and its zone, written as JSON with sorted
 keys and no `null` fields, such as `{"id":"42","type":"Note"}`. Its `type` and `zone` are indexed. Because a `nil` zone
@@ -156,14 +163,17 @@ another context, for drafts kept apart from the main one.
 
 On Apple platforms, `.database(for:)` opens the database once and puts its `mainContext` in the environment, as
 SwiftData's `modelContainer(for:)` does; `.database(for:server:)` does the same for a server, and `.database(_:)` takes
-one the app opened itself. A database that fails to open is replaced by an in-memory one, so the views keep working,
-and `onSetup` hears why.
+one the app opened itself. Each works on a `View` or a `Scene`, and every call asking for the same server, types and
+file shares one database, so no file ever has two servers syncing it; asking for an open file with another server
+fails. A database that fails to open is replaced by an in-memory one, so the views keep working, and `onSetup` hears
+why.
 
 ```swift
 @main struct NotesApp: App {
     var body: some Scene {
         // Opens the database once and puts its mainContext in the environment, as SwiftData's modelContainer(for:).
-        WindowGroup { NoteList().database(for: [Folder.self, Note.self, Tag.self]) }
+        WindowGroup { NoteList() }
+            .database(for: [Folder.self, Note.self, Tag.self])
     }
 }
 

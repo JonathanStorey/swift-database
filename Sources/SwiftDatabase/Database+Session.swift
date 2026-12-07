@@ -70,7 +70,7 @@ extension Database {
 
     /// The token saved under `key`, or `nil` when there is none or it cannot be decoded.
     func token(for key: String = "") throws(Error) -> Server.Token? {
-        guard let text = try execute("SELECT value FROM sync WHERE name = ?", [key]).first?.first as? String else { return nil }
+        guard let text = try execute("SELECT value FROM sync WHERE name = ?", [tokenName(key)]).first?.first as? String else { return nil }
         guard let token = try? JSONDecoder().decode(Server.Token.self, from: Data(text.utf8)) else {
             log("unreadable token \(key), fetching everything")
             return nil
@@ -81,8 +81,10 @@ extension Database {
     /// Every token that can be decoded, by key.
     func tokens() throws(Error) -> [String: Server.Token] {
         var tokens: [String: Server.Token] = [:]
-        for columns in try execute("SELECT name, value FROM sync") {
-            guard let key = columns[0] as? String, let text = columns[1] as? String else { continue }
+        let prefix: String = tokenName("")
+        for columns in try execute("SELECT name, value FROM sync WHERE substr(name, 1, length(?1)) = ?1", [prefix]) {
+            guard let name = columns[0] as? String, let text = columns[1] as? String else { continue }
+            let key = String(name.dropFirst(prefix.count))
             guard let token = try? JSONDecoder().decode(Server.Token.self, from: Data(text.utf8)) else {
                 log("unreadable token \(key), fetching everything")
                 continue
@@ -90,6 +92,48 @@ extension Database {
             tokens[key] = token
         }
         return tokens
+    }
+
+    /// The name the token under `key` is saved as: the server's type name, a slash, then `key`, so a token another
+    /// server saved in the same file is never read as this server's, and tells `adopt()` the file changed servers.
+    func tokenName(_ key: String) -> String {
+        serverAuthor + "/" + key
+    }
+
+    /// Takes over the values another server left in the file, as the database opens, so a file moves between servers,
+    /// such as from `Local` to a cloud server, without losing a value.
+    ///
+    /// - Tokens another server saved mean its tags and synced values are its own, not this server's: they are dropped,
+    ///   and every value becomes one that never synced, so this server sends them all. A removal that never reached
+    ///   this server is dropped with them. `Local` saves no tokens, and its values already wait to be sent.
+    /// - Values without a zone move to `defaultZone` when `Zone` is not optional, keeping a value already there.
+    /// - Values in a zone `Zone` cannot decode, such as one shared from another account, are deleted: they are that
+    ///   account's, and this server cannot reach them.
+    func adopt() throws(Error) {
+        let prefix: String = tokenName("")
+        try write(by: serverAuthor) { (connection, ids) throws(Error) in
+            let others: String = "substr(name, 1, length(?1)) != ?1"
+            if try !connection.execute("SELECT 1 FROM sync WHERE \(others) LIMIT 1", [prefix]).isEmpty {
+                try connection.execute("DELETE FROM sync WHERE \(others)", [prefix])
+                try rebase(where: "1", [], in: connection, changing: &ids)
+            }
+            for columns in try connection.execute(#"SELECT DISTINCT id -> '$.zone' FROM "values""#) {
+                if let zone = columns[0] as? String {
+                    guard (try? JSONDecoder().decode(Server.Zone.self, from: Data(zone.utf8))) == nil else { continue }
+                    log("values in zone \(zone) deleted, \(Server.self) cannot name it")
+                    try delete(where: "id -> '$.zone' = json(?)", [zone], in: connection, changing: &ids)
+                } else if !(Server.Zone.self is any ExpressibleByNilLiteral.Type) {
+                    let defaultZone: JSONRepresentation = JSONRepresentation(identifier: Server.defaultZone)
+                    for columns in try connection.execute(#"SELECT id FROM "values" WHERE id -> '$.zone' IS NULL"#) {
+                        guard let key = columns[0] as? String, case .object(var object)? = JSONRepresentation(object: Data(key.utf8)) else { continue }
+                        object.append((key: "zone", value: defaultZone))
+                        // Leaves a value whose identifier is already in the default zone where it is, deleted below.
+                        try connection.execute(#"UPDATE OR IGNORE "values" SET id = ? WHERE id = ?"#, [JSONRepresentation.object(object).text, key])
+                    }
+                    try delete(where: "id -> '$.zone' IS NULL", [], in: connection, changing: &ids)
+                }
+            }
+        }
     }
 
     /// Applies a server's operations, in order, in one transaction, and returns each row it could not rebase.
@@ -128,14 +172,14 @@ extension Database {
                     try connection.update(id.text, error: error)
                 case .token(let token, let key):
                     guard let token else {
-                        try connection.execute("DELETE FROM sync WHERE name = ?", [key])
+                        try connection.execute("DELETE FROM sync WHERE name = ?", [tokenName(key)])
                         continue
                     }
                     guard let text = try? JSONRepresentation(token).text else {
                         log("token \(key) cannot be encoded, not saved")
                         continue
                     }
-                    try connection.execute("INSERT OR REPLACE INTO sync (name, value) VALUES (?, ?)", [key, text])
+                    try connection.execute("INSERT OR REPLACE INTO sync (name, value) VALUES (?, ?)", [tokenName(key), text])
                 }
             }
             return unrebased

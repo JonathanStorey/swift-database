@@ -37,8 +37,9 @@ struct DatabaseTests {
         #expect(error?.tableCode == SQLITE_CANTOPEN)
     }
 
-    @Test func defaultsToAFileNamedForTheServer() {
-        #expect(LocalDatabase.defaultFile.lastPathComponent == "Local.sqlite")
+    @Test func everyServerDefaultsToOneFile() {
+        #expect(LocalDatabase.defaultFile.lastPathComponent == "Database.sqlite")
+        #expect(Database<KeyedServer>.defaultFile == LocalDatabase.defaultFile)
         #expect(LocalDatabase.defaultFile.deletingLastPathComponent().lastPathComponent == "Database")
     }
 
