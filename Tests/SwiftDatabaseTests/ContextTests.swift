@@ -5,6 +5,9 @@ import Observation
 import Synchronization
 import Testing
 import Versioning
+#if os(macOS)
+import AppKit
+#endif
 
 /// Values drafted in a context, read before the database, and saved together.
 @MainActor
@@ -770,4 +773,89 @@ struct ContextQueryTests {
         let didChange: Bool = changed.withLock { $0 }
         #expect(didChange)
     }
+}
+
+/// A context saving on its own: never unless asked, except `mainContext`, after a pause in editing, and as the app stops
+/// being active. Serialized, since the app becoming inactive reaches every context at once.
+@MainActor @Suite(.serialized)
+struct ContextAutosaveTests {
+    func context(autosave: LocalDatabase.Context.AutosaveStrategy?) throws -> LocalDatabase.Context {
+        LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil), autosave: autosave)
+    }
+
+    /// Waits up to two seconds for `context` to save every draft.
+    func saved(_ context: LocalDatabase.Context) async throws {
+        for _ in 0..<200 where context.hasChanges {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    @Test func onlyTheMainContextAutosavesUnlessAsked() throws {
+        let database = try LocalDatabase(for: [Note.self], file: nil)
+        #expect(LocalDatabase.Context(database).autosave == nil, "An editor's Cancel still drops every edit.")
+        #expect(database.mainContext.autosave == .whenInactive)
+    }
+
+    @Test func whenIdleSavesAfterAPause() async throws {
+        let context = try context(autosave: .whenIdle(for: .milliseconds(50)))
+        context.insert(Note(id: "1", title: "A"))
+        #expect(try context.database.ids().isEmpty, "Nothing is written before the pause.")
+        try await saved(context)
+        #expect(!context.hasChanges)
+        #expect(try context.database.fetch(Note.self, id: "1")?.title == "A")
+    }
+
+    @Test func eachChangeRestartsTheWait() async throws {
+        let context = try context(autosave: .whenIdle(for: .milliseconds(500)))
+        let transactions = Mutex(0)
+        let observer = context.database.observe { _ in transactions.withLock { $0 += 1 } }
+        context.insert(Note(id: "1", title: "A"))
+        try await Task.sleep(for: .milliseconds(100))
+        context.insert(Note(id: "2", title: "B"))
+        try await saved(context)
+        context.database.waitForObservers()
+        let count: Int = transactions.withLock { $0 }
+        #expect(count == 1, "A burst of edits saves once, after the last.")
+        #expect(try context.database.ids().count == 2)
+        withExtendedLifetime(observer) {}
+    }
+
+    @Test func turningAutosaveOffCancelsAPendingSave() async throws {
+        let context = try context(autosave: .whenIdle(for: .milliseconds(50)))
+        context.insert(Note(id: "1", title: "A"))
+        context.autosave = nil
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(try context.database.ids().isEmpty)
+        #expect(context.hasChanges, "Kept for save().")
+    }
+
+    @Test func aFailedAutosaveKeepsEveryDraftAndTriesAgain() async throws {
+        let context = try context(autosave: .whenIdle(for: .milliseconds(20)))
+        try context.database.execute(#"CREATE TEMP TRIGGER refuse BEFORE INSERT ON "values" BEGIN SELECT RAISE(ABORT, 'refused'); END"#)
+        context.insert(Note(id: "1", title: "A"))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(context.hasChanges)
+        #expect(try context.database.ids().isEmpty)
+        try context.database.execute("DROP TRIGGER refuse")
+        context.insert(Note(id: "2", title: "B"))
+        try await saved(context)
+        #expect(try context.database.ids().count == 2, "The next autosave saved both.")
+    }
+
+    #if os(macOS)
+    @Test func theAppBecomingInactiveSaves() async throws {
+        let waiting = try context(autosave: .whenIdle(for: .seconds(60)))
+        let inactive = try context(autosave: .whenInactive)
+        let manual = try context(autosave: nil)
+        for context in [waiting, inactive, manual] {
+            context.insert(Note(id: "1", title: "A"))
+        }
+        NotificationCenter.default.post(name: NSApplication.willResignActiveNotification, object: nil)
+        try await saved(waiting)
+        try await saved(inactive)
+        #expect(!waiting.hasChanges, "Saved on the way out without waiting for the pause.")
+        #expect(!inactive.hasChanges)
+        #expect(manual.hasChanges, "Saves only when the app calls save().")
+    }
+    #endif
 }

@@ -3,6 +3,11 @@ public import Foundation
 public import Observation
 import Synchronization
 import Versioning
+#if os(iOS) || os(tvOS) || os(visionOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 extension Database {
     /// Where the app edits values before saving them, as `ModelContext` is in SwiftData.
@@ -27,6 +32,19 @@ extension Database {
         /// Changing it keeps every draft, so `hasChanges`, `save()` and `rollback()` still cover the drafts of each
         /// zone this context worked in. A view reading the context refreshes when it changes.
         public var zone: Server.Zone
+        /// When this context saves on its own, or `nil` to save only when `save()` is called, as `ModelContext`'s
+        /// `autosaveEnabled` does in SwiftData, though more quietly: no context autosaves unless asked, except
+        /// `mainContext`, which saves `.whenInactive`.
+        ///
+        /// ```swift
+        /// context.autosave = .whenIdle(for: .seconds(5))   // after a pause in editing, and on the way out
+        /// ```
+        ///
+        /// `save()` and `rollback()` cancel a pending autosave. An autosave that fails keeps every draft and logs the
+        /// error, and the next one tries again. An app that must hear a failure calls `save()` itself.
+        public var autosave: AutosaveStrategy? {
+            didSet { autosaveTask?.cancel() }
+        }
         /// Each `@Reference` and `@References` property paired with its other side, keyed by path, such as
         /// `"Note.tags"`.
         let relationships: [String: Relationship.Pairing]
@@ -42,16 +60,22 @@ extension Database {
         @ObservationIgnored private var refreshes: [CheckedContinuation<Void, Never>] = []
         /// Keeps the database's handler that yields to `transactions`.
         private let observer: Observer
+        /// The wait before a `.whenIdle` autosave, restarted by each change.
+        @ObservationIgnored private var autosaveTask: Task<Void, Never>?
+        /// The observers of the app becoming inactive, removed as this context is released.
+        @ObservationIgnored nonisolated(unsafe) private var deactivations: [any NSObjectProtocol] = []
 
-        /// A context on `database` working in `zone`, following each transaction the database commits from then on.
+        /// A context on `database` working in `zone`, saving as `autosave` says, following each transaction the
+        /// database commits from then on.
         ///
         /// Views usually share `database.mainContext`. Make another for drafts kept apart from it, such as an editor
-        /// whose changes are saved or dropped together.
-        public init(_ database: Database, zone: Server.Zone = Server.defaultZone) {
+        /// whose changes are saved or dropped together, which is why a context made here never autosaves unless asked.
+        public init(_ database: Database, zone: Server.Zone = Server.defaultZone, autosave: AutosaveStrategy? = nil) {
             // `Database.init` already refused relationships that do not pair, so this cannot throw.
             relationships = try! database.schemas.relationships()
             self.database = database
             self.zone = zone
+            self.autosave = autosave
             let (stream, transactions) = AsyncStream<Transaction?>.makeStream()
             self.transactions = transactions
             observer = database.observe { transactions.yield($0) }
@@ -69,10 +93,26 @@ extension Database {
                     }
                 }
             }
+            // The app stopping being active: a window losing focus, the app switcher, another app or quitting. A
+            // scene's phase misses the app switcher and every case on the Mac, so the system's own notifications are
+            // read instead. Elsewhere, such as on Linux, there are none.
+            #if os(iOS) || os(tvOS) || os(visionOS)
+            let names: [Notification.Name] = [UIScene.willDeactivateNotification]
+            #elseif os(macOS)
+            let names: [Notification.Name] = [NSApplication.willResignActiveNotification, NSApplication.willTerminateNotification]
+            #else
+            let names: [Notification.Name] = []
+            #endif
+            deactivations = names.map { name in
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { if self?.autosave != nil { self?.saveAutomatically() } }
+                }
+            }
         }
 
         deinit {
             transactions.finish()
+            for deactivation in deactivations { NotificationCenter.default.removeObserver(deactivation) }
         }
 
         /// Opens or replaces the draft of `value` in `zone`, which `save()` writes as `Batch.insert` does. Its
@@ -316,6 +356,7 @@ extension Database {
         /// try context.save()
         /// ```
         public func save() throws(Error) {
+            autosaveTask?.cancel()
             let changes: [Batch.Change] = drafts.compactMap { id, draft in
                 guard draft.ours != draft.base else { return nil }
                 return .editing(Snapshot(id: id, json: draft.ours.map { Data($0.description.utf8) }, tag: nil), base: draft.base)
@@ -331,7 +372,16 @@ extension Database {
         /// Button("Cancel", role: .cancel) { context.rollback() }
         /// ```
         public func rollback() {
+            autosaveTask?.cancel()
             drafts = [:]
+        }
+
+        /// Saves every draft for `autosave`, logging a failure and keeping the drafts, so the next autosave tries again.
+        private func saveAutomatically() {
+            guard hasChanges else { return }
+            do { try save() } catch {
+                database.log("autosave failed, every draft kept: \(error)")
+            }
         }
 
         /// Brings this context up to date with `transaction`, which the database committed, as Core Data's
@@ -446,6 +496,14 @@ extension Database {
         /// type cannot read it, so deleting it is still a change. A read that fails opens the draft with no base, which
         /// saves ours merged onto whatever is saved then.
         private func draft(for identifier: Snapshot.ID, reading read: (Data) -> JSONRepresentation? = { _ in nil }) -> Draft {
+            // Every change the app makes opens a draft here, so a `.whenIdle` wait restarts here too.
+            if case .whenIdle(let duration)? = autosave {
+                autosaveTask?.cancel()
+                autosaveTask = Task { [weak self] in
+                    do { try await Task.sleep(for: duration) } catch { return }
+                    self?.saveAutomatically()
+                }
+            }
             if let draft: Draft = drafts[identifier] { return draft }
             let saved: Data? = (try? database.rows(where: "id = ?", [identifier.text]))?.first?.json
             let draft = Draft(base: saved.flatMap { read($0) ?? JSONRepresentation(data: $0) })
@@ -456,6 +514,17 @@ extension Database {
 }
 
 extension Database.Context {
+    /// When a context saves on its own, as `JSONEncoder.DateEncodingStrategy` says how a date encodes.
+    public enum AutosaveStrategy: Hashable, Sendable {
+        /// Saves once no change has come for `duration`, so a burst of edits saves once, after the pause, and also
+        /// `.whenInactive`, so the last edits before leaving the app are never lost.
+        case whenIdle(for: Duration)
+        /// Saves when the app stops being active: on iOS, iPadOS, visionOS and tvOS when a window loses focus, such as
+        /// for the app switcher, and on macOS when another app becomes active or the app quits. Nowhere else, such as
+        /// on Linux.
+        case whenInactive
+    }
+
     /// One value's unsaved change: the value as the app changed it, and the saved value it started from.
     @Observable
     final class Draft {
@@ -473,8 +542,8 @@ extension Database.Context {
 }
 
 extension Database {
-    /// The context views share, as `ModelContainer.mainContext`: made on first use in `Server.defaultZone`, and kept as
-    /// long as the database.
+    /// The context views share, as `ModelContainer.mainContext`: made on first use in `Server.defaultZone`, saving
+    /// `.whenInactive`, and kept as long as the database.
     ///
     /// ```swift
     /// WindowGroup { NoteList().environment(database.mainContext) }
@@ -482,7 +551,7 @@ extension Database {
     @MainActor public var mainContext: Context {
         _mainContext.withLock { context in
             if let context { return context }
-            let made = Context(self)
+            let made = Context(self, autosave: .whenInactive)
             context = made
             return made
         }

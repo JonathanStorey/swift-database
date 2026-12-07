@@ -31,3 +31,5 @@ jobs:
           set -o pipefail
           swift test 2>&1 | tee "$RUNNER_TEMP/test.log"
           grep -q "Test run with .* passed" "$RUNNER_TEMP/test.log"
+      # `swift test` builds for macOS only, so the iOS code, such as autosave's UIKit notifications, is compiled here.
+      - run: xcodebuild build -scheme SwiftDatabase -destination 'generic/platform=iOS' -skipMacroValidation -quiet
