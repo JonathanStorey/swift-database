@@ -75,7 +75,7 @@ struct StartTests {
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         let session = try #require(server.kept.withLock { $0 })
         try session.transaction { batch in
-            batch.merge(row: serverRow("2", json: Data(#"{"id":"2","title":"B"}"#.utf8), tag: Data([1])))
+            batch.merge(snapshot: serverRow("2", json: Data(#"{"id":"2","title":"B"}"#.utf8), tag: Data([1])))
             batch.save(token: 5)
         }
         #expect(try database.fetch(Note.self, id: "2") == Note(id: "2", title: "B"))

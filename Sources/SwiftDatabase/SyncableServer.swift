@@ -11,7 +11,7 @@ public protocol SyncableServer: Sendable {
     /// with its owner.
     ///
     /// `DefaultZone`, the default, means a server without zones. An optional zone, such as `String?`, has `nil` as
-    /// its `defaultZone`, and any other zone, such as `String`, names its own. Each value's address is a `Row.ID`:
+    /// its `defaultZone`, and any other zone, such as `String`, names its own. Each value's address is a `Snapshot.ID`:
     /// its type's name, its `Identifiable.id` and its zone.
     associatedtype Zone: Hashable & Codable & Sendable = DefaultZone
     /// The server's bookmark for what it has already fetched, such as a `Date` or a cursor.
@@ -52,13 +52,13 @@ public protocol SyncableServer: Sendable {
 
     /// Brings the server's changes here, such as its account, its zones and pages of rows.
     ///
-    /// Save each page in one `session.transaction(_:)`, in order: `merge(row:)` for each row, then `save(token:for:)`
+    /// Save each page in one `session.transaction(_:)`, in order: `merge(snapshot:)` for each row, then `save(token:for:)`
     /// with the token that covers everything up to and including it, so a fetch that stops partway resumes after the
     /// last page saved. Throw when the server fails, and rethrow an error from `session`, which means nothing was
     /// saved.
     func fetchChanges(into session: Database<Self>.Session) async throws
 
-    /// Uploads `session.pending()` and, in a `session.transaction(_:)`, calls `rebase(row:)` with each row the server
+    /// Uploads `session.pending()` and, in a `session.transaction(_:)`, calls `rebase(snapshot:)` with each row the server
     /// accepted, as it was sent, with the server's new tag.
     ///
     /// The database calls it after `fetchChanges(into:)`, so each pending row carries the server's latest tag.

@@ -42,30 +42,44 @@ public struct Local: SyncableServer {
 Anything else a server offers, such as removing a zone on the server or sharing one, is a method on the server's own
 type, not on the protocol.
 
-## Rows
+## Snapshots
 
-A server reads and writes `Database.Row`s:
+A server reads and writes `Database.Snapshot`s. A snapshot is one stored value of any registered type, as SwiftData's
+`DefaultSnapshot` carries a model of any type to and from a custom `DataStore`:
 
-- **`id: Row.ID`** is the value's address: its type's name (`"Note"`), its `Identifiable.id` as JSON, and its `zone`.
+- **`id: Snapshot.ID`** is the value's address: its type's name (`"Note"`), its `Identifiable.id` as JSON, and its `zone`.
   The database stores it as canonical JSON, with sorted keys and `null` fields left out.
 - **`json: Data?`** is the value, a JSON object. `nil` means a removal.
 - **`tag: Data?`** is the server's version of the last synced value, such as an eTag or `CKRecord` system fields. The
   database never reads it.
-- **`patch: JSONDifference?`** is read-only. On a pending row, its paths name every key that changed since the last
+- **`patch: JSONDifference?`** is read-only. On a pending snapshot, its paths name every key that changed since the last
   sync, so a server can upload changed fields only. A value that never synced patches back to nothing, so its patch
   names every key.
 - **`error: Data?`** is the server's own note about a refusal, saved with `save(error:for:)`.
 
-The server builds the `Row.ID` of everything it fetches with `Row.ID(type:id:zone:)`. The type name must be the one the
+The server builds the `Snapshot.ID` of everything it fetches with `Snapshot.ID(type:id:zone:)`. The type name must be the one the
 app registered, which is a key of `session.schemas`.
 
-**Link rows are rows too.** Links, which `@Reference` and `@References` read, are rows of type `"Reference"` with JSON
-like `{"id": …, "source": {…}, "target": {…}, "timestamp": …}`. Whenever a registered type has a reference, the
-database asks `schema(for:)` about the link type as well, so `session.schemas["Reference"]` holds its schema and a
-server can refuse links as the database opens. No registered type may be named `Reference`.
+**Links are snapshots too**, of type `"Reference"`, and the app never sees them.
+[Relationships](#relationships) explains them, since a server must understand them to keep relationships intact.
 
-**Not every row has a schema.** A newer app version's types reach an older one as rows whose type `session.schemas`
-does not know. A server must sync a row it has no schema for as plain JSON, never drop it.
+**Not every snapshot has a schema.** A newer app version's types reach an older one as snapshots whose type
+`session.schemas` does not know. A server must sync one it has no schema for as plain JSON, never drop it.
+
+**A server that reshapes snapshots must give them back exactly.** A server may store values however its service
+wants, such as a note's links folded into a `tags` field on the note's record. Whatever it stores must let it rebuild
+each snapshot it was sent, with the same `id` and JSON: a server folding links keeps each link's id and JSON in that
+field. Then it never needs the database's rules, such as how a link's id is made.
+
+**Joins read the database.** `session.fetch(_:where:in:)` returns the snapshots of one type in one zone that a
+`JSONFilter` accepts, as `CKQuery(recordType:predicate:)` finds records, such as every link of a note:
+
+```swift
+let note: String = noteID.text   // the note's id, as a link stores it
+let links: [Database<NotesServer>.Snapshot] = try session.fetch("Reference", where: .or(
+    .comparison(["source", "id"], .equal, .string(note)),
+    .comparison(["target", "id"], .equal, .string(note))), in: zone)
+```
 
 ## Zones
 
@@ -109,7 +123,7 @@ struct ZoneID: Hashable, Codable, Sendable {
 }
 ```
 
-Links never cross zones: a link row lives in the zone of the value holding it. A server that maps zones onto its own,
+Links never cross zones: a link lives in the zone of the value holding it. A server that maps zones onto its own,
 such as CloudKit record zones, keeps every value and its links in the same one.
 
 When the server learns that a zone is gone, it calls `delete(zone:)`. When the server lost a zone the app still has,
@@ -155,8 +169,8 @@ struct NotesServer: SyncableServer {
             let page: NotesService.Page = try await service.changes(since: cursor)
             try session.transaction { batch in
                 for change in page.changes {
-                    let id = Database<NotesServer>.Row.ID(type: change.type, id: change.id, zone: change.zone)
-                    batch.merge(row: Database<NotesServer>.Row(id: id, json: change.json, tag: change.version))
+                    let id = Database<NotesServer>.Snapshot.ID(type: change.type, id: change.id, zone: change.zone)
+                    batch.merge(snapshot: Database<NotesServer>.Snapshot(id: id, json: change.json, tag: change.version))
                 }
                 batch.save(token: page.cursor)
             }
@@ -167,9 +181,9 @@ struct NotesServer: SyncableServer {
 }
 ```
 
-`merge(row:)` does all the work of meeting local changes:
+`merge(snapshot:)` does all the work of meeting local changes:
 
-- A row without JSON is a removal.
+- A snapshot without JSON is a removal.
 - JSON equal to the local value, such as our own upload coming back, ends the pending change without merging.
 - Otherwise the server's JSON becomes the base and local changes merge on top. Types and properties that conform to
   `Mergeable` settle their own conflicts, and `mergeStrategy` settles the rest.
@@ -179,33 +193,46 @@ struct NotesServer: SyncableServer {
 
 ```swift
     func sendChanges(from session: Database<NotesServer>.Session) async throws {
-        let pending: [Database<NotesServer>.Row] = try session.pending()
-        let results: [NotesService.Result] = try await service.upload(pending)
-        try session.transaction { batch in
-            for (row, result) in zip(pending, results) {
-                switch result {
-                case .accepted(let version):
-                    batch.rebase(row: Database<NotesServer>.Row(id: row.id, json: row.json, tag: version))
-                case .conflict:
-                    break   // stays pending: the next fetch merges, the next sync sends again
-                case .refused:
-                    batch.revert(id: row.id)
+        let pending: [Database<NotesServer>.Snapshot] = try session.pending()
+        // Parents before children, so a note's folder exists before the note and both ends before their links.
+        // Removals go the other way, children first.
+        let byType: [String: [Database<NotesServer>.Snapshot]] = Dictionary(grouping: pending, by: \.id.type)
+        let order: [String] = ["Folder", "Note", "Tag", "Reference"]
+        let saves = order.flatMap { byType[$0, default: []] }.filter { $0.json != nil }
+        let removals = order.reversed().flatMap { byType[$0, default: []] }.filter { $0.json == nil }
+        // Types the server does not know, such as a newer version's, go last.
+        let rest = byType.filter { !order.contains($0.key) }.values.flatMap(\.self)
+        for batch in (saves + removals + rest).chunked(into: 400) {   // the server's own slicing
+            let results: [NotesService.Result] = try await service.upload(batch)
+            try session.transaction { transaction in
+                for (snapshot, result) in zip(batch, results) {
+                    switch result {
+                    case .accepted(let version):
+                        transaction.rebase(snapshot: Database<NotesServer>.Snapshot(id: snapshot.id, json: snapshot.json, tag: version))
+                    case .conflict:
+                        break   // stays pending: the next fetch merges, the next sync sends again
+                    case .refused:
+                        transaction.revert(id: snapshot.id)
+                    }
                 }
             }
         }
     }
 ```
 
-- **Rebase with the row as it was sent**, never with the current value. The database compares them, and anything the
+Order and batch size are the server's: `pending()` hands over every pending snapshot, and the server groups, orders and
+slices them as its service needs.
+
+- **Rebase with the snapshot as it was sent**, never with the current value. The database compares them, and anything the
   app changed during the upload stays pending for the next sync.
 - **Leave out a conflict.** It stays pending, the next fetch merges the server's value with its new tag, and the next
   sync sends it again. `sync()` fetches before it sends for exactly this reason.
 - **Refused for good** means `revert(id:)`, which puts back the last synced value, or deletes a value that never
   synced. A refusal that the app's next edit might fix, such as a record too large, is `save(error:for:)` instead, so
-  the server can skip that row until the app saves it again.
-- **The server lost a value** means `rebase(row:)` with a row that has neither JSON nor tag. The value is sent again as
-  new.
-- `transaction` returns each row it could not rebase. Those stay pending: send them again only after they change.
+  the server can skip that value until the app saves it again.
+- **The server lost a value** means `rebase(snapshot:)` with a snapshot that has neither JSON nor tag. The value is sent
+  again as new.
+- `transaction` returns each snapshot it could not rebase. Those stay pending: send them again only after they change.
 
 ## Servers that sync on their own
 
@@ -221,18 +248,126 @@ A server built on an engine that schedules its own work, such as `CKSyncEngine`,
 - **Never call `sync()` or `refresh()` from inside the server.** Both wait for the server's own work to finish, so the
   call never returns.
 
-## Relationships and assets
+## Relationships
 
-**Links are rows.** A server syncs a link row like any other value, in its holder's zone. Delete rules run in the
-app's context, so a cascade reaches the server as ordinary deletions and needs no server-side rule.
+The app never sees a link. It declares `@Reference` and `@References` properties, a context's `insert(_:into:at:)`,
+`remove(_:from:at:)` and `delete` write the links, and every fetch reads them back into those properties. A server sees
+the opposite side. A holder's JSON never contains its references, and every link is a snapshot of its own, of type
+`"Reference"`. Links are the one kind of snapshot whose meaning a server has to know, because they are where every
+relationship lives.
 
-**A holder's schema names its links, but its JSON never holds them.** A `@References var tags` property appears in the
-holder's `JSONSchema` as `_tags`, marked `x-reference`. A server that builds record fields from schemas must skip every
-`x-reference` property.
+### A link
+
+These types make three links:
+
+```swift
+struct Folder: Codable, Identifiable {
+    var id: String
+    @References(to: Note.self, deleteRule: .cascade) var notes: References<Note>
+}
+
+struct Note: Codable, Identifiable {
+    var id: String
+    @Reference(from: \Folder.notes) var folder: Reference<Folder>?   // answers Folder.notes: one-to-many
+    @References var tags: References<Tag>                            // answered by Tag.notes: many-to-many
+    @References var related: References<Note>                        // answered by nothing: a pointer
+}
+
+struct Tag: Codable, Identifiable {
+    var id: Int
+    @References(from: \Note.tags) var notes: References<Note>
+}
+```
+
+Putting note `n1` in folder `f1`, tagging it `1` and relating it to `n2` stores the folder, the notes and the tag as
+`{"id":"f1"}`, `{"id":"n1"}`, `{"id":"n2"}` and `{"id":1}`, with no references in them, and these three link snapshots:
+
+```json
+{"id": "05DCC2FD-A08F-C4EB-F402-9BBB27585C96",
+ "source": {"type": "Folder", "path": "notes", "id": "\"f1\""},
+ "target": {"type": "Note", "path": "folder", "id": "\"n1\""},
+ "timestamp": "01A2517B-A621-7569-AA33-97FADCE62A81"}
+
+{"id": "186BD060-E03C-2BE3-FA89-B1684769B8BB",
+ "source": {"type": "Note", "path": "tags", "id": "\"n1\""},
+ "target": {"type": "Tag", "path": "notes", "id": "1"},
+ "timestamp": "01A2517B-A61F-7191-A315-F2E06E43F5A6"}
+
+{"id": "53312F2C-7D23-2DB7-3D91-28FCD7CE8BF2",
+ "source": {"type": "Note", "path": "related", "id": "\"n1\""},
+ "target": {"type": "Note", "id": "\"n2\""},
+ "timestamp": "01A2517B-A624-74BC-9DAD-75F9A491B63E"}
+```
+
+- **`source`** is the end whose property has no `from:`: the property another one answers, such as `Folder.notes`, or
+  a pointer, such as `Note.related`. `type` is its type's name, `path` its property, and `id` its `Identifiable.id`
+  as stored JSON text, so a `String` id reads `"\"f1\""` and an `Int` id reads `"1"`.
+- **`target`** is the value pointed at. Its `path` is the property that answers with `from:`, such as `Note.folder`.
+  A pointer's target has no `path`, since its type knows nothing of the link.
+- **`timestamp`** is when the link was made, a version 7 UUID that sorts by time. It orders the links on a to-many
+  side, oldest first, and it never changes.
+- **`id`** is derived from the source, then the target. The same link always has the same id, on every device, so
+  two devices tagging one note with one tag make one snapshot, not two. A property that is its own other side, such as
+  `@References(from: \Contact.self) var friends`, puts the end with the lesser id first, so either end makes the
+  same link. The snapshot's `Snapshot.ID` is that id, with type `"Reference"`, in the holder's zone.
+
+### What a link means
+
+A link stores no kind and no rule. The holders' schemas say both, as the database records them in `database.schemas`
+and hands them to a server whose `Schema` is `JSONSchema`. A server with its own `Schema` reads them from
+`JSONSchema(for:)` in its `schema(for:)`. Each reference appears under its property's name with an underscore, which
+is never a key in the JSON:
+
+```json
+"_folder":  {"type": "string", "x-reference": "Note.folder: Reference<Folder>?", "x-source": "notes"},
+"_tags":    {"type": "array", "items": {"type": "integer"}, "x-reference": "Note.tags: References<Tag>"},
+"_related": {"type": "array", "items": {"type": "string"}, "x-reference": "Note.related: References<Note>"}
+```
+
+- **`x-reference`** is the property as Swift declares it: `Reference<T>?` holds one, and `References<T>` holds many.
+- **`x-source`** is on the side with `from:`, naming the property it answers, or `"self"`.
+- **`x-delete-rule`** is on the source side when it is `cascade` or `deny`, and absent for `nullify`.
+
+The two shapes make the kind. Many answered by one is one-to-many, one answered by one is one-to-one, and many
+answered by many is many-to-many. A reference nothing answers is a pointer. A server that builds fields from schemas
+must skip every `x-reference` property, since the value never holds it.
+
+### What the database takes care of
+
+- **Each link merges on its own.** Two devices adding different tags to one note make two snapshots, so they never
+  conflict. Unlinking removes the link's snapshot.
+- **Links never cross zones.** A link lives in its holder's zone, with both ends.
+- **Delete rules run in the app.** A cascade reaches the server as ordinary removals of each value and each link, and
+  `nullify` as removals of the links. A server needs no rules of its own, and should add none, such as a service-side
+  cascade, since it would delete what the app never deleted.
+- **Fetched order doesn't matter.** A link may arrive before either end, or outlive one that another device deleted.
+  The database keeps it, and fetching a reference's targets leaves out any that are missing.
+
+### Presenting links to a service
+
+A server may sync links in either of two ways.
+
+**Flattened**, each link snapshot as its own record or table row, such as a `Reference` record type. This is the
+simplest, it keeps per-link merging on the service, and it is what `CKRecordServer` does. A service with foreign keys
+needs both ends before a link, so send links after values and remove them before values.
+
+**Folded** into the records of the service's own design, such as a `folder` field on a note record or a `tags` list.
+Then:
+
+- **Round-trip each link exactly.** Keep each link's `id` and JSON, its `timestamp` included, inside the field, so a
+  fetch rebuilds the same snapshots. When the service drops a link from the field, call `delete(id:)` with its stored
+  id. The server never needs the database's rule for link ids.
+- **Send the holder whenever a link changes.** For each pending link, find every link of its holder with
+  `session.fetch("Reference", where:in:)` and send the holder's record with all of them. Then rebase each link snapshot
+  with the record's new tag.
+- **Merge lists yourself.** A folded to-many list gives up per-link merging on the service: two devices adding
+  different tags conflict on one record. Merge the two lists by link id before saving.
+
+## Assets
 
 **Assets travel as file URLs.** A top-level property its schema marks `x-asset` reaches the server as a `file://` URL
 string to a file in the database's asset folder. A server sends that file however it sends files. When it fetches one,
-it downloads the file and merges the row with that file's URL in the property. The database copies the file into its
+it downloads the file and merges the snapshot with that file's URL in the property. The database copies the file into its
 folder during the transaction, so the server may delete its download once the transaction returns. A URL that is not
 a readable file is kept as given and logged.
 
@@ -271,12 +406,16 @@ the file belonged to another server is not deleted on this one, so it comes back
 ## Checklist
 
 - [ ] `Zone` encodes the user's own zones as a bare string, and never changes its encoding.
-- [ ] Every page's token is saved in the same transaction as its rows.
+- [ ] Every page's token is saved in the same transaction as its snapshots.
 - [ ] `nil` from `token(for:)` fetches everything.
-- [ ] Accepted rows are rebased as sent, with the server's new tag.
+- [ ] Accepted snapshots are rebased as sent, with the server's new tag.
 - [ ] Conflicts are left pending, and refusals are reverted or saved as errors.
-- [ ] Rows without a schema, such as link rows, sync as plain JSON.
+- [ ] Snapshots without a schema, such as a newer version's, sync as plain JSON.
+- [ ] A server that reshapes snapshots gives them back with the same id and JSON.
+- [ ] Saves go parents first and removals children first, where the service needs an order.
 - [ ] `x-reference` properties never become server fields.
+- [ ] Links sync flattened, or folded with each link's id and JSON kept, so they round-trip exactly.
+- [ ] The service has no delete rules of its own.
 - [ ] Asset files are uploaded and downloaded, and arrive as file URLs.
 - [ ] An engine-based server enqueues `session.pending()` as it starts.
 - [ ] The server type's name stays stable, since tokens are saved under it.
@@ -290,13 +429,9 @@ hard parts of writing a server are the meanings above, not the API: rebasing as 
 and never changing how a zone encodes.
 
 Fixed since the first draft: undecodable zones are deleted only after a switch of servers, a type named `Reference`
-is refused, and the link rows have a schema the server describes.
-
-Still open:
-
-1. **`pending()` returns every pending row, with its JSON, at once.** After a switch, that is the whole database.
-   `CKRecordServer` reads all of it just to hand its engines a window of ids. A page of pending rows, after a given
-   identifier and up to a limit, would let a server send in bounded pieces.
+is refused, the links have a schema the server describes, and `session.fetch(_:where:in:)` lets a server join. Order
+and batching stay the server's, from `pending()`: its one cost is memory, since after a large switch it holds every
+value at once.
 
 Documented above rather than changed:
 

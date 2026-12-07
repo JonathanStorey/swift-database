@@ -9,7 +9,7 @@ extension Database {
     /// missing from an older version's JSON reads as `false`, `0` or `""`, and text compares as Swift's `String` does.
     ///
     /// - Throws: `DatabaseError.table` with `SQLITE_MISUSE` when part of `filter` has no SQL form, such as a key holding `"`.
-    func rows(of type: String, where filter: JSONFilter, in zone: Server.Zone) throws(Error) -> [Row] {
+    func rows(of type: String, where filter: JSONFilter, in zone: Server.Zone) throws(Error) -> [Snapshot] {
         var arguments: [(any Sendable)?] = []
         // Qualified, since inside `json_each` a bare `value` names the element's own column.
         guard let condition: String = filter.sql(on: #""values".value"#, schema: schemas[type], arguments: &arguments) else {
@@ -40,7 +40,7 @@ extension Database {
 
     /// The values the public `fetch` returns, leaving out each value whose id is in `excluded`, as a context's drafts.
     func fetch<T: Codable & Identifiable>(
-        _ type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], offset: Int, limit: Int?, excluding excluded: Set<Row.ID>, in zone: Server.Zone
+        _ type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], offset: Int, limit: Int?, excluding excluded: Set<Snapshot.ID>, in zone: Server.Zone
     ) throws(Error) -> [T] where T.ID: Codable & Sendable {
         let name: String = String(describing: type)
         var arguments: [(any Sendable)?] = []
@@ -53,7 +53,7 @@ extension Database {
         if isExact { arguments += [Int64(limit ?? -1), Int64(offset)] }
         var values: [T] = []
         for columns in try execute(#"SELECT id, value FROM "values" WHERE \#(condition) ORDER BY \#(order)\#(isExact ? " LIMIT ? OFFSET ?" : "")"#, arguments) {
-            guard let text = columns[0] as? String, let id = Row.ID(text: text), let json = columns[1] as? String else { continue }
+            guard let text = columns[0] as? String, let id = Snapshot.ID(text: text), let json = columns[1] as? String else { continue }
             let userInfo: [CodingUserInfoKey: any Sendable] = try linkInfo(for: id)
             if let value: T = decode(type, from: resolvingAssets(in: Data(json.utf8), type: name), id: id, userInfo: userInfo) { values.append(value) }
         }
@@ -73,7 +73,7 @@ extension Database {
     }
 
     /// The count the public `count` returns, leaving out each value whose id is in `excluded`, as a context's drafts.
-    func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?, excluding excluded: Set<Row.ID>, in zone: Server.Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
+    func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?, excluding excluded: Set<Snapshot.ID>, in zone: Server.Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
         var arguments: [(any Sendable)?] = []
         let (condition, isFiltered) = self.condition(of: String(describing: type), where: predicate, excluding: excluded, in: zone, arguments: &arguments)
         guard isFiltered else {
@@ -86,7 +86,7 @@ extension Database {
     /// accepts, binding its constants onto `arguments`, and whether it holds the whole predicate. Without it, it
     /// selects every value of the type in the zone, and Swift filters them.
     private func condition<T: Decodable>(
-        of name: String, where predicate: Predicate<T>?, excluding excluded: Set<Row.ID>, in zone: Server.Zone, arguments: inout [(any Sendable)?]
+        of name: String, where predicate: Predicate<T>?, excluding excluded: Set<Snapshot.ID>, in zone: Server.Zone, arguments: inout [(any Sendable)?]
     ) -> (String, isFiltered: Bool) {
         let (zoneCondition, zoneArguments) = Self.condition(for: zone)
         arguments += zoneArguments
@@ -107,7 +107,7 @@ extension Database {
 
     /// What decoding the value `id` needs in `userInfo` to fill its `@Reference` and `@References` properties: every
     /// saved link touching it, and its id. Empty for a type without any.
-    func linkInfo(for id: Row.ID) throws(Error) -> [CodingUserInfoKey: any Sendable] {
+    func linkInfo(for id: Snapshot.ID) throws(Error) -> [CodingUserInfoKey: any Sendable] {
         guard let schema = schemas[id.type], case .object(let properties, _) = schema else { return [:] }
         // Each property's name, such as `tags` for the macro's `_tags`.
         let names: [String] = properties.compactMap { property in

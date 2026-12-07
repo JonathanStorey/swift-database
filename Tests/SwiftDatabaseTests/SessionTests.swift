@@ -2,6 +2,7 @@ import Foundation
 @testable import SwiftDatabase
 import Synchronization
 import Testing
+import Versioning
 
 /// A server with a token per key, as a server with several cursors keeps them.
 struct KeyedServer: SyncableServer {
@@ -12,14 +13,14 @@ struct KeyedServer: SyncableServer {
     func sendChanges(from session: Database<KeyedServer>.Session) async throws {}
 }
 
-private typealias Row = Database<KeyedServer>.Row
+private typealias Snapshot = Database<KeyedServer>.Snapshot
 
-private func id(_ key: String, in zone: String? = nil) -> Database<KeyedServer>.Row.ID {
-    Database<KeyedServer>.Row.ID(type: "Note", id: key, zone: zone)
+private func id(_ key: String, in zone: String? = nil) -> Database<KeyedServer>.Snapshot.ID {
+    Database<KeyedServer>.Snapshot.ID(type: "Note", id: key, zone: zone)
 }
 
-private func row(_ key: String, _ title: String, tag: UInt8, in zone: String? = nil) -> Row {
-    Row(id: id(key, in: zone), json: Data(#"{"id":"\#(key)","title":"\#(title)"}"#.utf8), tag: Data([tag]))
+private func row(_ key: String, _ title: String, tag: UInt8, in zone: String? = nil) -> Snapshot {
+    Snapshot(id: id(key, in: zone), json: Data(#"{"id":"\#(key)","title":"\#(title)"}"#.utf8), tag: Data([tag]))
 }
 
 struct SessionTests {
@@ -45,10 +46,10 @@ struct SessionTests {
 
     @Test func mergingRowsKeepsTheTokens() throws {
         try session.transaction { batch in
-            batch.merge(row: row("1", "A", tag: 1))
+            batch.merge(snapshot: row("1", "A", tag: 1))
             batch.save(token: 1)
         }
-        try session.transaction { $0.merge(row: row("2", "B", tag: 1)) }
+        try session.transaction { $0.merge(snapshot: row("2", "B", tag: 1)) }
         #expect(try session.token() == 1)
         #expect(try database.fetch(Note.self, id: "2") == Note(id: "2", title: "B"))
     }
@@ -56,7 +57,7 @@ struct SessionTests {
     @Test func aBatchThatThrowsWritesNothing() throws {
         #expect(throws: DatabaseError.self) {
             try session.transaction { (batch) throws(DatabaseError) in
-                batch.merge(row: row("1", "A", tag: 1))
+                batch.merge(snapshot: row("1", "A", tag: 1))
                 throw DatabaseError.table(code: 1, message: "stop")
             }
         }
@@ -64,10 +65,10 @@ struct SessionTests {
     }
 
     @Test func fetchFindsStoredAndPendingRows() throws {
-        try session.transaction { $0.merge(row: row("3", "C", tag: 7)) }
+        try session.transaction { $0.merge(snapshot: row("3", "C", tag: 7)) }
         try database.transaction { $0.insert([Note(id: "1", title: "A"), Note(id: "2", title: "B")]) }
         #expect(try session.fetch(pending: [id("1"), id("3")]).map(\.id) == [id("1")])
-        #expect(try session.fetch(pending: [Database<KeyedServer>.Row.ID]()).isEmpty)
+        #expect(try session.fetch(pending: [Database<KeyedServer>.Snapshot.ID]()).isEmpty)
         #expect(try session.fetch(id: id("3"))?.tag == Data([7]))
         #expect(try session.fetch(id: id("9")) == nil)
     }
@@ -76,29 +77,29 @@ struct SessionTests {
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         let sent = try #require(try session.pending().first)
         try database.transaction { $0.insert(Note(id: "1", title: "B")) }
-        try session.transaction { $0.rebase(row: Row(id: sent.id, json: sent.json, tag: Data([1]))) }
+        try session.transaction { $0.rebase(snapshot: Snapshot(id: sent.id, json: sent.json, tag: Data([1]))) }
         #expect(try database.fetch(Note.self, id: "1") == Note(id: "1", title: "B"))
         let pending = try session.pending()
         #expect(pending.map(\.tag) == [Data([1])])
-        try session.transaction { $0.rebase(row: Row(id: sent.id, json: pending[0].json, tag: Data([2]))) }
+        try session.transaction { $0.rebase(snapshot: Snapshot(id: sent.id, json: pending[0].json, tag: Data([2]))) }
         #expect(try session.pending().isEmpty)
     }
 
     @Test func rebaseReturnsWhatItCouldNot() throws {
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
-        let broken = Row(id: id("1"), json: Data("not JSON".utf8), tag: Data([1]))
-        #expect(try session.transaction { $0.rebase(row: broken) } == [broken])
+        let broken = Snapshot(id: id("1"), json: Data("not JSON".utf8), tag: Data([1]))
+        #expect(try session.transaction { $0.rebase(snapshot: broken) } == [broken])
         #expect(try session.fetch(pending: [id("1")]).count == 1)
     }
 
     @Test func rebasingOntoNothingSendsAValueAgainAsNew() throws {
         try session.transaction { batch in
-            batch.merge(row: row("1", "A", tag: 1))
-            batch.merge(row: row("2", "B", tag: 1))
+            batch.merge(snapshot: row("1", "A", tag: 1))
+            batch.merge(snapshot: row("2", "B", tag: 1))
         }
         try database.transaction { $0.delete(Note.self, id: "2") }
         try session.transaction { batch in
-            for key in ["1", "2"] { batch.rebase(row: Row(id: id(key), json: nil, tag: nil)) }
+            for key in ["1", "2"] { batch.rebase(snapshot: Snapshot(id: id(key), json: nil, tag: nil)) }
         }
         let pending = try session.pending()
         #expect(pending.map(\.id) == [id("1")])
@@ -107,7 +108,7 @@ struct SessionTests {
     }
 
     @Test func revertSetsTheValueBackToTheBase() throws {
-        try session.transaction { $0.merge(row: row("1", "A", tag: 1)) }
+        try session.transaction { $0.merge(snapshot: row("1", "A", tag: 1)) }
         try database.transaction { $0.insert([Note(id: "1", title: "B"), Note(id: "2", title: "New")]) }
         try session.transaction { batch in
             batch.revert(id: id("1"))
@@ -120,7 +121,7 @@ struct SessionTests {
     }
 
     @Test func deleteKeepsARowTheServerNeverHad() throws {
-        try session.transaction { $0.merge(row: row("1", "A", tag: 1)) }
+        try session.transaction { $0.merge(snapshot: row("1", "A", tag: 1)) }
         try database.transaction { $0.insert([Note(id: "1", title: "B"), Note(id: "2", title: "New")]) }
         try session.transaction { batch in
             batch.delete(id: id("1"))
@@ -132,8 +133,8 @@ struct SessionTests {
 
     @Test func zoneOperationsLeaveOtherZones() throws {
         try session.transaction { batch in
-            batch.merge(row: row("1", "A", tag: 1, in: "work"))
-            batch.merge(row: row("2", "B", tag: 1))
+            batch.merge(snapshot: row("1", "A", tag: 1, in: "work"))
+            batch.merge(snapshot: row("2", "B", tag: 1))
         }
         try session.transaction { $0.rebase(zone: "work") }
         #expect(try session.pending().map(\.id) == [id("1", in: "work")])
@@ -145,8 +146,8 @@ struct SessionTests {
 
     @Test func rebaseAllSendsEveryValueAgainAsNewAndKeepsTheTokens() throws {
         try session.transaction { batch in
-            batch.merge(row: row("1", "A", tag: 1, in: "work"))
-            batch.merge(row: row("2", "B", tag: 1))
+            batch.merge(snapshot: row("1", "A", tag: 1, in: "work"))
+            batch.merge(snapshot: row("2", "B", tag: 1))
             batch.save(token: 1)
         }
         try database.transaction { $0.delete(Note.self, id: "2") }
@@ -159,7 +160,7 @@ struct SessionTests {
     }
 
     @Test func anErrorIsKeptUntilAnotherWrite() throws {
-        try session.transaction { $0.merge(row: row("1", "A", tag: 1)) }
+        try session.transaction { $0.merge(snapshot: row("1", "A", tag: 1)) }
         try database.transaction { $0.insert(Note(id: "1", title: "B")) }
         try session.transaction { batch in
             batch.save(error: Data([7]), for: id("1"))
@@ -171,13 +172,13 @@ struct SessionTests {
         try database.transaction { $0.insert(Note(id: "1", title: "C")) }
         #expect(try session.fetch(id: id("1"))?.error == nil)
         try session.transaction { $0.save(error: Data([7]), for: id("1")) }
-        try session.transaction { $0.merge(row: row("1", "D", tag: 2)) }
+        try session.transaction { $0.merge(snapshot: row("1", "D", tag: 2)) }
         #expect(try session.fetch(id: id("1"))?.error == nil)
     }
 
     @Test func deleteAllDeletesEveryRowAndToken() throws {
         try session.transaction { batch in
-            batch.merge(row: row("1", "A", tag: 1, in: "work"))
+            batch.merge(snapshot: row("1", "A", tag: 1, in: "work"))
             batch.save(token: 1, for: "private")
         }
         try database.transaction { $0.insert(Note(id: "2", title: "New")) }
@@ -187,19 +188,56 @@ struct SessionTests {
     }
 
     @Test func aBatchIsObservedOnceAndARebaseNotAtAll() throws {
-        let seen = Mutex<[Set<Database<KeyedServer>.Row.ID>]>([])
+        let seen = Mutex<[Set<Database<KeyedServer>.Snapshot.ID>]>([])
         let observer = database.observe { transaction in seen.withLock { $0.append(transaction.ids) } }
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         let sent = try session.pending()
         try session.transaction { batch in
-            for row in sent { batch.rebase(row: Row(id: row.id, json: row.json, tag: Data([1]))) }
+            for row in sent { batch.rebase(snapshot: Snapshot(id: row.id, json: row.json, tag: Data([1]))) }
         }
         try session.transaction { batch in
-            batch.merge(row: row("2", "B", tag: 1))
-            batch.merge(row: row("3", "C", tag: 1))
+            batch.merge(snapshot: row("2", "B", tag: 1))
+            batch.merge(snapshot: row("3", "C", tag: 1))
         }
         database.waitForObservers()
         #expect(seen.withLock { $0 } == [[id("1")], [id("2"), id("3")]])
         _ = observer
+    }
+
+    @Test func aServerFetchesTheRowsOfATypeThatAFilterAccepts() throws {
+        try database.transaction { batch in
+            batch.insert(Note(id: "1", title: "A"))
+            batch.insert(Note(id: "2", title: "B"))
+            batch.insert(Note(id: "3", title: "A"), in: "work")
+            batch.insert(Note(id: "4", title: "A"))
+        }
+        try database.transaction { $0.delete(Note.self, id: "4") }
+        let found = try session.fetch("Note", where: .comparison(["title"], .equal, .string("A")), in: nil)
+        #expect(found.map(\.id) == [id("1")])
+        #expect(try session.fetch("Note", where: .comparison(["title"], .equal, .string("A")), in: "work").map(\.id) == [id("3", in: "work")])
+        #expect(try session.fetch("Tag", where: .constant(true), in: nil).isEmpty)
+    }
+}
+
+/// A server joining values with their links through `Session.fetch(_:where:in:)`.
+@MainActor
+struct SessionLinkTests {
+    typealias Note = ReferenceTests.Note
+    typealias Tag = ReferenceTests.Tag
+    typealias Folder = ReferenceTests.Folder
+
+    @Test func aServerFindsEveryLinkOfAValue() throws {
+        let database = try LocalDatabase(for: [Note.self, Tag.self, Folder.self], file: nil)
+        let context = LocalDatabase.Context(database)
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.insert(Tag(id: 2), into: Note(id: "n1"), at: \.tags)
+        try context.insert(Tag(id: 3), into: Note(id: "n2"), at: \.tags)
+        try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
+        try context.save()
+        let note: String = JSONRepresentation.string("n1").text
+        let links = try LocalDatabase.Session(database: database).fetch(
+            "Reference", where: .or(.comparison(["source", "id"], .equal, .string(note)), .comparison(["target", "id"], .equal, .string(note))), in: nil)
+        #expect(links.count == 3)
+        #expect(Set(try links.map { try JSONDecoder().decode(Relationship.Reference.self, from: #require($0.json)).source.type }) == ["Note", "Folder"])
     }
 }

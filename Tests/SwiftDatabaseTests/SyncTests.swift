@@ -7,12 +7,12 @@ import Versioning
 /// A server whose tokens count pages: token `n` covers the first `n` pages.
 private final class PagedServer: SyncableServer {
     typealias Zone = String?
-    typealias Identifier = Database<PagedServer>.Row.ID
+    typealias Identifier = Database<PagedServer>.Snapshot.ID
     typealias Token = Int
-    typealias Row = Database<PagedServer>.Row
+    typealias Snapshot = Database<PagedServer>.Snapshot
     struct Failure: Error {}
 
-    let pages: [[Row]]
+    let pages: [[Snapshot]]
     /// Identifiers each page removes, by page index.
     let removals: [Int: [Identifier]]
     /// The page that throws instead of being saved, counted from 1.
@@ -22,7 +22,7 @@ private final class PagedServer: SyncableServer {
     /// Each fetch's token, in order.
     let tokens = Mutex<[Int?]>([])
 
-    init(_ pages: [[Row]], removals: [Int: [Identifier]] = [:], failingPage: Int? = nil) {
+    init(_ pages: [[Snapshot]], removals: [Int: [Identifier]] = [:], failingPage: Int? = nil) {
         self.pages = pages
         self.removals = removals
         self.failingPage = failingPage
@@ -37,7 +37,7 @@ private final class PagedServer: SyncableServer {
             let page = pages[number]
             let removed = removals[number] ?? []
             try session.transaction { batch in
-                for row in page { batch.merge(row: row) }
+                for row in page { batch.merge(snapshot: row) }
                 for id in removed { batch.delete(id: id) }
                 batch.save(token: number + 1)
             }
@@ -81,13 +81,13 @@ private final class AccountServer: SyncableServer {
 /// A server that sends each `Link` with the title of the `Note` with the same id, read while sending.
 private final class RelationServer: SyncableServer {
     typealias Zone = String?
-    typealias Identifier = Database<RelationServer>.Row.ID
+    typealias Identifier = Database<RelationServer>.Snapshot.ID
     typealias Token = Int
-    typealias Row = Database<RelationServer>.Row
+    typealias Snapshot = Database<RelationServer>.Snapshot
 
     /// What the server keeps for one row.
     struct Record: Sendable {
-        var row: Row
+        var row: Snapshot
         var related: String?
     }
 
@@ -104,7 +104,7 @@ private final class RelationServer: SyncableServer {
         }
         sent.withLock { $0 += records }
         try session.transaction { batch in
-            for record in records { batch.rebase(row: record.row) }
+            for record in records { batch.rebase(snapshot: record.row) }
         }
     }
 }
@@ -114,7 +114,7 @@ private struct Link: Codable, Identifiable {
     var id: String
 }
 
-private func note(_ key: String) -> PagedServer.Row {
+private func note(_ key: String) -> PagedServer.Snapshot {
     serverRow(key, json: Data(#"{"id":"\#(key)","title":"A"}"#.utf8), tag: nil)
 }
 
@@ -182,7 +182,7 @@ struct SyncTests {
     }
 
     @Test func aPageRemovesTheIdentifiersItNames() async throws {
-        let server = PagedServer([[note("1"), note("2")], []], removals: [1: [PagedServer.Row.ID(type: "Note", id: "1", zone: nil)]])
+        let server = PagedServer([[note("1"), note("2")], []], removals: [1: [PagedServer.Snapshot.ID(type: "Note", id: "1", zone: nil)]])
         let database = try Database(for: [], server: server, file: nil)
         try await database.sync()
         #expect(try database.text(#"SELECT id ->> '$.id' FROM "values""#).map { $0[0] } == ["2"])

@@ -26,7 +26,7 @@ public enum DefaultZone: Hashable, Codable, Sendable, ExpressibleByNilLiteral {
     }
 }
 
-extension Database.Row {
+extension Database.Snapshot {
     /// The address of one stored value: its type's name, its `Identifiable.id` as JSON, and its zone.
     ///
     /// The database stores it as JSON with sorted keys and no `null` fields, so a zone that is `nil` or `.default`
@@ -72,7 +72,7 @@ private extension KeyedDecodingContainer {
     }
 }
 
-extension Database.Row.ID {
+extension Database.Snapshot.ID {
     /// The text the database stores: JSON with sorted keys and no `null` fields.
     var text: String { JSONRepresentation(identifier: self).text }
 

@@ -50,7 +50,7 @@ already does, and values in a zone the new server's `Zone` cannot decode, such a
 deleted. Values without a zone move to the server's `defaultZone` when its `Zone` is not optional. A server whose zone in
 the user's own account encodes as a plain string, as `Local`'s `String?` does, keeps those zones across the switch.
 
-Each value is stored under its `Row.ID`, its type's name, its `Identifiable.id` and its zone, written as JSON with sorted
+Each value is stored under its `Snapshot.ID`, its type's name, its `Identifiable.id` and its zone, written as JSON with sorted
 keys and no `null` fields, such as `{"id":"42","type":"Note"}`. Its `type` and `zone` are indexed. Because a `nil` zone
 reads the same as a missing one, a server may move from `DefaultZone` to an optional zone without losing what is
 stored.
@@ -252,8 +252,9 @@ Only SQLite errors throw. Everything else is handled and logged:
 ### Syncing
 
 A server conforms to `SyncableServer` and owns how it syncs. [SyncableServer.md](SyncableServer.md) is the guide to
-writing one: rows, zones, tokens, fetching, sending, engines, assets and moving a file between servers. `sync()` calls `fetchChanges(into:)`, then
-`sendChanges(from:)`, so every upload carries the server's latest tag, and each works through a `Session`:
+writing one: snapshots, zones, tokens, fetching, sending, engines, assets and moving a file between servers. `sync()`
+calls `fetchChanges(into:)`, then `sendChanges(from:)`, so every upload carries the server's latest tag, and each works
+through a `Session`:
 
 ```swift
 public protocol SyncableServer: Sendable {
@@ -272,18 +273,20 @@ let database = try Database(for: Note.self, server: NotesServer())
 try await database.sync()
 ```
 
-A `Session` is what a server sees of the database. The app never gets one. It reads with `token(for:)`, `tokens()`,
-`pending()`, `fetch(pending:)` and `fetch(id:)`, and writes only through `transaction { batch in }`, which applies
-every operation in one SQLite transaction. Each operation is named for the columns of a stored row: `value` (the
+A `Session` is what a server sees of the database. The app never gets one. It hands over each value as a `Snapshot`,
+a value of any registered type as JSON with its address and tag, as SwiftData's `DefaultSnapshot` carries a model to a
+custom `DataStore`. It reads with `token(for:)`, `tokens()`, `pending()`, `fetch(pending:)`, `fetch(id:)` and
+`fetch(_:where:in:)`, which finds the snapshots of one type a `JSONFilter` accepts, such as to join a value with its
+links, and writes only through `transaction { batch in }`, which applies every operation in one SQLite transaction. Each operation is named for the columns of a stored row: `value` (the
 current JSON), `patch` (the difference back to the base, the last synced JSON) and `tag` (the server's version of
 that base).
 
 | Operation | `value` | `patch` | `tag` | Used for |
 |---|---|---|---|---|
-| `merge(row:)` | merged | recomputed | row's | A row the server sent. Local edits merge on top. |
-| `rebase(row:)` | kept | recomputed | row's | A row the server accepted, as it was sent. |
+| `merge(snapshot:)` | merged | recomputed | snapshot's | A snapshot the server sent. Local edits merge on top. |
+| `rebase(snapshot:)` | kept | recomputed | snapshot's | A snapshot the server accepted, as it was sent. |
 | `revert(id:)` | the base | `NULL` | kept | A change the server refused for good. |
-| `delete(id:)` | deleted | | | A row the server removed. |
+| `delete(id:)` | deleted | | | A value the server removed. |
 | `rebase(zone:)` | kept | from nothing | `NULL` | A zone the server lost, sent again as new. |
 | `delete(zone:)` | deleted | | | A zone the server removed. |
 | `rebaseAll()` | kept | from nothing | `NULL` | Everything the server lost, sent again as new. |
@@ -291,16 +294,16 @@ that base).
 | `save(error:for:)` | | | | The server's own bytes about a refusal, in the row's `error` column. |
 | `save(token:for:)` | | | | A token under a key, or none with `nil`. |
 
-A page and its token go in one transaction, so a sync that stops partway resumes where it left off. A row whose
-`json` is `nil` is a removal. A row the database hands a server carries its `patch`, read-only, whose paths name
-what changed since the last sync. `rebase(row:)` onto a row with neither JSON nor tag sends the value again as new. A
-transaction returns the rows it could not rebase, which stay pending. A server with one token leaves out the key.
-Any write but `save(error:for:)` clears a row's `error`, so a server can skip a refused row, which it reads in
-`Row.error`, until the app saves it again.
+A page and its token go in one transaction, so a sync that stops partway resumes where it left off. A snapshot whose
+`json` is `nil` is a removal. A snapshot the database hands a server carries its `patch`, read-only, whose paths name
+what changed since the last sync. `rebase(snapshot:)` with neither JSON nor tag sends the value again as new. A
+transaction returns the snapshots it could not rebase, which stay pending. A server with one token leaves out the key.
+Any write but `save(error:for:)` clears a row's `error`, so a server can skip a refused value, which it reads in
+`Snapshot.error`, until the app saves it again.
 
 ```swift
 try session.transaction { batch in
-    for row in page { batch.merge(row: row) }
+    for snapshot in page { batch.merge(snapshot: snapshot) }
     batch.save(token: cursor)
 }
 ```

@@ -50,8 +50,8 @@ struct ServerSwitchTests {
     @Test func anotherServerStartsOverWithEveryValue() throws {
         let cloud = try Database(for: [Note.self], server: KeyedServer(), file: file)
         try Database<KeyedServer>.Session(database: cloud).transaction { batch in
-            batch.merge(row: .init(id: .init(type: "Note", id: "1", zone: nil), json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: Data([1])))
-            batch.merge(row: .init(id: .init(type: "Note", id: "2", zone: nil), json: Data(#"{"id":"2","title":"B"}"#.utf8), tag: Data([2])))
+            batch.merge(snapshot: .init(id: .init(type: "Note", id: "1", zone: nil), json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: Data([1])))
+            batch.merge(snapshot: .init(id: .init(type: "Note", id: "2", zone: nil), json: Data(#"{"id":"2","title":"B"}"#.utf8), tag: Data([2])))
             batch.save(token: 7)
         }
         // A removal only the first server knew of.

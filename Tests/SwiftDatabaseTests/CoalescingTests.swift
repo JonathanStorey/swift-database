@@ -8,7 +8,7 @@ import Versioning
 private final class SlowServer: SyncableServer {
     typealias Zone = String?
     typealias Token = Int
-    typealias Row = Database<SlowServer>.Row
+    typealias Snapshot = Database<SlowServer>.Snapshot
     struct Failure: Error {}
 
     let fails: Bool
@@ -34,7 +34,7 @@ private final class SlowServer: SyncableServer {
         counts.withLock { $0["send", default: 0] += 1 }
         let rows = try session.pending()
         try session.transaction { batch in
-            for row in rows { batch.rebase(row: Row(id: row.id, json: row.json, tag: Data([9]))) }
+            for row in rows { batch.rebase(snapshot: Snapshot(id: row.id, json: row.json, tag: Data([9]))) }
         }
     }
 

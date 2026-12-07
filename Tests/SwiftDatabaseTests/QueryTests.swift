@@ -135,7 +135,7 @@ struct FilterSQLTests {
 
     @Test func aMissingKeyReadsAsFetchFillsIt() throws {
         let database = try LocalDatabase(for: [Pin.self], file: nil)
-        try database.execute(#"INSERT INTO "values" (id, value) VALUES (?, ?)"#, [LocalDatabase.Row.ID(type: "Pin", id: "p1", zone: nil).text, #"{"id":"p1"}"#])
+        try database.execute(#"INSERT INTO "values" (id, value) VALUES (?, ?)"#, [LocalDatabase.Snapshot.ID(type: "Pin", id: "p1", zone: nil).text, #"{"id":"p1"}"#])
         let pin = try #require(try database.fetch(Pin.self, id: "p1"), "An older version's value decodes with defaults.")
         let predicates: [Predicate<Pin>] = [
             #Predicate { $0.title == "" },
@@ -251,7 +251,7 @@ struct EditMergeTests {
 
     /// Saves `ours`, edited from `base`, over what the database holds, and returns what it then holds.
     func save(_ ours: Card, from base: Card?, in database: LocalDatabase) throws -> Card? {
-        try database.apply([.editing(LocalDatabase.Row(ours, zone: nil), base: try base.map(json))])
+        try database.apply([.editing(LocalDatabase.Snapshot(ours, zone: nil), base: try base.map(json))])
         return try database.fetch(Card.self, id: ours.id)
     }
 

@@ -31,7 +31,7 @@ extension Database {
         /// `"Note.tags"`.
         let relationships: [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule, isSource: Bool)]
         /// The draft of each value this context changed since it last saved or rolled back.
-        var drafts: [Row.ID: Draft] = [:]
+        var drafts: [Snapshot.ID: Draft] = [:]
         /// How many transactions the database has committed since this context began following it. Every read of a
         /// saved value reads it, so a view showing one refreshes when the database changes.
         var revision: Int = 0
@@ -85,7 +85,7 @@ extension Database {
         ///
         /// - Precondition: `value` encodes as a JSON object.
         public func insert<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
-            draft(of: T.self, id: value.id).ours = Row(value, zone: zone).json.flatMap(JSONRepresentation.init(data:))
+            draft(of: T.self, id: value.id).ours = Snapshot(value, zone: zone).json.flatMap(JSONRepresentation.init(data:))
         }
 
         /// Deletes the value of `type` with `id` from `zone` with every link touching it, follows each `.cascade`, and
@@ -103,13 +103,13 @@ extension Database {
         @discardableResult
         public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
             let value: T? = try fetch(type, id: id)
-            let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
+            let identifier = Snapshot.ID(type: String(describing: type), id: id, zone: zone)
             // Each value to delete, in the order the cascade reaches it, and every link touching one, by id.
-            var deleted: [Row.ID] = [identifier]
+            var deleted: [Snapshot.ID] = [identifier]
             var links: [UUID: Relationship.Reference] = [:]
             var index: Int = 0
             while index < deleted.count {
-                let current: Row.ID = deleted[index]
+                let current: Snapshot.ID = deleted[index]
                 index += 1
                 for link in try self.links(of: current) {
                     links[link.id] = link
@@ -123,7 +123,7 @@ extension Database {
                         throw .deleteDenied("\(near.name) still holds \(far.type) \(far.id), so \(near.type) \(current.id.text) cannot be deleted.")
                     case .cascade:
                         guard let id = JSONRepresentation(text: far.id) else { continue }
-                        let target = Row.ID(type: far.type, id: id, zone: zone)
+                        let target = Snapshot.ID(type: far.type, id: id, zone: zone)
                         if !deleted.contains(target) { deleted.append(target) }
                     }
                 }
@@ -133,7 +133,7 @@ extension Database {
                 draft(for: other).ours = nil
             }
             for link in links.values {
-                draft(for: Row.ID(type: String(describing: Relationship.Reference.self), id: link.id, zone: zone)).ours = nil
+                draft(for: Snapshot.ID(type: String(describing: Relationship.Reference.self), id: link.id, zone: zone)).ours = nil
             }
             return value
         }
@@ -220,7 +220,7 @@ extension Database {
 
         /// The value of `type` with `id` in `zone`, as `fetch(_:id:)` describes.
         private func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) throws(Error) -> T? where T.ID: Codable & Sendable {
-            let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
+            let identifier = Snapshot.ID(type: String(describing: type), id: id, zone: zone)
             _ = revision
             let json: Data?
             if let draft: Draft = drafts[identifier] {
@@ -291,13 +291,13 @@ extension Database {
         public func fetch<T: Codable & Identifiable>(
             _ type: T.Type, where predicate: Predicate<T>? = nil, sortBy: [SortDescriptor<T>] = [], offset: Int = 0, limit: Int? = nil
         ) throws(Error) -> [T] where T.ID: Codable & Sendable {
-            let drafted: Set<Row.ID> = draftedIDs(of: String(describing: type))
+            let drafted: Set<Snapshot.ID> = draftedIDs(of: String(describing: type))
             var values: [T] = try database.fetch(type, where: predicate, sortBy: sortBy, offset: 0, limit: limit.map { $0 + offset }, excluding: drafted, in: zone)
             guard !drafted.isEmpty else { return Array(values.dropFirst(offset)) }
             values += try draftedValues(of: type, at: drafted, where: predicate)
             // In id order first, so values that sort the same keep it, as the database's do.
             values = values
-                .sorted { Row.ID(type: String(describing: type), id: $0.id, zone: zone).text < Row.ID(type: String(describing: type), id: $1.id, zone: zone).text }
+                .sorted { Snapshot.ID(type: String(describing: type), id: $0.id, zone: zone).text < Snapshot.ID(type: String(describing: type), id: $1.id, zone: zone).text }
                 .sorted(using: sortBy)
             return Array(values.dropFirst(offset).prefix(limit ?? .max))
         }
@@ -309,7 +309,7 @@ extension Database {
         /// let archived: Int = try context.count(Note.self, where: #Predicate { $0.isArchived })
         /// ```
         public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil) throws(Error) -> Int where T.ID: Codable & Sendable {
-            let drafted: Set<Row.ID> = draftedIDs(of: String(describing: type))
+            let drafted: Set<Snapshot.ID> = draftedIDs(of: String(describing: type))
             return try database.count(type, where: predicate, excluding: drafted, in: zone) + draftedValues(of: type, at: drafted, where: predicate).count
         }
 
@@ -337,7 +337,7 @@ extension Database {
         public func save() throws(Error) {
             let changes: [Batch.Change] = drafts.compactMap { id, draft in
                 guard draft.ours != draft.base else { return nil }
-                return .editing(Row(id: id, json: draft.ours.map { Data($0.description.utf8) }, tag: nil), base: draft.base)
+                return .editing(Snapshot(id: id, json: draft.ours.map { Data($0.description.utf8) }, tag: nil), base: draft.base)
             }
             try database.apply(changes)
             drafts = [:]
@@ -363,7 +363,7 @@ extension Database {
             let linkType: String = String(describing: Relationship.Reference.self)
             var dangling: [(link: Relationship.Reference, zone: Server.Zone)] = []
             for id in transaction.ids {
-                guard let rows: [Row] = try? database.rows(where: "id = ?", [id.text]) else { continue }
+                guard let rows: [Snapshot] = try? database.rows(where: "id = ?", [id.text]) else { continue }
                 let saved: JSONRepresentation? = rows.first?.json.flatMap(JSONRepresentation.init(data:))
                 if let draft: Draft = drafts[id], draft.base != saved {
                     if draft.ours == draft.base {
@@ -379,7 +379,7 @@ extension Database {
             }
             guard !dangling.isEmpty else { return }
             for (link, zone) in dangling {
-                drafts[Row.ID(type: linkType, id: link.id, zone: zone)] = nil
+                drafts[Snapshot.ID(type: linkType, id: link.id, zone: zone)] = nil
             }
             do {
                 try database.transaction { batch in
@@ -392,16 +392,16 @@ extension Database {
 
         /// The ids of each value of type `name` in `zone` that this context drafted, or whose links it drafted, so a query
         /// reads it here rather than in the database. Reading them observes the drafts and the database's revision.
-        private func draftedIDs(of name: String) -> Set<Row.ID> {
+        private func draftedIDs(of name: String) -> Set<Snapshot.ID> {
             _ = revision
             let linkType: String = String(describing: Relationship.Reference.self)
-            var ids: Set<Row.ID> = []
+            var ids: Set<Snapshot.ID> = []
             for (id, draft) in drafts where id.zone == zone {
                 if id.type == name {
                     ids.insert(id)
                 } else if id.type == linkType, let link = (draft.ours ?? draft.base).flatMap({ try? $0.decode(Relationship.Reference.self) }) {
                     for end in [link.source, link.target] where end.type == name {
-                        if let value = JSONRepresentation(text: end.id) { ids.insert(Row.ID(type: name, id: value, zone: zone)) }
+                        if let value = JSONRepresentation(text: end.id) { ids.insert(Snapshot.ID(type: name, id: value, zone: zone)) }
                     }
                 }
             }
@@ -409,7 +409,7 @@ extension Database {
         }
 
         /// The values at `ids` as this context has them that `predicate` accepts, leaving out deleted ones.
-        private func draftedValues<T: Codable & Identifiable>(of type: T.Type, at ids: Set<Row.ID>, where predicate: Predicate<T>?) throws(Error) -> [T] where T.ID: Codable & Sendable {
+        private func draftedValues<T: Codable & Identifiable>(of type: T.Type, at ids: Set<Snapshot.ID>, where predicate: Predicate<T>?) throws(Error) -> [T] where T.ID: Codable & Sendable {
             var values: [T] = []
             for id in ids {
                 guard let key: T.ID = try? id.id.decode(T.ID.self), let value: T = try fetch(type, id: key) else { continue }
@@ -429,7 +429,7 @@ extension Database {
             let found = try link(target, source, at: keyPath)
             if try fetch(Source.self, id: source.id) == nil { insert(source) }
             if try fetch(Target.self, id: target.id) == nil { insert(target) }
-            let sourceLinks: [Relationship.Reference] = try links(of: Row.ID(type: found.sourcePath.type, id: source.id, zone: zone))
+            let sourceLinks: [Relationship.Reference] = try links(of: Snapshot.ID(type: found.sourcePath.type, id: source.id, zone: zone))
             // Linked already, so it keeps its timestamp and its place.
             guard !sourceLinks.contains(where: { $0.id == found.link.id }) else { return }
             // Each side holding one value lets go of the one it held, such as the note's old folder.
@@ -438,7 +438,7 @@ extension Database {
                 replaced += sourceLinks.filter { $0.source == found.sourcePath || $0.target == found.sourcePath }
             }
             if found.targetHoldsOne {
-                replaced += try links(of: Row.ID(type: found.targetPath.type, id: target.id, zone: zone)).filter { $0.source == found.targetPath || $0.target == found.targetPath }
+                replaced += try links(of: Snapshot.ID(type: found.targetPath.type, id: target.id, zone: zone)).filter { $0.source == found.targetPath || $0.target == found.targetPath }
             }
             for old in replaced {
                 draft(of: Relationship.Reference.self, id: old.id).ours = nil
@@ -480,7 +480,7 @@ extension Database {
 
         /// Every link touching the value `id`, from its own properties or as a pointer's target: its saved links as its
         /// drafted links change them.
-        func links(of id: Row.ID) throws(Error) -> [Relationship.Reference] {
+        func links(of id: Snapshot.ID) throws(Error) -> [Relationship.Reference] {
             let type: String = String(describing: Relationship.Reference.self)
             var saved: [Relationship.Reference] = try database.linkInfo(for: id)[.links] as? [Relationship.Reference] ?? []
             // A pointer's target has no property naming the link, so it is found by the target's path alone.
@@ -488,7 +488,7 @@ extension Database {
             for row in try database.rows(of: type, where: .comparison(["target"], .equal, pointed), in: id.zone) {
                 if let link = row.json.flatMap({ try? JSONDecoder().decode(Relationship.Reference.self, from: $0) }) { saved.append(link) }
             }
-            var links: [Relationship.Reference] = saved.filter { drafts[Row.ID(type: type, id: $0.id, zone: id.zone)] == nil }
+            var links: [Relationship.Reference] = saved.filter { drafts[Snapshot.ID(type: type, id: $0.id, zone: id.zone)] == nil }
             for (key, draft) in drafts where key.type == type && key.zone == id.zone {
                 guard let link = draft.ours.flatMap({ try? $0.decode(Relationship.Reference.self) }),
                       [link.source, link.target].contains(where: { $0.type == id.type && $0.id == id.id.text }) else { continue }
@@ -500,9 +500,9 @@ extension Database {
         /// The draft of the value of `type` with `id` in `zone`, opened from its saved value as `type` decodes and
         /// encodes it, so a value inserted unchanged equals its base.
         private func draft<T: Codable & Identifiable>(of type: T.Type, id: T.ID) -> Draft where T.ID: Codable & Sendable {
-            let identifier = Row.ID(type: String(describing: type), id: id, zone: zone)
+            let identifier = Snapshot.ID(type: String(describing: type), id: id, zone: zone)
             return draft(for: identifier) { saved in
-                database.decode(type, from: saved, id: identifier, userInfo: [:]).flatMap { Row($0, zone: zone).json.flatMap(JSONRepresentation.init(data:)) }
+                database.decode(type, from: saved, id: identifier, userInfo: [:]).flatMap { Snapshot($0, zone: zone).json.flatMap(JSONRepresentation.init(data:)) }
             }
         }
 
@@ -511,7 +511,7 @@ extension Database {
         /// The base is the saved JSON as `read` gives it, or the saved JSON itself when `read` gives `nil`, as when its
         /// type cannot read it, so deleting it is still a change. A read that fails opens the draft with no base, which
         /// saves ours merged onto whatever is saved then.
-        private func draft(for identifier: Row.ID, reading read: (Data) -> JSONRepresentation? = { _ in nil }) -> Draft {
+        private func draft(for identifier: Snapshot.ID, reading read: (Data) -> JSONRepresentation? = { _ in nil }) -> Draft {
             if let draft: Draft = drafts[identifier] { return draft }
             let saved: Data? = (try? database.rows(where: "id = ?", [identifier.text]))?.first?.json
             let draft = Draft(base: saved.flatMap { read($0) ?? JSONRepresentation(data: $0) })

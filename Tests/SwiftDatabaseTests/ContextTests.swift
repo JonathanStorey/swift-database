@@ -57,7 +57,7 @@ struct ContextTests {
 
     @Test func aValueThisTypeCannotReadCanStillBeDeleted() throws {
         let context = try context()
-        let id = LocalDatabase.Row.ID(type: "Note", id: "1", zone: nil)
+        let id = LocalDatabase.Snapshot.ID(type: "Note", id: "1", zone: nil)
         try context.database.execute(#"INSERT INTO "values" (id, value) VALUES (?, ?)"#, [id.text, #"{"id":"1","title":5}"#])
         #expect(try context.delete(Note.self, id: "1") == nil, "Unreadable, so nothing to return.")
         #expect(context.hasChanges)
@@ -650,7 +650,7 @@ struct ContextQueryTests {
         context.insert(Note(id: "5", title: "a"))
         try context.delete(Note.self, id: "8")
         let all: [Note] = try (1...10).compactMap { try context.fetch(Note.self, id: "\($0)") }
-            .sorted { LocalDatabase.Row.ID(type: "Note", id: $0.id, zone: nil).text < LocalDatabase.Row.ID(type: "Note", id: $1.id, zone: nil).text }
+            .sorted { LocalDatabase.Snapshot.ID(type: "Note", id: $0.id, zone: nil).text < LocalDatabase.Snapshot.ID(type: "Note", id: $1.id, zone: nil).text }
         for sort in [[], [SortDescriptor(\Note.title)], [SortDescriptor(\Note.title, order: .reverse)]] {
             for offset in 0..<6 {
                 let expected: [String] = Array(all.sorted(using: sort).dropFirst(offset).prefix(3)).map(\.id)

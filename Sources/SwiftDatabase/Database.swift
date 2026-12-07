@@ -12,7 +12,7 @@ private let logger = Logger(subsystem: "SwiftDatabase", category: "Database")
 
 /// A SQLite database that stores Swift values and syncs them with `Server`.
 ///
-/// Every value is kept in one file, under the JSON text of its `Row.ID`. `LocalDatabase` never syncs.
+/// Every value is kept in one file, under the JSON text of its `Snapshot.ID`. `LocalDatabase` never syncs.
 ///
 /// Every call is synchronous except `sync()`. A `Mutex` gives one caller at a time exclusive use of the connection,
 /// so a `Database` can be shared freely across threads and tasks.
@@ -156,18 +156,21 @@ extension Database {
             .appending(path: "\(Bundle.main.bundleIdentifier.map { $0 + "/" } ?? "")Database/Database.sqlite")
     }
 
-    /// One stored value, as the database hands it to a server and a server hands it back.
-    public struct Row: Identifiable, Sendable, Hashable {
+    /// One stored value of any registered type, as the database hands it to a server and a server hands it back, as
+    /// SwiftData's `DefaultSnapshot` carries a model to and from a custom `DataStore`.
+    ///
+    /// It is the row as it stood when it was read: the value's address, its JSON, and the server's tag for it.
+    public struct Snapshot: Identifiable, Sendable, Hashable {
         public let id: ID
         /// The value encoded as JSON, or `nil` for a removal.
         public let json: Data?
         /// Opaque bytes from the server, such as an eTag or sync metadata, or `nil` when there are none.
         public let tag: Data?
-        /// Opaque bytes the server saved about its last refusal of this row, or `nil` when there is none. Any write
+        /// Opaque bytes the server saved about its last refusal of this value, or `nil` when there is none. Any write
         /// but the server's next `save(error:for:)` clears it.
         public let error: Data?
         /// The patch that takes `json` back to the last synced value, or `nil` when there is nothing to send, or the
-        /// row was built by a server. Its paths name what changed: a value never synced patches back to nothing, so a
+        /// snapshot was built by a server. Its paths name what changed: a value never synced patches back to nothing, so a
         /// patch at the root names every key.
         public internal(set) var patch: JSONDifference?
 
@@ -197,7 +200,7 @@ extension Database {
     }
 
     /// Reports a problem with one value, in the form `{"id":"42","type":"Item"} message`.
-    func log(_ message: String, for id: Row.ID) {
+    func log(_ message: String, for id: Snapshot.ID) {
         log("\(id.text) \(message)")
     }
 
