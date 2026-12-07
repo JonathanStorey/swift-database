@@ -35,8 +35,11 @@ extension Database {
         /// How many transactions the database has committed since this context began following it. Every read of a
         /// saved value reads it, so a view showing one refreshes when the database changes.
         var revision: Int = 0
-        /// Hands each committed transaction to the task following the database, until this context is released.
-        private let transactions: AsyncStream<Transaction>.Continuation
+        /// Hands each committed transaction to the task following the database, until this context is released, and
+        /// `nil` once `refresh()` has synced, behind every transaction committed before it.
+        private let transactions: AsyncStream<Transaction?>.Continuation
+        /// Each `refresh()` waiting for the context to follow everything its sync committed.
+        @ObservationIgnored private var refreshes: [CheckedContinuation<Void, Never>] = []
         /// Keeps the database's handler that yields to `transactions`.
         private let observer: Observer
 
@@ -49,13 +52,21 @@ extension Database {
             relationships = try! database.schemas.relationships()
             self.database = database
             self.zone = zone
-            let (stream, transactions) = AsyncStream<Transaction>.makeStream()
+            let (stream, transactions) = AsyncStream<Transaction?>.makeStream()
             self.transactions = transactions
             observer = database.observe { transactions.yield($0) }
             // Started on the main actor, in order, and ended by `deinit`, which finishes the stream.
             Task { [weak self] in
                 for await transaction in stream {
-                    self?.follow(transaction)
+                    guard let self else { return }
+                    if let transaction {
+                        follow(transaction)
+                    } else {
+                        // Every transaction before the marker is followed, so each waiting refresh is done.
+                        let finished: [CheckedContinuation<Void, Never>] = refreshes
+                        refreshes = []
+                        for refresh in finished { refresh.resume() }
+                    }
                 }
             }
         }
@@ -170,6 +181,40 @@ extension Database {
                 if let value: T = try fetch(T.self, id: reference.id, in: zone) { values.append(value) }
             }
             return values
+        }
+
+        /// `value` as this context has it now: its draft, else its saved value, or `nil` when it was deleted.
+        ///
+        /// It reads and never writes, so a draft stays a draft, and `rollback()` is what drops one. It reads from `zone`,
+        /// since a value does not know the zone it came from.
+        ///
+        /// ```swift
+        /// note = try context.refresh(note) ?? note
+        /// ```
+        public func refresh<T: Codable & Identifiable>(_ value: T) throws(Error) -> T? where T.ID: Codable & Sendable {
+            try fetch(T.self, id: value.id)
+        }
+
+        /// Syncs the database, then returns once this context shows everything the sync brought in, as
+        /// `.refreshable` wants.
+        ///
+        /// Drafts are neither saved nor dropped: each is rebased onto what arrived, as a change from elsewhere always
+        /// rebases it. A sync already running is joined. A database that never syncs, such as a `LocalDatabase`, returns
+        /// once the context has followed what was already committed.
+        ///
+        /// ```swift
+        /// List(notes) { … }
+        ///     .refreshable { try? await context.refresh() }
+        /// ```
+        ///
+        /// - Throws: Whatever `Database.sync()` throws, such as the server's own error when it cannot be reached.
+        public func refresh() async throws {
+            try await database.sync()
+            await withCheckedContinuation { (refresh: CheckedContinuation<Void, Never>) in
+                refreshes.append(refresh)
+                // The delivery queue is serial, so the marker follows every transaction committed before it.
+                database.delivery.async { [transactions] in transactions.yield(nil) }
+            }
         }
 
         /// The value of `type` with `id` in `zone`, as `fetch(_:id:)` describes.

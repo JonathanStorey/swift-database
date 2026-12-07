@@ -512,6 +512,31 @@ struct ContextFollowTests {
         }
     }
 
+    @Test func refreshReturnsOnceTheContextFollowedEveryCommit() async throws {
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
+        try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: Data([1]))])
+        context.insert(Note(id: "1", title: "A"))
+        let revision = context.revision
+        try context.database.save(server: [server(#"{"id":"1","title":"B"}"#, tag: Data([2]))])
+        try await context.refresh()
+        #expect(context.revision > revision)
+        #expect(try context.fetch(Note.self, id: "1")?.title == "B", "The untouched draft took the saved value.")
+        #expect(context.hasChanges == false)
+    }
+
+    @Test func refreshingAValueReadsItsDraftOrSavedValue() throws {
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
+        let note = Note(id: "1", title: "A")
+        #expect(try context.refresh(note) == nil, "Never saved.")
+        context.insert(Note(id: "1", title: "B"))
+        #expect(try context.refresh(note)?.title == "B")
+        try context.save()
+        try context.delete(note)
+        #expect(try context.refresh(note) == nil)
+        context.rollback()
+        #expect(try context.refresh(note)?.title == "B")
+    }
+
     @Test func anUntouchedDraftTakesTheSavedValue() async throws {
         let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
         try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: Data([1]))])

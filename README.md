@@ -207,6 +207,14 @@ when a `.deny` property still holds a target. A context follows its database: a 
 device saved, an edit is merged onto it as `save()` would merge it, and the links of a value deleted elsewhere are
 deleted, since a sync never cascades. Its queries lay its drafts over the database's answer.
 
+`refresh()` syncs and returns once the context shows what arrived, so `.refreshable` stops its spinner at the right
+moment, and `refresh(note)` reads a value you are holding as the context has it now. Neither saves nor drops a draft.
+
+```swift
+List(notes) { … }
+    .refreshable { try? await context.refresh() }
+```
+
 ### Merging
 
 When a server value meets unsynced local changes, the two merge: a registered type, and each of its properties that
