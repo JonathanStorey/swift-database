@@ -51,25 +51,32 @@ public final class Database<Server: SyncableServer>: Sendable {
     ///
     /// A file belongs to no server, so an app can open it with `Local` while it is built, then with a cloud server,
     /// and keep every value. A file another server synced is taken over as it opens: that server's tokens and tags
-    /// are dropped and every value waits to be sent, values without a zone move to `server`'s `defaultZone` when its
-    /// zone is not optional, and values in a zone `server` cannot decode, such as one shared from another account,
-    /// are deleted.
+    /// are dropped, every value waits to be sent, and values in a zone `server` cannot decode, such as one shared
+    /// from another account, are deleted. Values without a zone move to `server`'s `defaultZone` when its zone is not
+    /// optional.
     ///
     /// Asset files live in `<file>.assets` beside it. A type with an `@Asset` below its top level throws, since no
     /// server can send it as a file.
     ///
     /// Schemas live only in memory. A key an older version never wrote is filled as `fetch` describes, and a stored
     /// value the current type still cannot decode is fetched as missing. A type the server refuses in `schema(for:)`
-    /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`, and relationships that do
-    /// not pair, such as a `from:` naming a property that does not point back.
+    /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`, a type named `Reference`,
+    /// the name of the link rows, and relationships that do not pair, such as a `from:` naming a property that does
+    /// not point back. Whenever a type has a reference, `server` describes the link rows too, as `Reference`.
     public init(for types: [any Codable.Type], server: Server, file: URL? = Database.defaultFile) throws(Error) {
         self.server = server
         schemas = try types.schemas { type in try JSONSchema(for: type) }
+        let linkType: String = String(describing: Relationship.Reference.self)
+        guard schemas[linkType] == nil else {
+            throw .schema("\(linkType) is the type name of the database's link rows, so a registered type cannot use it.")
+        }
         // Checked here, and paired again by each `Context`, so the database itself holds no relationships.
-        _ = try schemas.relationships()
+        let references = try schemas.relationships()
         olderSchemas = schemas.mapValues(\.allowingMissingKeys)
-        // A type the server refuses is the server's error, kept as it threw it.
-        serverSchemas = try types.schemas { type in
+        // A type the server refuses is the server's error, kept as it threw it. The link rows are described too,
+        // whenever a type has a reference, so the server can refuse them or work out their layout like any type's.
+        let synced: [any Codable.Type] = references.isEmpty ? types : types + [Relationship.Reference.self]
+        serverSchemas = try synced.schemas { type in
             do { return try server.schema(for: type) } catch { throw DatabaseError.server(error) }
         }
         merges = types.merges()

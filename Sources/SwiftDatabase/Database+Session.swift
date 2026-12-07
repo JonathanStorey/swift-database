@@ -106,20 +106,26 @@ extension Database {
     /// - Tokens another server saved mean its tags and synced values are its own, not this server's: they are dropped,
     ///   and every value becomes one that never synced, so this server sends them all. A removal that never reached
     ///   this server is dropped with them. `Local` saves no tokens, and its values already wait to be sent.
+    /// - After such a switch, values in a zone `Zone` cannot decode, such as one shared from another account, are
+    ///   deleted: they are that account's, and this server cannot reach them. Without one they are logged and kept, so
+    ///   an app version whose `Zone` decodes less never deletes values as it launches.
     /// - Values without a zone move to `defaultZone` when `Zone` is not optional, keeping a value already there.
-    /// - Values in a zone `Zone` cannot decode, such as one shared from another account, are deleted: they are that
-    ///   account's, and this server cannot reach them.
     func adopt() throws(Error) {
         let prefix: String = tokenName("")
         try write(by: serverAuthor) { (connection, ids) throws(Error) in
             let others: String = "substr(name, 1, length(?1)) != ?1"
-            if try !connection.execute("SELECT 1 FROM sync WHERE \(others) LIMIT 1", [prefix]).isEmpty {
+            let switched: Bool = try !connection.execute("SELECT 1 FROM sync WHERE \(others) LIMIT 1", [prefix]).isEmpty
+            if switched {
                 try connection.execute("DELETE FROM sync WHERE \(others)", [prefix])
                 try rebase(where: "1", [], in: connection, changing: &ids)
             }
             for columns in try connection.execute(#"SELECT DISTINCT id -> '$.zone' FROM "values""#) {
                 if let zone = columns[0] as? String {
                     guard (try? JSONDecoder().decode(Server.Zone.self, from: Data(zone.utf8))) == nil else { continue }
+                    guard switched else {
+                        log("values in zone \(zone) kept, \(Server.self) cannot name it")
+                        continue
+                    }
                     log("values in zone \(zone) deleted, \(Server.self) cannot name it")
                     try delete(where: "id -> '$.zone' = json(?)", [zone], in: connection, changing: &ids)
                 } else if !(Server.Zone.self is any ExpressibleByNilLiteral.Type) {

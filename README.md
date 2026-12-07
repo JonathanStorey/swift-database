@@ -46,8 +46,8 @@ for `file:`, is `Database.sqlite` in a `Database` folder in Application Support,
 A file belongs to no server, so an app built on `Local` can open the same file with a cloud server later and keep every
 value. Tokens are saved under the server's type name. When a file opens with a server other than the one that saved
 its tokens, those tokens and every tag are dropped and every value waits to be sent, as a never-synced `Local` value
-already does. Values without a zone move to the server's `defaultZone` when its `Zone` is not optional, and values in a
-zone the server's `Zone` cannot decode, such as one shared from another account, are deleted. A server whose zone in
+already does, and values in a zone the new server's `Zone` cannot decode, such as one shared from another account, are
+deleted. Values without a zone move to the server's `defaultZone` when its `Zone` is not optional. A server whose zone in
 the user's own account encodes as a plain string, as `Local`'s `String?` does, keeps those zones across the switch.
 
 Each value is stored under its `Row.ID`, its type's name, its `Identifiable.id` and its zone, written as JSON with sorted

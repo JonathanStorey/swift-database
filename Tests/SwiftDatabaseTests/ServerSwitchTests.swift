@@ -68,7 +68,7 @@ struct ServerSwitchTests {
         #expect(try other.text(#"SELECT count(*) FROM "values""#) == [["1"]])
     }
 
-    @Test func zonesTheServerCannotNameMoveOrGo() throws {
+    @Test func valuesWithoutAZoneMoveToTheDefaultZone() throws {
         let local = try LocalDatabase(for: [Note.self], file: file)
         try local.transaction { batch in
             batch.insert(Note(id: "1", title: "A"))
@@ -76,8 +76,21 @@ struct ServerSwitchTests {
         }
         let numbered = try Database(for: [Note.self], server: NumberedServer(), file: file)
         #expect(try numbered.fetch(Note.self, id: "1", in: 1) == Note(id: "1", title: "A"))
-        #expect(try numbered.ids() == [#"{"id":"1","type":"Note","zone":1}"#])
+        // No other server's tokens, so a zone this server cannot name is kept, unread, rather than deleted.
+        #expect(try numbered.ids() == [#"{"id":"1","type":"Note","zone":1}"#, #"{"id":"2","type":"Note","zone":"work"}"#])
         #expect(try numbered.pending().count == 1)
+    }
+
+    @Test func anotherServersZonesThisOneCannotNameAreDeleted() throws {
+        let cloud = try Database(for: [Note.self], server: KeyedServer(), file: file)
+        try cloud.transaction { batch in
+            batch.insert(Note(id: "1", title: "A"))
+            batch.insert(Note(id: "2", title: "B"), in: "work")
+        }
+        try Database<KeyedServer>.Session(database: cloud).transaction { $0.save(token: 7) }
+        let numbered = try Database(for: [Note.self], server: NumberedServer(), file: file)
+        #expect(try numbered.ids() == [#"{"id":"1","type":"Note","zone":1}"#])
+        #expect(try numbered.text("SELECT name FROM sync") == [])
     }
 
     @Test func aValueAlreadyInTheDefaultZoneStays() throws {

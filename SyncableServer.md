@@ -59,10 +59,13 @@ A server reads and writes `Database.Row`s:
 The server builds the `Row.ID` of everything it fetches with `Row.ID(type:id:zone:)`. The type name must be the one the
 app registered, which is a key of `session.schemas`.
 
-**Not every row has a schema.** Link rows, which hold `@Reference` and `@References`, are rows of type `"Reference"`
-with JSON like `{"id": …, "source": {…}, "target": {…}, "timestamp": …}`, and `session.schemas` has no entry for them. A
-newer app version's types reach an older one the same way. A server must sync a row it has no schema for as plain JSON,
-never drop it.
+**Link rows are rows too.** Links, which `@Reference` and `@References` read, are rows of type `"Reference"` with JSON
+like `{"id": …, "source": {…}, "target": {…}, "timestamp": …}`. Whenever a registered type has a reference, the
+database asks `schema(for:)` about the link type as well, so `session.schemas["Reference"]` holds its schema and a
+server can refuse links as the database opens. No registered type may be named `Reference`.
+
+**Not every row has a schema.** A newer app version's types reach an older one as rows whose type `session.schemas`
+does not know. A server must sync a row it has no schema for as plain JSON, never drop it.
 
 ## Zones
 
@@ -241,8 +244,10 @@ while it is built, then with a cloud server, and keep every value. As the file o
 - **Another server's tokens** mean its tags and synced values are not this server's. They are dropped, every value
   becomes one that never synced, and a removal only the old server knew of is dropped with them. `Local` saves no
   tokens, and its values already wait to be sent, so a file moving from `Local` needs none of this.
+- **Values in a zone `Zone` cannot decode**, such as one shared from another account, are deleted after such a switch.
+  Without another server's tokens they are logged and kept, so an app update whose `Zone` decodes less never deletes
+  values as it launches.
 - **Values without a zone** move to `defaultZone` when `Zone` is not optional, keeping a value already there.
-- **Values in a zone `Zone` cannot decode**, such as one shared from another account, are deleted.
 
 The server's first sync after a switch fetches everything, since it has no token, and then sends everything. A value
 the server already holds merges with the local one on the way in, so it is not uploaded twice. A value deleted while
@@ -282,25 +287,16 @@ Writing this guide, and comparing it with swift-record's `CKRecordServer`, the l
 far, turned up the following. Most of the protocol holds up well: a server implements two or three methods, owns every
 policy, and writes only through one atomic transaction whose operations are named for the columns they change. The
 hard parts of writing a server are the meanings above, not the API: rebasing as sent, saving a token with its page,
-and never changing how a zone encodes. The gaps below run from what most protects the user's data to the least. None
-is built yet.
+and never changing how a zone encodes.
 
-1. **Deleting undecodable zones on every open is too eager.** The takeover runs each time the file opens, so an app
-   update whose `Zone` decoder became stricter would quietly delete values at launch. A real switch of servers is
-   almost always visible through another server's tokens, and `Local`'s string zones decode as any server's bare
-   string zones. Delete only when another server's tokens were found, and otherwise log and keep the values.
-2. **A registered type named `Reference` collides with the link rows.** Both are stored as type `"Reference"`, so the
-   app's values and its links would be read as each other. `Database.init` should refuse that name, as it already
-   refuses two types with one name.
-3. **Link rows have no schema.** `schema(for:)` is never asked about them, and `session.schemas["Reference"]` is `nil`,
-   so a server cannot describe them or refuse them as the database opens, and must special-case a row its own app
-   version wrote. `CKRecordServer` falls back to an empty schema. Pass the link type through `schema(for:)` with the
-   registered types, and include it in `session.schemas`.
-4. **`pending()` returns every pending row, with its JSON, at once.** After a switch, that is the whole database.
-   `CKRecordServer` reads all of it just to hand its engines a window of ids. Add
-   `func pending(after id: Row.ID? = nil, limit: Int) throws(Error) -> [Row]`, in the order of the stored identifiers,
-   so a server can page through pending rows. Rows a server leaves pending, such as conflicts, can't trap it on one
-   page, since it pages by identifier rather than by what is still pending.
+Fixed since the first draft: undecodable zones are deleted only after a switch of servers, a type named `Reference`
+is refused, and the link rows have a schema the server describes.
+
+Still open:
+
+1. **`pending()` returns every pending row, with its JSON, at once.** After a switch, that is the whole database.
+   `CKRecordServer` reads all of it just to hand its engines a window of ids. A page of pending rows, after a given
+   identifier and up to a limit, would let a server send in bounded pieces.
 
 Documented above rather than changed:
 

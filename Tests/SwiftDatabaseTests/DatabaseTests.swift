@@ -37,6 +37,40 @@ struct DatabaseTests {
         #expect(error?.tableCode == SQLITE_CANTOPEN)
     }
 
+    @Test func aTypeNamedLikeTheLinkRowsIsRefused() {
+        enum Mine { struct Reference: Codable, Identifiable { var id: String } }
+        let error = #expect(throws: DatabaseError.self) {
+            try LocalDatabase(for: [Mine.Reference.self], file: nil)
+        }
+        #expect(error?.schemaMessage?.contains("link rows") == true)
+    }
+
+    @Test func theServerDescribesTheLinkRowsWheneverATypeHasAReference() throws {
+        struct Named: SyncableServer {
+            typealias Schema = String
+            func schema(for type: any Codable.Type) throws -> String { String(reflecting: type) }
+        }
+        let linked = try Database(for: [ReferenceTests.Folder.self, ReferenceTests.Note.self, ReferenceTests.Tag.self], server: Named(), file: nil)
+        #expect(Database<Named>.Session(database: linked).schemas["Reference"] == "SwiftDatabase.Relationship.Reference")
+        #expect(linked.schemas["Reference"] == nil)
+        let plain = try Database(for: [Note.self], server: Named(), file: nil)
+        #expect(Database<Named>.Session(database: plain).schemas.keys.sorted() == ["Note"])
+    }
+
+    @Test func aServerRefusingTheLinkRowsFailsTheOpen() {
+        struct Unlinked: SyncableServer {
+            struct Refused: Error {}
+            func schema(for type: any Codable.Type) throws -> JSONSchema {
+                guard String(describing: type) != "Reference" else { throw Refused() }
+                return try JSONSchema(for: type)
+            }
+        }
+        let error = #expect(throws: DatabaseError.self) {
+            try Database(for: [ReferenceTests.Folder.self, ReferenceTests.Note.self, ReferenceTests.Tag.self], server: Unlinked(), file: nil)
+        }
+        #expect(error?.serverError is Unlinked.Refused)
+    }
+
     @Test func everyServerDefaultsToOneFile() {
         #expect(LocalDatabase.defaultFile.lastPathComponent == "Database.sqlite")
         #expect(Database<KeyedServer>.defaultFile == LocalDatabase.defaultFile)
