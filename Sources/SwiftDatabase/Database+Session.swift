@@ -424,10 +424,16 @@ extension Database.Session {
         /// server accepted `snapshot` as it was sent. Whatever `value` holds beyond the new base, such as an edit made
         /// during the upload, stays pending.
         ///
-        /// A snapshot without JSON or tag moves the base to nothing, so `value` is sent again as new, such as after the
-        /// server lost it, and a local removal is dropped, since there is nothing left to remove.
+        /// A snapshot without JSON or tag moves the base to nothing, as `rebase(id:)` does.
         public mutating func rebase(snapshot: Database.Snapshot) {
             operations.append(.rebase(snapshot))
+        }
+
+        /// Moves the base of the row for `id` to nothing, and its `tag` with it, leaving `value` as it is, so the value
+        /// is sent again as new, such as after the server lost it. A local removal is dropped, since there is nothing
+        /// left to remove.
+        public mutating func rebase(id: Database.Snapshot.ID) {
+            operations.append(.rebase(Database.Snapshot(id: id, json: nil, tag: nil)))
         }
 
         /// Sets `value` back to the base and `patch` to `NULL`, keeping the `tag`, such as after the server refused
@@ -442,8 +448,8 @@ extension Database.Session {
             operations.append(.delete(id))
         }
 
-        /// Moves the base of every row in `zone` to nothing, as `rebase(snapshot:)` does with an empty row, such as
-        /// after the server lost the zone.
+        /// Moves the base of every row in `zone` to nothing, as `rebase(id:)` does for one row, such as after the
+        /// server lost the zone.
         public mutating func rebase(zone: Server.Zone) {
             operations.append(.rebaseZone(zone))
         }

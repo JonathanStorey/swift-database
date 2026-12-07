@@ -294,27 +294,11 @@ custom `DataStore`. It reads with `token(for:)`, `tokens()`, `pending()`, `fetch
 `fetch(_:where:in:)`, which finds the snapshots of one type a `JSONFilter` accepts, such as to join a value with its
 references, and writes only through `transaction { batch in }`, which applies every operation in one SQLite
 transaction. Each operation is named for the columns of a stored row: `value` (the current JSON), `patch` (the
-difference back to the base, the last synced JSON) and `tag` (the server's version of that base).
-
-| Operation | `value` | `patch` | `tag` | Used for |
-|---|---|---|---|---|
-| `merge(snapshot:)` | merged | recomputed | snapshot's | A snapshot the server sent. Local edits merge on top. |
-| `rebase(snapshot:)` | kept | recomputed | snapshot's | A snapshot the server accepted, as it was sent. |
-| `revert(id:)` | the base | `NULL` | kept | A change the server refused for good. |
-| `delete(id:)` | deleted | | | A value the server removed. |
-| `rebase(zone:)` | kept | from nothing | `NULL` | A zone the server lost, sent again as new. |
-| `delete(zone:)` | deleted | | | A zone the server removed. |
-| `rebaseAll()` | kept | from nothing | `NULL` | Everything the server lost, sent again as new. |
-| `deleteAll()` | deleted | | | Every row and token, such as after signing out. |
-| `save(error:for:)` | | | | The server's own bytes about a refusal, in the row's `error` column. |
-| `save(token:for:)` | | | | A token under a key, or none with `nil`. |
-
-A page and its token go in one transaction, so a sync that stops partway resumes where it left off. A snapshot whose
-`json` is `nil` is a removal. A snapshot the database hands a server carries its `patch`, read-only, whose paths name
-what changed since the last sync. `rebase(snapshot:)` with neither JSON nor tag sends the value again as new. A
-transaction returns the snapshots it could not rebase, which stay pending. A server with one token leaves out the key.
-Any write but `save(error:for:)` clears a row's `error`, so a server can skip a refused value, which it reads in
-`Snapshot.error`, until the app saves it again.
+difference back to the base, the last synced JSON) and `tag` (the server's version of that base). They are
+`merge(snapshot:)`, `rebase(snapshot:)` and `revert(id:)`, then `rebase` and `delete` by `id:`, by `zone:` or `All()`,
+then `save(error:for:)` and `save(token:for:)`. [The session](SyncableServer.md#the-session) in the guide shows what
+each one writes and when a server calls it. A page and its token go in one transaction, so a sync that stops partway
+resumes where it left off.
 
 ```swift
 try session.transaction { batch in
@@ -323,11 +307,11 @@ try session.transaction { batch in
 }
 ```
 
-A server converts between rows and its own format, such as `CKRecord`, itself. As the database opens, it asks the
-server's `schema(for:)` to describe each registered type, and hands what it returns to the server as
-`session.schemas`, keyed by type name. By default that is the type's `JSONSchema`. A server can return its own
-description instead, worked out once, such as which fields a record holds, and can throw to refuse a type it can never
-sync, which fails `Database.init` rather than the type's first send.
+A server converts between snapshots and its own `Entity`, such as `CKRecord`, with `encode(_:using:)` and
+`decode(_:using:)`. As the database opens, it asks the server's `schema(for:)` to describe each registered type, and
+hands what it returns to the server as `session.schemas`, keyed by type name. By default that is the type's
+`JSONSchema`. A server can return its own description instead, worked out once, such as which fields a record holds,
+and can throw to refuse a type it can never sync, which fails `Database.init` rather than the type's first send.
 
 A server that syncs on its own schedule, such as one built on `CKSyncEngine`, implements `start(session:)`. The
 database calls it once, from `database.start()` or the first `sync()`, and again after it throws. The server may keep

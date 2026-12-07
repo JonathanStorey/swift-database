@@ -134,6 +134,79 @@ let references: [Database<NotesServer>.Snapshot] = try session.fetch("Reference"
     .comparison(["target", "id"], .equal, .string(note))), in: zone)
 ```
 
+## The session
+
+A `Database<Server>.Session` is the server's only handle on the database. The app never gets one. It is a `Sendable`
+struct that does not keep the database alive: once the database is released, each call throws `DatabaseError.closed`.
+Each method uses the database's own name for the same thing.
+
+### What a stored value holds
+
+Each stored value is one row, with three columns that matter to a server:
+
+- **`value`** is the current JSON, the app's latest. It is empty for a removal waiting to be sent.
+- **`patch`** is the difference that takes `value` back to its **base**, the last JSON the service confirmed. A value
+  with a patch is **pending**, and a value that never synced patches back to nothing.
+- **`tag`** is the service's version of that base, such as an eTag or `CKRecord` system fields.
+
+```text
+base (last synced) ──patch──▶ value (current)          tag: the service's version of the base
+```
+
+The app only changes `value`. A server only moves the base, and the verbs are git's: **merge** brings the service's
+version in as the new base and merges the local changes on top, **rebase** moves the base without touching `value`,
+so whatever differs stays pending on top, and **revert** throws the local changes away.
+
+### Reading
+
+| Member | Returns | Use it to |
+|---|---|---|
+| `schemas` | `[String: Schema]` | Look up a type's schema, keyed by name, including `"Reference"`'s. |
+| `token(for:)` | `Token?` | Read where the last fetch under a key stopped. `nil` means fetch everything. |
+| `tokens()` | `[String: Token]` | See every key with a token, such as to find a zone the service no longer lists. |
+| `pending()` | `[Snapshot]` | Get everything to send, each with its `patch` and `tag`. A removal has no JSON. |
+| `fetch(pending:)` | `[Snapshot]` | Get the pending snapshots of the ids an engine asks for. |
+| `fetch(id:)` | `Snapshot?` | Read one stored snapshot, such as a holder to send along with its references. |
+| `fetch(_:where:in:)` | `[Snapshot]` | Find the snapshots of one type in one zone that a `JSONFilter` accepts. |
+| `observe(_:)` | `Observer` | Hear each committed transaction, such as the app's own changes. |
+
+### Writing
+
+Every write goes through `transaction { batch in … }`, which applies the batch's operations in order, in one SQLite
+transaction, or none of them when the body throws. The body is synchronous, so do the network work before it. It
+returns each snapshot `rebase(snapshot:)` could not apply, such as one whose JSON is not an object.
+
+| Operation | `value` | `patch` | `tag` | When the service |
+|---|---|---|---|---|
+| `merge(snapshot:)` | merged | recomputed | the snapshot's | sent a value |
+| `rebase(snapshot:)` | kept | recomputed | the snapshot's | accepted a value or a removal as it was sent |
+| `rebase(id:)` | kept | from nothing | none | lost a value |
+| `revert(id:)` | the base | none | kept | refused a change for good |
+| `delete(id:)` | deleted | | | removed a value |
+| `rebase(zone:)` | kept | from nothing | none | lost a zone |
+| `delete(zone:)` | deleted | | | removed a zone |
+| `rebaseAll()` | kept | from nothing | none | lost everything, such as after the user reset their data |
+| `deleteAll()` | deleted, with every token | | | is no longer this user's, such as after signing out |
+| `save(error:for:)` | | | | refused a change the app's next edit may fix, kept in the `error` column |
+| `save(token:for:)` | | | | finished a page, kept under a key |
+
+`merge(snapshot:)` with a snapshot that has no JSON is `delete(id:)`, for a server whose pages list removals among the
+changes. A rebase onto nothing drops a pending removal, since there is nothing left to remove.
+
+### What to call when
+
+- **A page of changes arrived:** `merge(snapshot:)` each value and reference, `delete(id:)` each removal, then
+  `save(token:for:)`, all in one transaction.
+- **An upload was accepted:** `rebase(snapshot:)` with the snapshot as it was sent and the service's new tag, never
+  with the current value. A removal that was accepted is rebased as it was sent too, which deletes the row.
+- **An upload conflicted:** nothing. It stays pending, the next fetch merges the service's version, and the next sync
+  sends it again.
+- **An upload was refused for good:** `revert(id:)`. **Refused until the app changes it,** such as a record too large:
+  `save(error:for:)`, and skip it while `error` is set.
+- **The service lost a value, a zone or everything:** `rebase(id:)`, `rebase(zone:)` or `rebaseAll()`, so the app's
+  values are sent again as new.
+- **The service removed a zone:** `delete(zone:)`. **The user signed out or switched accounts:** `deleteAll()`.
+
 ## Zones
 
 `Zone` is how the app names a group of values, and it is part of every stored address. Its encoding is therefore
@@ -227,8 +300,7 @@ struct NotesServer: SyncableServer {
                     batch.merge(snapshot: snapshot)
                 }
                 for removed in page.removals {
-                    let id = Database<NotesServer>.Snapshot.ID(type: removed.type, id: removed.id, zone: removed.zone)
-                    batch.merge(snapshot: Database<NotesServer>.Snapshot(id: id, json: nil, tag: nil))
+                    batch.delete(id: Database<NotesServer>.Snapshot.ID(type: removed.type, id: removed.id, zone: removed.zone))
                 }
                 batch.save(token: page.cursor)
             }
@@ -266,22 +338,22 @@ invisible to the app.
         let removals = order.reversed().flatMap { byType[$0, default: []] }.filter { $0.json == nil }
         // Types the server does not know, such as a newer version's, go last.
         let rest = byType.filter { !order.contains($0.key) }.values.flatMap(\.self)
-        for batch in (saves + removals + rest).chunked(into: 400) {   // the server's own slicing
+        for chunk in (saves + removals + rest).chunked(into: 400) {   // the server's own slicing
             // A removal has no JSON, so only its id goes, and only the rest become records.
-            let records: [NotesService.Record] = try encode(batch.filter { $0.json != nil }, using: session.schemas)
+            let records: [NotesService.Record] = try encode(chunk.filter { $0.json != nil }, using: session.schemas)
             #if DEBUG
-            try validate(records, against: batch, using: session)   // while the server is built
+            try validate(records, against: chunk, using: session)   // while the server is built
             #endif
-            let results: [NotesService.Result] = try await service.upload(records, removing: batch.filter { $0.json == nil }.map(\.id))
-            try session.transaction { transaction in
-                for (snapshot, result) in zip(batch, results) {
+            let results: [NotesService.Result] = try await service.upload(records, removing: chunk.filter { $0.json == nil }.map(\.id))
+            try session.transaction { batch in
+                for (snapshot, result) in zip(chunk, results) {
                     switch result {
                     case .accepted(let version):
-                        transaction.rebase(snapshot: Database<NotesServer>.Snapshot(id: snapshot.id, json: snapshot.json, tag: version))
+                        batch.rebase(snapshot: Database<NotesServer>.Snapshot(id: snapshot.id, json: snapshot.json, tag: version))
                     case .conflict:
                         break   // stays pending: the next fetch merges, the next sync sends again
                     case .refused:
-                        transaction.revert(id: snapshot.id)
+                        batch.revert(id: snapshot.id)
                     }
                 }
             }
@@ -299,8 +371,7 @@ slices them as its service needs.
 - **Refused for good** means `revert(id:)`, which puts back the last synced value, or deletes a value that never
   synced. A refusal that the app's next edit might fix, such as a record too large, is `save(error:for:)` instead, so
   the server can skip that value until the app saves it again.
-- **The server lost a value** means `rebase(snapshot:)` with a snapshot that has neither JSON nor tag. The value is sent
-  again as new.
+- **The server lost a value** means `rebase(id:)`. The value is sent again as new.
 - `transaction` returns each snapshot it could not rebase. Those stay pending: send them again only after they change.
 
 ## Servers that sync on their own
