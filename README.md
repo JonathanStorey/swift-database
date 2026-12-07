@@ -154,12 +154,16 @@ zone, its `zone`, which starts as the server's `defaultZone` and which the app s
 shared zone. Its drafts in every zone stay until `save()` or `rollback()`. `Context(database, zone: "work")` makes
 another context, for drafts kept apart from the main one.
 
+On Apple platforms, `.database(for:)` opens the database once and puts its `mainContext` in the environment, as
+SwiftData's `modelContainer(for:)` does; `.database(for:server:)` does the same for a server, and `.database(_:)` takes
+one the app opened itself. A database that fails to open is replaced by an in-memory one, so the views keep working,
+and `onSetup` hears why.
+
 ```swift
 @main struct NotesApp: App {
-    let database = try! LocalDatabase(for: Folder.self, Note.self, Tag.self)
-
     var body: some Scene {
-        WindowGroup { NoteList().environment(database.mainContext) }
+        // Opens the database once and puts its mainContext in the environment, as SwiftData's modelContainer(for:).
+        WindowGroup { NoteList().database(for: [Folder.self, Note.self, Tag.self]) }
     }
 }
 
