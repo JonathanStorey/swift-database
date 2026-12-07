@@ -29,9 +29,9 @@ private struct Memo: Codable, Identifiable, Equatable {
 /// sequence number.
 private final class FakeCloud: SyncableServer {
     typealias Zone = String?
-    typealias Identifier = Database<FakeCloud>.Row.ID
+    typealias Identifier = Database<FakeCloud>.Snapshot.ID
     typealias Token = Int
-    typealias Row = Database<FakeCloud>.Row
+    typealias Snapshot = Database<FakeCloud>.Snapshot
 
     /// One record as the server keeps it.
     struct Record: Sendable {
@@ -54,13 +54,13 @@ private final class FakeCloud: SyncableServer {
     let state = Mutex(State())
 
     /// The record that sends `row`.
-    func record(for row: Row) -> Record {
+    func record(for row: Snapshot) -> Record {
         Record(id: row.id, json: row.json, version: row.tag.flatMap { Int(String(decoding: $0, as: UTF8.self)) } ?? 0)
     }
 
     /// The row `record` brings.
-    func row(from record: Record) -> Row {
-        Row(id: record.id, json: record.json, tag: record.json == nil ? nil : Data(String(record.version).utf8))
+    func row(from record: Record) -> Snapshot {
+        Snapshot(id: record.id, json: record.json, tag: record.json == nil ? nil : Data(String(record.version).utf8))
     }
 
     func fetchChanges(into session: Database<FakeCloud>.Session) async throws {
@@ -72,7 +72,7 @@ private final class FakeCloud: SyncableServer {
         }
         let rows = records.map(row(from:))
         try session.transaction { batch in
-            for row in rows { batch.merge(row: row) }
+            for row in rows { batch.merge(snapshot: row) }
             batch.save(token: latest)
         }
     }
@@ -97,7 +97,7 @@ private final class FakeCloud: SyncableServer {
         }
         let accepted = saved.map(row(from:))
         try session.transaction { batch in
-            for row in accepted { batch.rebase(row: row) }
+            for row in accepted { batch.rebase(snapshot: row) }
         }
     }
 

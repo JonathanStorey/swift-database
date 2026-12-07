@@ -22,7 +22,7 @@ private struct Post: Codable, Identifiable {
 private final class Uploader: SyncableServer {
     typealias Zone = String?
     typealias Token = Int
-    typealias Row = Database<Uploader>.Row
+    typealias Snapshot = Database<Uploader>.Snapshot
 
     let tag: Data?
     let accepts: Bool
@@ -31,7 +31,7 @@ private final class Uploader: SyncableServer {
     /// Each call, `"fetch"` or `"send"`, in order.
     let calls = Mutex<[String]>([])
     /// Everything handed to `send`, in order.
-    let sent = Mutex<[Row]>([])
+    let sent = Mutex<[Snapshot]>([])
 
     init(tag: Data? = Data([7]), accepts: Bool = true) {
         self.tag = tag
@@ -50,7 +50,7 @@ private final class Uploader: SyncableServer {
         try inFlight.withLock { $0 }?()
         guard accepts else { return }
         try session.transaction { batch in
-            for row in rows { batch.rebase(row: Row(id: row.id, json: row.json, tag: tag)) }
+            for row in rows { batch.rebase(snapshot: Snapshot(id: row.id, json: row.json, tag: tag)) }
         }
     }
 }
@@ -129,7 +129,7 @@ struct SendTests {
         try database.transaction { $0.delete(Note(id: "1", title: "A")) }
         try await database.sync()
         let sent = try #require(server.sent.withLock { $0 }.first)
-        #expect(sent.id == Uploader.Row.ID(type: "Note", id: "1", zone: nil) && sent.json == nil && sent.tag == Data([1]))
+        #expect(sent.id == Uploader.Snapshot.ID(type: "Note", id: "1", zone: nil) && sent.json == nil && sent.tag == Data([1]))
         #expect(sent.patch != nil, "A removal reverts to the synced value.")
         #expect(try database.stored("1") == nil)
     }
@@ -166,7 +166,7 @@ struct SendTests {
         #expect(row.value == nil)
         #expect(row.tag == "07")
         let pending = try database.pending()
-        #expect(pending.map(\.id) == [Uploader.Row.ID(type: "Note", id: "1", zone: nil)])
+        #expect(pending.map(\.id) == [Uploader.Snapshot.ID(type: "Note", id: "1", zone: nil)])
         #expect(pending.first?.json == nil && pending.first?.tag == Data([7]) && pending.first?.patch != nil)
     }
 

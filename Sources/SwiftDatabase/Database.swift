@@ -12,7 +12,7 @@ private let logger = Logger(subsystem: "SwiftDatabase", category: "Database")
 
 /// A SQLite database that stores Swift values and syncs them with `Server`.
 ///
-/// Every value is kept in one file, under the JSON text of its `Row.ID`. `LocalDatabase` never syncs.
+/// Every value is kept in one file, under the JSON text of its `Snapshot.ID`. `LocalDatabase` never syncs.
 ///
 /// Every call is synchronous except `sync()`. A `Mutex` gives one caller at a time exclusive use of the connection,
 /// so a `Database` can be shared freely across threads and tasks.
@@ -44,20 +44,41 @@ public final class Database<Server: SyncableServer>: Sendable {
     let delivery = DispatchQueue(label: "SwiftDatabase.observers")
     /// The server's start, once it has begun, until it fails.
     let started = Mutex<Task<Void, any Swift.Error>?>(nil)
+    /// `mainContext`, once made. It holds the database too, so both live as long as either is used.
+    let _mainContext = Mutex<Context?>(nil)
 
     /// Opens the database in `file`, or in memory when `file` is `nil`, registers `types`, and syncs with `server`.
+    ///
+    /// A file belongs to no server, so an app can open it with `Local` while it is built, then with a cloud server,
+    /// and keep every value. A file another server synced is taken over as it opens: that server's tokens and tags
+    /// are dropped, every value waits to be sent, and values in a zone `server` cannot decode, such as one shared
+    /// from another account, are deleted. Values without a zone move to `server`'s `defaultZone` when its zone is not
+    /// optional.
     ///
     /// Asset files live in `<file>.assets` beside it. A type with an `@Asset` below its top level throws, since no
     /// server can send it as a file.
     ///
     /// Schemas live only in memory. A key an older version never wrote is filled as `fetch` describes, and a stored
     /// value the current type still cannot decode is fetched as missing. A type the server refuses in `schema(for:)`
-    /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`.
-    public init(for types: [any Codable.Type], server: Server, file: URL?) throws(Error) {
+    /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`, a type named `Reference`,
+    /// the name of the reference rows, and relationships that do not pair, such as a `from:` naming a property that
+    /// does not point back. Whenever a type has a reference, `server` describes the reference rows too, as `Reference`.
+    public init(for types: [any Codable.Type], server: Server, file: URL? = Database.defaultFile) throws(Error) {
         self.server = server
         schemas = try types.schemas { type in try JSONSchema(for: type) }
+        let referenceType: String = String(describing: Relationship.Reference.self)
+        guard schemas[referenceType] == nil else {
+            throw .schema("\(referenceType) is the type name of the database's reference rows, so a registered type cannot use it.")
+        }
+        // Checked here, and paired again by each `Context`, so the database itself holds no relationships.
+        let references = try schemas.relationships()
         olderSchemas = schemas.mapValues(\.allowingMissingKeys)
-        serverSchemas = try types.schemas(server.schema(for:))
+        // A type the server refuses is the server's error, kept as it threw it. The reference rows are described too,
+        // whenever a type has a reference, so the server can refuse them or work out their layout like any type's.
+        let synced: [any Codable.Type] = references.isEmpty ? types : types + [Relationship.Reference.self]
+        serverSchemas = try synced.schemas { type in
+            do { return try server.schema(for: type) } catch { throw DatabaseError.server(error) }
+        }
         merges = types.merges()
         assetKeys = try schemas.assetKeys()
         assets = file.map { $0.deletingLastPathComponent().appending(path: $0.lastPathComponent + ".assets", directoryHint: .isDirectory) }
@@ -66,7 +87,7 @@ public final class Database<Server: SyncableServer>: Sendable {
         let path: String
         if let file {
             do { try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true) } catch {
-                throw Error(code: SQLITE_CANTOPEN, message: "\(error)")
+                throw .table(code: SQLITE_CANTOPEN, message: "\(error)")
             }
             path = file.path(percentEncoded: false)
         } else {
@@ -75,6 +96,7 @@ public final class Database<Server: SyncableServer>: Sendable {
         let connection = try Connection(path: path)
         try connection.configure()
         self.connection = Mutex(connection)
+        try adopt()
         try removeUnusedAssets()
     }
 
@@ -82,61 +104,74 @@ public final class Database<Server: SyncableServer>: Sendable {
         if removesAssets { try? FileManager.default.removeItem(at: assets) }
     }
 
-    /// Opens the database in `defaultFile`, registers `types`, and syncs with `server`.
-    public convenience init(for types: [any Codable.Type], server: Server) throws(Error) {
-        try self.init(for: types, server: server, file: Self.defaultFile)
-    }
-
-    /// Opens the database in `defaultFile`, registers `types`, and syncs with `server`.
-    public convenience init(for types: any Codable.Type..., server: Server) throws(Error) {
-        try self.init(for: types, server: server, file: Self.defaultFile)
+    /// Opens the database in `file`, or in memory when `file` is `nil`, registers `types`, and syncs with `server`.
+    public convenience init(for types: any Codable.Type..., server: Server, file: URL? = Database.defaultFile) throws(Error) {
+        try self.init(for: types, server: server, file: file)
     }
 }
 
 extension Database where Server == Local {
-    /// Opens the local database in `defaultFile` and registers `types`.
-    public convenience init(for types: any Codable.Type...) throws(Error) {
-        try self.init(for: types, server: Local(), file: Self.defaultFile)
+    /// Opens the local database in `file`, or in memory when `file` is `nil`, and registers `types`.
+    public convenience init(for types: [any Codable.Type], file: URL? = Database.defaultFile) throws(Error) {
+        try self.init(for: types, server: Local(), file: file)
     }
 
     /// Opens the local database in `file`, or in memory when `file` is `nil`, and registers `types`.
-    public convenience init(for types: [any Codable.Type], file: URL?) throws(Error) {
+    public convenience init(for types: any Codable.Type..., file: URL? = Database.defaultFile) throws(Error) {
         try self.init(for: types, server: Local(), file: file)
     }
 }
 
-/// An error reported by SQLite, or by the database using SQLite's result codes.
-public struct DatabaseError: Error {
-    /// The SQLite result code, such as `SQLITE_CANTOPEN`.
-    public let code: Int32
-    /// A description of the failure.
-    public let message: String
+/// Every error the package throws, by where it comes from, as `DecodingError` names its failures.
+///
+/// ```swift
+/// do { try context.delete(playlist) } catch .deleteDenied(let reason) { alert = reason }
+/// do { try await context.refresh() } catch .server(let error as CKError) where error.code == .networkUnavailable { … }
+/// ```
+public enum DatabaseError: Error {
+    /// The table failed: the file could not open, the disk is full, the file is corrupt. `code` is SQLite's result
+    /// code, such as `SQLITE_CANTOPEN`.
+    case table(code: Int32, message: String)
+    /// A registered type cannot be stored as declared, found as the database opens, such as relationships that do not
+    /// pair or two types with one name, or a key path a context cannot reference through, such as one that is not a
+    /// `@Reference` or `@References` pointing at the target's type.
+    case schema(String)
+    /// A `.deny` property of a value the delete reached still holds a target, so nothing changed. The message names
+    /// the property and the target.
+    case deleteDenied(String)
+    /// `Predicate.evaluate` threw while a predicate ran in Swift, such as one reading past the end of an array.
+    case predicate(any Error)
+    /// The server failed, with its error as it threw it, such as a `CKError`, a `URLError` or a `CancellationError`.
+    case server(any Error)
 }
 
 extension Database {
     public typealias Error = DatabaseError
 
-    /// The file used when none is named: `<Server>.sqlite` in a `Database` folder in Application Support, inside a
+    /// The file used when none is named: `Database.sqlite` in a `Database` folder in Application Support, inside a
     /// folder named for the app's bundle identifier when it has one, since Application Support is shared by every
-    /// app on macOS without a sandbox.
+    /// app on macOS without a sandbox. It is the same for every server, so switching servers keeps the data.
     public static var defaultFile: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appending(path: "\(Bundle.main.bundleIdentifier.map { $0 + "/" } ?? "")Database/\(Server.self).sqlite")
+            .appending(path: "\(Bundle.main.bundleIdentifier.map { $0 + "/" } ?? "")Database/Database.sqlite")
     }
 
-    /// One stored value, as the database hands it to a server and a server hands it back.
-    public struct Row: Identifiable, Sendable, Hashable {
+    /// One stored value of any registered type, as the database hands it to a server and a server hands it back, as
+    /// SwiftData's `DefaultSnapshot` carries a model to and from a custom `DataStore`.
+    ///
+    /// It is the row as it stood when it was read: the value's address, its JSON, and the server's tag for it.
+    public struct Snapshot: Identifiable, Sendable, Hashable {
         public let id: ID
         /// The value encoded as JSON, or `nil` for a removal.
         public let json: Data?
         /// Opaque bytes from the server, such as an eTag or sync metadata, or `nil` when there are none.
         public let tag: Data?
-        /// Opaque bytes the server saved about its last refusal of this row, or `nil` when there is none. Any write
+        /// Opaque bytes the server saved about its last refusal of this value, or `nil` when there is none. Any write
         /// but the server's next `save(error:for:)` clears it.
         public let error: Data?
         /// The patch that takes `json` back to the last synced value, or `nil` when there is nothing to send, or the
-        /// row was built by a server. Its paths name what changed: a value never synced patches back to nothing, so a
-        /// patch at the root names every key.
+        /// snapshot was built by a server. Its paths name what changed: a value never synced patches back to nothing,
+        /// so a patch at the root names every key.
         public internal(set) var patch: JSONDifference?
 
         public init(id: ID, json: Data?, tag: Data?, error: Data? = nil) {
@@ -165,7 +200,7 @@ extension Database {
     }
 
     /// Reports a problem with one value, in the form `{"id":"42","type":"Item"} message`.
-    func log(_ message: String, for id: Row.ID) {
+    func log(_ message: String, for id: Snapshot.ID) {
         log("\(id.text) \(message)")
     }
 
@@ -181,12 +216,12 @@ extension Database {
 
 extension DatabaseError {
     /// The error a server's session throws once its database was released.
-    public static var closed: DatabaseError { DatabaseError(code: SQLITE_MISUSE, message: "The database was released.") }
+    public static var closed: DatabaseError { .table(code: SQLITE_MISUSE, message: "The database was released.") }
 
     /// Reads the message for `code` from `handle`, or SQLite's generic text when there is no connection.
     init(code: Int32, handle: OpaquePointer?) {
         let text: UnsafePointer<CChar>? = if let handle { sqlite3_errmsg(handle) } else { sqlite3_errstr(code) }
-        self.init(code: code, message: text.map { String(cString: $0) } ?? "")
+        self = .table(code: code, message: text.map { String(cString: $0) } ?? "")
     }
 }
 
@@ -210,16 +245,17 @@ private extension [any Codable.Type] {
     /// Each type's schema as `describe` gives it, keyed by type name.
     ///
     /// Two types with one name, such as `Library.Item` and `Store.Item`, throw, since their values would share a
-    /// schema and a server's record type. One type registered twice is the same type, so it does not.
+    /// schema and a server's record type. One type registered twice is the same type, so it does not. A
+    /// `DatabaseError` from `describe`, such as a server's refusal, is thrown as it is.
     func schemas<Schema>(_ describe: (any Codable.Type) throws -> Schema) throws(DatabaseError) -> [String: Schema] {
         var schemas: [String: Schema] = [:], fullNames: [String: String] = [:]
         for type in self {
             let name = String(describing: type), fullName = String(reflecting: type)
             if let other = fullNames.updateValue(fullName, forKey: name), other != fullName {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(other) and \(fullName) are both named \(name).")
+                throw .schema("\(other) and \(fullName) are both named \(name).")
             }
-            do { schemas[name] = try describe(type) } catch {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "Cannot describe \(type): \(error)")
+            do { schemas[name] = try describe(type) } catch let error as DatabaseError { throw error } catch {
+                throw .schema("Cannot describe \(type): \(error)")
             }
         }
         return schemas

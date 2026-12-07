@@ -1,0 +1,125 @@
+#if canImport(SwiftUI)
+import CSQLite
+public import SwiftUI
+
+extension View {
+    /// Opens a database for `types` that syncs with `server`, once, and puts its `mainContext` in the environment, as
+    /// `modelContainer(for:inMemory:isAutosaveEnabled:isUndoEnabled:onSetup:)` does for SwiftData.
+    ///
+    /// The database opens the first time any `database(for:)` asks for it, in `Database.defaultFile`, or in memory
+    /// when `inMemory`, and `server` is made only then. Every later call with the same server and types, from a view
+    /// or a scene, shares it, so redrawing never reopens it, every window shares one `mainContext`, and no file ever
+    /// has two servers syncing it. Asking for the open file with another server or other types fails. When the database cannot
+    /// open, such as for a type whose relationships do not pair, an in-memory database stands in, so the views keep
+    /// working, and `onSetup` hears the error.
+    ///
+    /// ```swift
+    /// NoteList()
+    ///     .database(for: [Note.self, Tag.self], server: CKRecordServer(container: .default()))
+    ///
+    /// struct NoteList: View {
+    ///     @Environment(Database<CKRecordServer>.Context.self) private var context
+    /// }
+    /// ```
+    public func database<Server: SyncableServer>(
+        for types: [any Codable.Type],
+        server: @autoclosure () -> Server,
+        inMemory: Bool = false,
+        onSetup: @escaping (Result<Database<Server>, DatabaseError>) -> Void = { _ in }
+    ) -> some View {
+        environment(openedDatabase(for: types, server: server, inMemory: inMemory, onSetup: onSetup).mainContext)
+    }
+
+    /// Opens a `LocalDatabase` for `types`, once, and puts its `mainContext` in the environment, as
+    /// `database(for:server:inMemory:onSetup:)` describes.
+    public func database(
+        for types: [any Codable.Type],
+        inMemory: Bool = false,
+        onSetup: @escaping (Result<LocalDatabase, DatabaseError>) -> Void = { _ in }
+    ) -> some View {
+        database(for: types, server: Local(), inMemory: inMemory, onSetup: onSetup)
+    }
+
+    /// Puts `database.mainContext` in the environment, for a database the app opened itself, such as one it also syncs
+    /// from a background task, as `modelContainer(_:)` does for SwiftData.
+    public func database<Server: SyncableServer>(_ database: Database<Server>) -> some View {
+        environment(database.mainContext)
+    }
+}
+
+extension Scene {
+    /// Opens a database for `types` that syncs with `server`, once, and puts its `mainContext` in the environment of
+    /// every window, as `View.database(for:server:inMemory:onSetup:)` describes.
+    ///
+    /// ```swift
+    /// WindowGroup { NoteList() }
+    ///     .database(for: [Note.self, Tag.self], server: CKRecordServer(container: .default()))
+    /// ```
+    public func database<Server: SyncableServer>(
+        for types: [any Codable.Type],
+        server: @autoclosure () -> Server,
+        inMemory: Bool = false,
+        onSetup: @escaping (Result<Database<Server>, DatabaseError>) -> Void = { _ in }
+    ) -> some Scene {
+        environment(openedDatabase(for: types, server: server, inMemory: inMemory, onSetup: onSetup).mainContext)
+    }
+
+    /// Opens a `LocalDatabase` for `types`, once, and puts its `mainContext` in the environment of every window.
+    ///
+    /// ```swift
+    /// WindowGroup { NoteList() }
+    ///     .database(for: [Folder.self, Note.self, Tag.self])
+    /// ```
+    public func database(
+        for types: [any Codable.Type],
+        inMemory: Bool = false,
+        onSetup: @escaping (Result<LocalDatabase, DatabaseError>) -> Void = { _ in }
+    ) -> some Scene {
+        database(for: types, server: Local(), inMemory: inMemory, onSetup: onSetup)
+    }
+
+    /// Puts `database.mainContext` in the environment of every window, for a database the app opened itself.
+    public func database<Server: SyncableServer>(_ database: Database<Server>) -> some Scene {
+        environment(database.mainContext)
+    }
+}
+
+/// Each database a `database(for:)` modifier opened, keyed by its server type, its type names, and its file's path or
+/// `memory`, so every modifier asking for the same database shares it, and so one `mainContext`, however often SwiftUI
+/// runs the body that asks.
+@MainActor private var openedDatabases: [String: any Sendable] = [:]
+
+/// The database for `types` and `server`, opened on the first call for its key and shared after.
+///
+/// The first call reports how the open went to `onSetup` on the next turn of the main actor, never during the body that
+/// asked. A file is open with one server and one list of types at a time, so asking for an open file with another
+/// fails with `SQLITE_CANTOPEN`. A failed open is replaced by an in-memory database: with `types` when only the file
+/// failed, else with none.
+@MainActor private func openedDatabase<Server: SyncableServer>(
+    for types: [any Codable.Type],
+    server: () -> Server,
+    inMemory: Bool,
+    onSetup: @escaping (Result<Database<Server>, DatabaseError>) -> Void
+) -> Database<Server> {
+    let file: URL? = inMemory ? nil : Database<Server>.defaultFile
+    let place: String = " in " + (file?.path(percentEncoded: false) ?? "memory")
+    let key: String = "\(Server.self) for " + types.map { String(reflecting: $0) }.sorted().joined(separator: ", ") + place
+    if let database = openedDatabases[key] as? Database<Server> { return database }
+    let server: Server = server()
+    let database: Database<Server>
+    let result: Result<Database<Server>, DatabaseError>
+    do throws(DatabaseError) {
+        if file != nil, let open = openedDatabases.keys.first(where: { $0.hasSuffix(place) }) {
+            throw .table(code: SQLITE_CANTOPEN, message: "Already open as \(open).")
+        }
+        database = try Database(for: types, server: server, file: file)
+        result = .success(database)
+    } catch {
+        database = (try? Database(for: types, server: server, file: nil)) ?? (try! Database(for: [], server: server, file: nil))
+        result = .failure(error)
+    }
+    openedDatabases[key] = database
+    Task { @MainActor in onSetup(result) }
+    return database
+}
+#endif

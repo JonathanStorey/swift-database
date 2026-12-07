@@ -1,8 +1,8 @@
 import CSQLite
 public import Versioning
 
-/// Makes a property a read-only reference to one value, each link held by a ``Relationship/Reference`` row rather than
-/// inside the holder's JSON, such as `@Reference var cover: Reference<Photo>?`.
+/// Makes a property a read-only reference to one value, each reference held by a ``Relationship/Reference`` row rather
+/// than inside the holder's JSON, such as `@Reference var cover: Reference<Photo>?`.
 ///
 /// ```swift
 /// struct Folder: Codable, Identifiable {
@@ -22,17 +22,17 @@ public import Versioning
 ///     @References(from: \Note.tags) var notes: References<Note>
 /// }
 ///
-/// note.tags.map(\.id)  // [Tag.ID], in the order they were linked
+/// note.tags.map(\.id)  // [Tag.ID], in the order they were added
 /// note.folder?.id      // Folder.ID
 /// ```
 ///
 /// The property is `Reference<Target>?` for `@Reference` or `References<Target>` for `@References`, and has no
-/// initial value: it is empty until it is filled from its links.
+/// initial value: it is empty until it is filled from its references.
 ///
 /// A reference that another property answers with `from:`, as `Note.folder` answers `Folder.notes`, is a relationship
 /// between the two, and their two shapes decide its kind: many answered by one is one-to-many, one by one is
-/// one-to-one, and many by many is many-to-many. A reference nothing answers, such as `Note.related`, is a pointer its
-/// target knows nothing of.
+/// one-to-one, and many by many is many-to-many. A reference nothing answers, such as `Note.related`, is one-sided: its
+/// target knows nothing of it.
 ///
 /// `deleteRule` says what deleting the holder does, and only a side without `from:` has one. The pairing checks it:
 /// `.cascade` needs an answer that holds one, so that each target belongs to this holder alone, and `.deny` needs a
@@ -58,7 +58,7 @@ public macro Reference<Target: Identifiable & Codable>(to: Target.Type, deleteRu
 ///
 /// `inverse` is a property on the type this property points at, which must point back at this property's type and
 /// have no `from:` of its own. On a type pointing at itself, `\Contact.self` makes the property its own other side, so
-/// that its links read the same from either end.
+/// that its references read the same from either end.
 ///
 /// The schema records it as `x-source`, the other property's name, such as `{"x-reference": "Note.folder:
 /// Reference<Folder>?", "x-source": "notes"}`, or `"self"`.
@@ -67,7 +67,7 @@ public macro Reference<Target: Identifiable & Codable>(to: Target.Type, deleteRu
 public macro Reference<Root>(from inverse: PartialKeyPath<Root>) =
     #externalMacro(module: "SwiftDatabaseMacros", type: "ReferenceMacro")
 
-/// Makes a property a read-only list of references, in the order they were linked, as ``Reference(deleteRule:)`` does
+/// Makes a property a read-only list of references, in the order they were added, as ``Reference(deleteRule:)`` does
 /// for one, such as `@References(deleteRule: .cascade) var notes: References<Note>`.
 @attached(accessor)
 @attached(peer, names: prefixed(_), prefixed(_Relationship_))
@@ -93,10 +93,10 @@ public enum Relationship {
 
     /// What deleting a value does to the values its relationship points at, named as SwiftData names it.
     public enum DeleteRule: String, Hashable, Sendable {
-        /// The links are deleted, so the targets simply lose their reference back. The default, and what happens to
-        /// every link of a deleted value anyway.
+        /// The references are deleted, so the targets simply lose their reference back. The default, and what happens
+        /// to every reference of a deleted value anyway.
         case nullify
-        /// The links and the targets are deleted, and each target's own rules follow.
+        /// The references and the targets are deleted, and each target's own rules follow.
         case cascade
         /// The holder cannot be deleted while the relationship holds any target.
         case deny
@@ -140,9 +140,9 @@ public protocol _RelationshipDescription {
 }
 
 /// The stored side of a `@Reference` or `@References` property: its references, in the order they
-/// were linked.
+/// were added.
 public struct _RelationshipStorage<Description: _RelationshipDescription>: Hashable, Sendable {
-    /// The references, in the order they were linked.
+    /// The references, in the order they were added.
     public let references: References<Description.Target>
 
     /// No references.
@@ -150,16 +150,43 @@ public struct _RelationshipStorage<Description: _RelationshipDescription>: Hasha
         references = References()
     }
 
-    /// `references`, in the order they were linked.
-    init(_ references: [Reference<Description.Target>]) {
-        self.references = References(references)
+    /// `references` of `source` in `zone`, in the order they were added.
+    init(_ references: [Reference<Description.Target>], source: Relationship.Reference.Path? = nil, zone: JSONRepresentation? = nil) {
+        self.references = References(references, source: source, zone: zone)
     }
 }
 
 extension _RelationshipStorage: Codable {
-    /// Always empty, whatever the decoder holds.
+    /// The references the decoder's `userInfo` holds for this property, from the holder's references.
+    ///
+    /// Without references in `userInfo`, as when a schema or a key path's placeholder is decoded, the JSON may hold the
+    /// targets' ids instead: a list for `@References`, one id for `@Reference`. That lets
+    /// `JSONRepresentation.Path(keyPath: \Note.tags)` find the property at `$._tags`, since a reference encodes as its
+    /// id. Saved JSON never holds them, since the property is never encoded, so a value decoded without references has
+    /// none.
     public init(from decoder: any Decoder) throws {
-        self.init()
+        let holderType: String = String(describing: Description.Holder.self)
+        guard let references = decoder.userInfo[.references] as? [Relationship.Reference], let id = decoder.userInfo[.holder] as? JSONRepresentation else {
+            let container = try? decoder.singleValueContainer()
+            let ids: [Description.Target.ID] = Description.isMany
+                ? (try? container?.decode([Description.Target.ID].self)) ?? []
+                : (try? container?.decode(Description.Target.ID.self)).map { [$0] } ?? []
+            let holder = Relationship.Reference.Path(type: holderType, path: Description.name, id: .null)
+            self.init(ids.compactMap { (id: Description.Target.ID) -> Reference<Description.Target>? in
+                guard let encodable = id as? any Encodable, let json = try? JSONRepresentation(encodable) else { return nil }
+                let target = Relationship.Reference.Path(type: String(describing: Description.Target.self), path: nil, id: json)
+                return try? Reference<Description.Target>(Relationship.Reference(source: holder, target: target), holder: holder)
+            })
+            return
+        }
+        let holder = Relationship.Reference.Path(type: holderType, path: Description.name, id: id)
+        let zone: JSONRepresentation? = decoder.userInfo[.zone] as? JSONRepresentation
+        // A reference of this property names the holder at one end. One whose other id is not a `Target.ID` is left
+        // out.
+        self.init(references.compactMap { (reference: Relationship.Reference) -> Reference<Description.Target>? in
+            guard reference.source == holder || reference.target == holder else { return nil }
+            return try? Reference<Description.Target>(reference, holder: holder, zone: zone)
+        }, source: holder, zone: zone)
     }
 
     /// Writes `null`. A keyed container leaves the property out instead.
@@ -189,13 +216,29 @@ extension _RelationshipStorage: JSONAnnotatable {
     }
 }
 
-// Synthesized `Codable` calls these instead of the generic methods, so a relationship is never read or written.
+// Synthesized `Codable` calls these instead of the generic methods, so a relationship is never read from JSON or
+// written.
 extension KeyedDecodingContainer {
-    /// No references. The key is read as optional only so that recording a schema sees the property and its
-    /// annotations, and nothing is read from it, so the property is empty whatever the key holds.
+    /// The references the decoder's `userInfo` holds for this property.
+    ///
+    /// The key is read as optional first so that recording a schema, which reports every key as present, sees the
+    /// property and its annotations. Saved JSON never holds the key, so a fetch reads the property through
+    /// `superDecoder(forKey:)`, whose `userInfo` carries the holder's references.
     public func decode<Description>(_ type: _RelationshipStorage<Description>.Type, forKey key: Key) throws -> _RelationshipStorage<Description> {
-        try decodeIfPresent(type, forKey: key) ?? _RelationshipStorage()
+        if let storage = try decodeIfPresent(type, forKey: key) { return storage }
+        return try _RelationshipStorage(from: superDecoder(forKey: key))
     }
+}
+
+extension CodingUserInfoKey {
+    /// Every saved reference touching the value being decoded, as `[Relationship.Reference]`, which fill its
+    /// `@Reference` and `@References` properties.
+    static let references = CodingUserInfoKey(rawValue: "SwiftDatabase.references")!
+    /// The id of the value being decoded, as `JSONRepresentation`, which names it in its references.
+    static let holder = CodingUserInfoKey(rawValue: "SwiftDatabase.holder")!
+    /// The zone of the value being decoded, as `JSONRepresentation`, which its references keep so their targets are
+    /// read from the same zone.
+    static let zone = CodingUserInfoKey(rawValue: "SwiftDatabase.zone")!
 }
 
 extension KeyedEncodingContainer {
@@ -205,17 +248,19 @@ extension KeyedEncodingContainer {
 extension [String: JSONSchema] {
     /// Each type's `@Reference` and `@References` properties paired from the schemas, keyed by path, such as
     /// `"Note.tags"`: the type it points at, the property there that is its other side, such as `"notes"`, the kind of
-    /// relationship its links belong to, and what deleting the holder does.
+    /// relationship its references belong to, and what deleting the holder does.
     ///
     /// An answering side, one with `from:`, pairs with the property it names, which must point back at its type, answer
     /// nothing itself and be answered only once. The two shapes decide the kind: many and one is `oneToMany` (whichever
     /// side answers), one and one is `oneToOne`, and many and many is `manyToMany`. A side answering itself is its own
-    /// other side. A reference nothing answers is a pointer, `toOne` or `toMany`, with no inverse.
+    /// other side. A reference nothing answers is a one-sided reference, `toOne` or `toMany`, with no inverse.
     ///
-    /// - Throws: `DatabaseError` with `SQLITE_MISUSE` for a reference below a type's top level, which no link can name;
+    /// `isSource` says whether a reference starts from this side: true unless it answers another property with `from:`.
+    ///
+    /// - Throws: `DatabaseError.schema` for a reference below a type's top level, which no reference can name;
     ///   for a `from:` that is missing, answers another itself, targets another type or is answered twice; for
     ///   `cascade` unless the answer holds one; and for `deny` on a holder of one, unless it is a one-to-one.
-    func relationships() throws(DatabaseError) -> [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule)] {
+    func relationships() throws(DatabaseError) -> [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule, isSource: Bool)] {
         // Every top-level reference, read from its `x-reference`, such as "Note.tags: References<Tag>", its `x-source`
         // on an answering side, and its `x-delete-rule`.
         var properties: [(holder: String, name: String, target: String, isMany: Bool, source: String?, deleteRule: Relationship.DeleteRule)] = []
@@ -226,7 +271,7 @@ extension [String: JSONSchema] {
                     for case .keyword("reference", let values) in property.annotations {
                         let parts: [Substring] = values.first?.split(separator: ": ", maxSplits: 1) ?? []
                         guard parts.count == 2, parts[0].hasPrefix(type + ".") else {
-                            throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) has a reference it cannot describe: \(values).")
+                            throw .schema("\(type) has a reference it cannot describe: \(values).")
                         }
                         let name: String = String(parts[0].dropFirst(type.count + 1))
                         let declared: Substring = parts[1]
@@ -243,14 +288,14 @@ extension [String: JSONSchema] {
                         } else if declared.hasPrefix("Reference<") && declared.hasSuffix(">?") {
                             properties.append((type, name, String(declared.dropFirst(10).dropLast(2)), false, source, deleteRule))
                         } else {
-                            throw DatabaseError(code: SQLITE_MISUSE, message: "\(type).\(name) is a reference of an unknown shape: \(declared).")
+                            throw .schema("\(type).\(name) is a reference of an unknown shape: \(declared).")
                         }
                         count += 1
                     }
                 }
             }
             guard schema.json.count(of: "x-reference") == count else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) has a @Reference or @References below its top level. Only a top-level property can hold one.")
+                throw .schema("\(type) has a @Reference or @References below its top level. Only a top-level property can hold one.")
             }
         }
 
@@ -264,27 +309,27 @@ extension [String: JSONSchema] {
             let path: String = "\(property.holder).\(property.name)"
             if source == "self" {
                 guard property.target == property.holder else {
-                    throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) answers itself, but it points at \(property.target), not \(property.holder).")
+                    throw .schema("\(path) answers itself, but it points at \(property.target), not \(property.holder).")
                 }
                 continue
             }
             let named: String = "\(property.target).\(source)"
             guard let declaring = properties.first(where: { $0.holder == property.target && $0.name == source }) else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) answers \(named), but \(property.target) has no such reference.")
+                throw .schema("\(path) answers \(named), but \(property.target) has no such reference.")
             }
             guard declaring.source == nil else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) answers \(named), but \(named) answers another reference itself. Only a reference without from: can be answered.")
+                throw .schema("\(path) answers \(named), but \(named) answers another reference itself. Only a reference without from: can be answered.")
             }
             guard declaring.target == property.holder else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) answers \(named), but \(named) targets \(declaring.target), not \(property.holder).")
+                throw .schema("\(path) answers \(named), but \(named) targets \(declaring.target), not \(property.holder).")
             }
             if let other = answers[named] {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(named) is answered by both \(other.holder).\(other.name) and \(path). Only one property can answer it.")
+                throw .schema("\(named) is answered by both \(other.holder).\(other.name) and \(path). Only one property can answer it.")
             }
             answers[named] = (property.holder, property.name, property.isMany)
         }
 
-        var relationships: [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule)] = [:]
+        var relationships: [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule, isSource: Bool)] = [:]
         for property in properties {
             let path: String = "\(property.holder).\(property.name)"
             // The other side, if any, and whether it holds many.
@@ -310,15 +355,15 @@ extension [String: JSONSchema] {
             // its one target holds it alone.
             switch property.deleteRule {
             case .cascade where other == nil:
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) cascades, but nothing answers it, so each \(property.target) may belong to others. Only a reference whose answer holds one can cascade: answer it on \(property.target) with @Reference(from: \\\(property.holder).\(property.name)).")
+                throw .schema("\(path) cascades, but nothing answers it, so each \(property.target) may belong to others. Only a reference whose answer holds one can cascade: answer it on \(property.target) with @Reference(from: \\\(property.holder).\(property.name)).")
             case .cascade where other?.isMany == true:
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) cascades, but \(property.target).\(other!.name) holds many, so each \(property.target) may belong to others. Only a reference whose answer holds one can cascade.")
+                throw .schema("\(path) cascades, but \(property.target).\(other!.name) holds many, so each \(property.target) may belong to others. Only a reference whose answer holds one can cascade.")
             case .deny where !property.isMany && kind != .oneToOne:
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(path) denies, but it holds one \(property.target) that others may hold too. Only a reference holding many, or a one-to-one, can deny.")
+                throw .schema("\(path) denies, but it holds one \(property.target) that others may hold too. Only a reference holding many, or a one-to-one, can deny.")
             default:
                 break
             }
-            relationships[path] = (property.target, other?.name, kind, property.deleteRule)
+            relationships[path] = (property.target, other?.name, kind, property.deleteRule, property.source == nil || property.source == "self")
         }
         return relationships
     }

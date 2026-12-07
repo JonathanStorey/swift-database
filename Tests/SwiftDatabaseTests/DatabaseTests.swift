@@ -23,19 +23,57 @@ struct DatabaseTests {
         let error = #expect(throws: DatabaseError.self) {
             try database.execute("NOT VALID SQL")
         }
-        #expect(error?.code == SQLITE_ERROR)
-        #expect(error?.message.isEmpty == false)
+        guard case .table(SQLITE_ERROR, let message)? = error else {
+            Issue.record("Expected a table error, got \(String(describing: error)).")
+            return
+        }
+        #expect(!message.isEmpty)
     }
 
     @Test func reportsOpenErrors() {
         let error = #expect(throws: DatabaseError.self) {
             try LocalDatabase(for: [], file: URL(filePath: "/dev/null/Database.sqlite"))
         }
-        #expect(error?.code == SQLITE_CANTOPEN)
+        #expect(error?.tableCode == SQLITE_CANTOPEN)
     }
 
-    @Test func defaultsToAFileNamedForTheServer() {
-        #expect(LocalDatabase.defaultFile.lastPathComponent == "Local.sqlite")
+    @Test func aTypeNamedReferenceIsRefused() {
+        enum Mine { struct Reference: Codable, Identifiable { var id: String } }
+        let error = #expect(throws: DatabaseError.self) {
+            try LocalDatabase(for: [Mine.Reference.self], file: nil)
+        }
+        #expect(error?.schemaMessage?.contains("reference rows") == true)
+    }
+
+    @Test func theServerDescribesReferencesWheneverATypeHasOne() throws {
+        struct Named: SyncableServer {
+            typealias Schema = String
+            func schema(for type: any Codable.Type) throws -> String { String(reflecting: type) }
+        }
+        let referencing = try Database(for: [ReferenceTests.Folder.self, ReferenceTests.Note.self, ReferenceTests.Tag.self], server: Named(), file: nil)
+        #expect(Database<Named>.Session(database: referencing).schemas["Reference"] == "SwiftDatabase.Relationship.Reference")
+        #expect(referencing.schemas["Reference"] == nil)
+        let plain = try Database(for: [Note.self], server: Named(), file: nil)
+        #expect(Database<Named>.Session(database: plain).schemas.keys.sorted() == ["Note"])
+    }
+
+    @Test func aServerRefusingReferencesFailsTheOpen() {
+        struct Unreferenced: SyncableServer {
+            struct Refused: Error {}
+            func schema(for type: any Codable.Type) throws -> JSONSchema {
+                guard String(describing: type) != "Reference" else { throw Refused() }
+                return try JSONSchema(for: type)
+            }
+        }
+        let error = #expect(throws: DatabaseError.self) {
+            try Database(for: [ReferenceTests.Folder.self, ReferenceTests.Note.self, ReferenceTests.Tag.self], server: Unreferenced(), file: nil)
+        }
+        #expect(error?.serverError is Unreferenced.Refused)
+    }
+
+    @Test func everyServerDefaultsToOneFile() {
+        #expect(LocalDatabase.defaultFile.lastPathComponent == "Database.sqlite")
+        #expect(Database<KeyedServer>.defaultFile == LocalDatabase.defaultFile)
         #expect(LocalDatabase.defaultFile.deletingLastPathComponent().lastPathComponent == "Database")
     }
 
@@ -53,8 +91,7 @@ struct DatabaseTests {
         let error = #expect(throws: DatabaseError.self) {
             try LocalDatabase(for: [V1.Item.self, V2.Item.self], file: nil)
         }
-        #expect(error?.code == SQLITE_MISUSE)
-        #expect(error?.message.hasSuffix("V1.Item and SwiftDatabaseTests.V2.Item are both named Item.") == true, "\(String(describing: error))")
+        #expect(error?.schemaMessage?.hasSuffix("V1.Item and SwiftDatabaseTests.V2.Item are both named Item.") == true, "\(String(describing: error))")
     }
 
     @Test func oneTypeRegisteredTwiceOpens() throws {
@@ -66,7 +103,8 @@ struct DatabaseTests {
         let database = try LocalDatabase(for: [], file: nil)
         #expect(try database.text(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#) == [["id"], ["value"], ["patch"], ["tag"], ["error"]])
         #expect(try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'values' AND sql IS NOT NULL ORDER BY name"#)
-            == [["values_pending"], ["values_type"], ["values_zone"]])
+            == [["values_pending"], ["values_source"], ["values_target"], ["values_type"], ["values_zone"]])
+        #expect(try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'view'"#) == [["references"]])
     }
 
     @Test func queriesByTypeAndZoneUseTheirIndexes() throws {

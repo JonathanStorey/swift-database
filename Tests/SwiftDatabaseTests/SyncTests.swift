@@ -7,12 +7,12 @@ import Versioning
 /// A server whose tokens count pages: token `n` covers the first `n` pages.
 private final class PagedServer: SyncableServer {
     typealias Zone = String?
-    typealias Identifier = Database<PagedServer>.Row.ID
+    typealias Identifier = Database<PagedServer>.Snapshot.ID
     typealias Token = Int
-    typealias Row = Database<PagedServer>.Row
+    typealias Snapshot = Database<PagedServer>.Snapshot
     struct Failure: Error {}
 
-    let pages: [[Row]]
+    let pages: [[Snapshot]]
     /// Identifiers each page removes, by page index.
     let removals: [Int: [Identifier]]
     /// The page that throws instead of being saved, counted from 1.
@@ -22,7 +22,7 @@ private final class PagedServer: SyncableServer {
     /// Each fetch's token, in order.
     let tokens = Mutex<[Int?]>([])
 
-    init(_ pages: [[Row]], removals: [Int: [Identifier]] = [:], failingPage: Int? = nil) {
+    init(_ pages: [[Snapshot]], removals: [Int: [Identifier]] = [:], failingPage: Int? = nil) {
         self.pages = pages
         self.removals = removals
         self.failingPage = failingPage
@@ -37,7 +37,7 @@ private final class PagedServer: SyncableServer {
             let page = pages[number]
             let removed = removals[number] ?? []
             try session.transaction { batch in
-                for row in page { batch.merge(row: row) }
+                for row in page { batch.merge(snapshot: row) }
                 for id in removed { batch.delete(id: id) }
                 batch.save(token: number + 1)
             }
@@ -78,16 +78,16 @@ private final class AccountServer: SyncableServer {
     func sendChanges(from session: Database<AccountServer>.Session) async throws {}
 }
 
-/// A server that sends each `Link` with the title of the `Note` with the same id, read while sending.
+/// A server that sends each `Bookmark` with the title of the `Note` with the same id, read while sending.
 private final class RelationServer: SyncableServer {
     typealias Zone = String?
-    typealias Identifier = Database<RelationServer>.Row.ID
+    typealias Identifier = Database<RelationServer>.Snapshot.ID
     typealias Token = Int
-    typealias Row = Database<RelationServer>.Row
+    typealias Snapshot = Database<RelationServer>.Snapshot
 
     /// What the server keeps for one row.
     struct Record: Sendable {
-        var row: Row
+        var row: Snapshot
         var related: String?
     }
 
@@ -97,24 +97,24 @@ private final class RelationServer: SyncableServer {
 
     func sendChanges(from session: Database<RelationServer>.Session) async throws {
         let records = try session.pending().map { row in
-            guard row.id.type == "Link" else { return Record(row: row) }
+            guard row.id.type == "Bookmark" else { return Record(row: row) }
             let note = try session.fetch(id: Identifier(type: "Note", id: row.id.id, zone: row.id.zone))?.json
                 .flatMap { try? JSONDecoder().decode(Note.self, from: $0) }
             return Record(row: row, related: note?.title)
         }
         sent.withLock { $0 += records }
         try session.transaction { batch in
-            for record in records { batch.rebase(row: record.row) }
+            for record in records { batch.rebase(snapshot: record.row) }
         }
     }
 }
 
 /// A value that points at the `Note` with the same id.
-private struct Link: Codable, Identifiable {
+private struct Bookmark: Codable, Identifiable {
     var id: String
 }
 
-private func note(_ key: String) -> PagedServer.Row {
+private func note(_ key: String) -> PagedServer.Snapshot {
     serverRow(key, json: Data(#"{"id":"\#(key)","title":"A"}"#.utf8), tag: nil)
 }
 
@@ -158,7 +158,8 @@ struct SyncTests {
     @Test func aFailedFetchKeepsEveryPageSavedBeforeIt() async throws {
         let server = PagedServer([[note("1")], [note("2")], [note("3")]], failingPage: 3)
         let database = try Database(for: [], server: server, file: nil)
-        await #expect(throws: PagedServer.Failure.self) { try await database.sync() }
+        let error = await #expect(throws: DatabaseError.self) { try await database.sync() }
+        #expect(error?.serverError is PagedServer.Failure, "The server's own error, kept as it threw it.")
         #expect(try database.token() == 2)
         #expect(try database.ids().count == 2)
     }
@@ -181,7 +182,7 @@ struct SyncTests {
     }
 
     @Test func aPageRemovesTheIdentifiersItNames() async throws {
-        let server = PagedServer([[note("1"), note("2")], []], removals: [1: [PagedServer.Row.ID(type: "Note", id: "1", zone: nil)]])
+        let server = PagedServer([[note("1"), note("2")], []], removals: [1: [PagedServer.Snapshot.ID(type: "Note", id: "1", zone: nil)]])
         let database = try Database(for: [], server: server, file: nil)
         try await database.sync()
         #expect(try database.text(#"SELECT id ->> '$.id' FROM "values""#).map { $0[0] } == ["2"])
@@ -263,7 +264,8 @@ struct SyncTests {
         try await database.sync()
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         server.failing.withLock { $0 = true }
-        await #expect(throws: AccountServer.Failure.self) { try await database.sync() }
+        let error = await #expect(throws: DatabaseError.self) { try await database.sync() }
+        #expect(error?.serverError is AccountServer.Failure, "The server's own error, kept as it threw it.")
         #expect(server.fetches.withLock { $0 } == 1)
         #expect(try database.fetch(Note.self, id: "1") != nil)
     }
@@ -272,12 +274,12 @@ struct SyncTests {
 
     @Test func aServerReadsOtherStoredValuesWhileSending() async throws {
         let server = RelationServer()
-        let database = try Database(for: [Note.self, Link.self], server: server, file: nil)
+        let database = try Database(for: [Note.self, Bookmark.self], server: server, file: nil)
         try database.transaction { $0.insert(Note(id: "groceries", title: "Milk and eggs"), in: "home") }
-        try database.transaction { $0.insert(Link(id: "groceries"), in: "home") }
+        try database.transaction { $0.insert(Bookmark(id: "groceries"), in: "home") }
         try await database.sync()
-        let link = try #require(server.sent.withLock { $0 }.first { $0.row.id.type == "Link" })
-        #expect(link.related == "Milk and eggs")
+        let bookmark = try #require(server.sent.withLock { $0 }.first { $0.row.id.type == "Bookmark" })
+        #expect(bookmark.related == "Milk and eggs")
         #expect(try database.pending().isEmpty)
     }
 }

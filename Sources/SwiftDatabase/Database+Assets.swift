@@ -113,7 +113,7 @@ extension String {
 extension [String: JSONSchema] {
     /// The asset properties of each type that has any, keyed by type name.
     ///
-    /// - Throws: `DatabaseError` with `SQLITE_MISUSE` for a type with an asset below its top level, which no server
+    /// - Throws: `DatabaseError.schema` for a type with an asset below its top level, which no server
     ///   can send as a file.
     func assetKeys() throws(DatabaseError) -> [String: Set<String>] {
         var keys: [String: Set<String>] = [:]
@@ -123,7 +123,7 @@ extension [String: JSONSchema] {
                 top = Set(properties.filter { $0.value.annotations.contains(.keyword("asset")) }.map(\.key))
             }
             guard schema.json.count(of: "x-asset") == top.count else {
-                throw DatabaseError(code: SQLITE_MISUSE, message: "\(type) has an @Asset below its top level. Only a top-level property can hold one.")
+                throw .schema("\(type) has an @Asset below its top level. Only a top-level property can hold one.")
             }
             if !top.isEmpty { keys[type] = top }
         }

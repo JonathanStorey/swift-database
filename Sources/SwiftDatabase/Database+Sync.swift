@@ -12,12 +12,21 @@ extension Database {
     /// the call was made has finished.
     ///
     /// A server whose `Token` is `Never`, such as `Local`, has nothing to fetch or send, so its sync does nothing.
-    public func sync() async throws {
+    ///
+    /// - Throws: `DatabaseError.server` with whatever the server threw, or a `DatabaseError` from its session as it
+    ///   was, such as `.table` for a full disk.
+    public func sync() async throws(Error) {
         try await start()
-        try await coalesced { [self] in
-            let session = Session(database: self)
-            try await server.fetchChanges(into: session)
-            try await server.sendChanges(from: session)
+        do {
+            try await coalesced { [self] in
+                let session = Session(database: self)
+                try await server.fetchChanges(into: session)
+                try await server.sendChanges(from: session)
+            }
+        } catch let error as Error {
+            throw error
+        } catch {
+            throw .server(error)
         }
     }
 
@@ -26,7 +35,9 @@ extension Database {
     /// Later calls return once that start ends. A start that throws is tried again by the next call, or by the next
     /// `sync()`, which starts the server first. Call it when the app is ready to sync, so a failure, such as being
     /// signed out, reaches code that can act on it.
-    public func start() async throws {
+    ///
+    /// - Throws: `DatabaseError.server` with whatever the server threw, or a `DatabaseError` from its session as it was.
+    public func start() async throws(Error) {
         let task = started.withLock { started in
             if let started { return started }
             let task = Task { [self] in try await server.start(session: Session(database: self)) }
@@ -35,7 +46,7 @@ extension Database {
         }
         do { try await task.value } catch {
             started.withLock { if $0 == task { $0 = nil } }
-            throw error
+            throw error as? Error ?? .server(error)
         }
     }
 

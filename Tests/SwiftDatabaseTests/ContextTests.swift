@@ -1,0 +1,689 @@
+import CSQLite
+import Foundation
+import Observation
+@testable import SwiftDatabase
+import Synchronization
+import Testing
+import Versioning
+
+/// Values drafted in a context, read before the database, and saved together.
+@MainActor
+struct ContextTests {
+    typealias Card = EditMergeTests.Card
+
+    func context(for types: [any Codable.Type] = [Note.self]) throws -> LocalDatabase.Context {
+        LocalDatabase.Context(try LocalDatabase(for: types, file: nil))
+    }
+
+    @Test func aDraftIsReadBeforeTheDatabase() throws {
+        let context = try context()
+        context.insert(Note(id: "1", title: "A"))
+        #expect(try context.fetch(Note.self, id: "1") == Note(id: "1", title: "A"))
+        #expect(try context.database.fetch(Note.self, id: "1") == nil, "Nothing is written before save.")
+        #expect(context.hasChanges)
+        try context.save()
+        #expect(!context.hasChanges)
+        #expect(try context.database.fetch(Note.self, id: "1") == Note(id: "1", title: "A"))
+        #expect(try context.fetch(Note.self, id: "1") == Note(id: "1", title: "A"), "Read from the database once saved.")
+    }
+
+    @Test func insertingAgainReplacesTheDraft() throws {
+        let context = try context()
+        context.insert(Note(id: "1", title: "A"))
+        context.insert(Note(id: "1", title: "B"))
+        #expect(try context.fetch(Note.self, id: "1")?.title == "B")
+        try context.save()
+        #expect(try context.database.fetch(Note.self, id: "1")?.title == "B")
+    }
+
+    @Test func deleteReturnsTheValueAndHidesIt() throws {
+        let context = try context()
+        try context.database.transaction { $0.insert(Note(id: "1", title: "A")) }
+        #expect(try context.delete(Note.self, id: "1") == Note(id: "1", title: "A"))
+        #expect(try context.fetch(Note.self, id: "1") == nil)
+        #expect(try context.database.fetch(Note.self, id: "1") != nil, "Nothing is written before save.")
+        try context.save()
+        #expect(try context.database.fetch(Note.self, id: "1") == nil)
+    }
+
+    @Test func deletingWhatIsNotThereChangesNothing() throws {
+        let context = try context()
+        #expect(try context.delete(Note.self, id: "1") == nil)
+        #expect(!context.hasChanges)
+        context.insert(Note(id: "2", title: "New"))
+        #expect(try context.delete(Note(id: "2", title: "New")) == Note(id: "2", title: "New"))
+        #expect(!context.hasChanges, "A value inserted and deleted before saving was never there.")
+    }
+
+    @Test func aValueThisTypeCannotReadCanStillBeDeleted() throws {
+        let context = try context()
+        let id = LocalDatabase.Snapshot.ID(type: "Note", id: "1", zone: nil)
+        try context.database.execute(#"INSERT INTO "values" (id, value) VALUES (?, ?)"#, [id.text, #"{"id":"1","title":5}"#])
+        #expect(try context.delete(Note.self, id: "1") == nil, "Unreadable, so nothing to return.")
+        #expect(context.hasChanges)
+        try context.save()
+        #expect(try context.database.text(#"SELECT value FROM "values""#) == [[nil]], "Removed, and kept as a deletion to send.")
+    }
+
+    @Test func theMainContextIsMadeOnceInTheDefaultZone() throws {
+        let database = try LocalDatabase(for: [Note.self], file: nil)
+        #expect(database.mainContext === database.mainContext)
+        #expect(database.mainContext.zone == nil)
+        database.mainContext.insert(Note(id: "1", title: "A"))
+        #expect(database.mainContext.hasChanges)
+    }
+
+    @Test func aContextStartsInItsZone() throws {
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil), zone: "work")
+        context.insert(Note(id: "1", title: "Work"))
+        try context.save()
+        #expect(try context.database.fetch(Note.self, id: "1", in: "work")?.title == "Work")
+        #expect(try context.database.fetch(Note.self, id: "1") == nil)
+    }
+
+    @Test func eachZoneHasItsOwnDrafts() throws {
+        let context = try context()
+        context.insert(Note(id: "1", title: "Home"))
+        context.zone = "work"
+        context.insert(Note(id: "1", title: "Work"))
+        #expect(try context.fetch(Note.self, id: "1")?.title == "Work")
+        #expect(try context.fetch(Note.self).map(\.title) == ["Work"])
+        context.zone = nil
+        #expect(try context.fetch(Note.self, id: "1")?.title == "Home", "Changing zones keeps each zone's drafts.")
+        context.zone = "work"
+        try context.delete(Note.self, id: "1")
+        context.zone = nil
+        #expect(try context.fetch(Note.self, id: "1")?.title == "Home")
+        try context.save()
+        #expect(try context.database.fetch(Note.self, id: "1")?.title == "Home")
+        #expect(try context.database.fetch(Note.self, id: "1", in: "work") == nil)
+    }
+
+    @Test func aSaveIsOneTransactionByTheApp() throws {
+        let context = try context()
+        try context.database.transaction { $0.insert(Note(id: "old", title: "Old")) }
+        context.database.waitForObservers()
+        let transactions = Mutex<[LocalDatabase.Transaction]>([])
+        let observer = context.database.observe { transaction in transactions.withLock { $0.append(transaction) } }
+        context.insert(Note(id: "1", title: "A"))
+        context.insert(Note(id: "2", title: "B"))
+        try context.delete(Note.self, id: "old")
+        try context.save()
+        context.database.waitForObservers()
+        let saved = transactions.withLock { $0 }
+        #expect(saved.count == 1)
+        #expect(saved.first?.author == nil)
+        #expect(saved.first?.ids.count == 3)
+        withExtendedLifetime(observer) {}
+    }
+
+    @Test func nothingChangedWritesNothing() throws {
+        let context = try context()
+        try context.database.transaction { $0.insert(Note(id: "1", title: "A")) }
+        context.database.waitForObservers()
+        let transactions = Mutex(0)
+        let observer = context.database.observe { _ in transactions.withLock { $0 += 1 } }
+        try context.save()
+        context.insert(Note(id: "1", title: "A"))
+        #expect(!context.hasChanges, "A value inserted as it was saved is no change.")
+        try context.save()
+        context.database.waitForObservers()
+        let count: Int = transactions.withLock { $0 }
+        #expect(count == 0)
+        withExtendedLifetime(observer) {}
+    }
+
+    @Test func aFailedSaveKeepsEveryDraft() throws {
+        let context = try context()
+        try context.database.execute(#"CREATE TEMP TRIGGER refuse BEFORE INSERT ON "values" BEGIN SELECT RAISE(ABORT, 'refused'); END"#)
+        context.insert(Note(id: "1", title: "A"))
+        context.insert(Note(id: "2", title: "B"))
+        #expect(throws: DatabaseError.self) { try context.save() }
+        #expect(try context.database.ids().isEmpty, "All or nothing.")
+        #expect(context.hasChanges)
+        #expect(try context.fetch(Note.self, id: "2")?.title == "B")
+        try context.database.execute("DROP TRIGGER refuse")
+        try context.save()
+        #expect(try context.database.ids().count == 2)
+    }
+
+    @Test func rollbackDiscardsEveryDraft() throws {
+        let context = try context()
+        try context.database.transaction { $0.insert(Note(id: "1", title: "A")) }
+        context.insert(Note(id: "1", title: "Edited"))
+        context.insert(Note(id: "2", title: "New"))
+        context.rollback()
+        #expect(!context.hasChanges)
+        #expect(try context.fetch(Note.self, id: "1")?.title == "A")
+        #expect(try context.fetch(Note.self, id: "2") == nil)
+    }
+
+    @Test func aSaveKeepsAChangeSavedSinceTheDraftOpened() throws {
+        let context = try context(for: [Card.self])
+        try context.database.transaction { $0.insert(Card(id: "c1", title: "A", body: "B")) }
+        context.insert(Card(id: "c1", title: "Ours", body: "B"))
+        try context.database.transaction { $0.insert(Card(id: "c1", title: "A", body: "Theirs")) }
+        try context.save()
+        #expect(try context.database.fetch(Card.self, id: "c1") == Card(id: "c1", title: "Ours", body: "Theirs"))
+    }
+
+    @Test func aDraftHasItsSavedRelationships() throws {
+        let context = LocalDatabase.Context(try ReferenceReadTests().database())
+        let note = try #require(try context.fetch(ReferenceReadTests.Note.self, id: "n1"))
+        #expect(note.tags.map(\.id) == [1, 2])
+        context.insert(note)
+        #expect(try context.fetch(ReferenceReadTests.Note.self, id: "n1")?.tags.map(\.id) == [1, 2], "Read from the draft.")
+        #expect(try context.fetch(ReferenceReadTests.Note.self, id: "n1")?.folder?.id == "f1")
+        context.insert(ReferenceReadTests.Note(id: "n3"))
+        #expect(try context.fetch(ReferenceReadTests.Note.self, id: "n3")?.tags.isEmpty == true)
+    }
+
+    @Test func aDraftIsObserved() throws {
+        let context = try context()
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = try? context.fetch(Note.self, id: "1")
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        context.insert(Note(id: "1", title: "A"))
+        let didChange: Bool = changed.withLock { $0 }
+        #expect(didChange)
+    }
+}
+
+/// References made and unmade in a context, from either side, under each kind's rules.
+@MainActor
+struct ContextReferenceTests {
+    typealias Note = ReferenceTests.Note
+    typealias Tag = ReferenceTests.Tag
+    typealias Folder = ReferenceTests.Folder
+    typealias Album = RelationshipTests.Album
+    typealias Photo = RelationshipTests.Photo
+    typealias Person = RelationshipTests.Person
+    typealias Passport = RelationshipTests.Passport
+    typealias Contact = RelationshipTests.Contact
+
+    func context(for types: [any Codable.Type]) throws -> LocalDatabase.Context {
+        LocalDatabase.Context(try LocalDatabase(for: types, file: nil))
+    }
+
+    /// The value of `type` with `id`, decoded, since a type holding relationships has no memberwise initializer.
+    func make<T: Decodable>(_ type: T.Type, _ id: Int) throws -> T {
+        try JSONDecoder().decode(type, from: Data(#"{"id":\#(id)}"#.utf8))
+    }
+
+    /// How many references the database holds.
+    func savedReferences(in context: LocalDatabase.Context) throws -> Int {
+        let count = try context.database.text(#"SELECT count(*) FROM "values" WHERE id ->> '$.type' = 'Reference' AND value IS NOT NULL"#)
+        return Int(count.first?.first.flatMap(\.self) ?? "") ?? -1
+    }
+
+    @Test func addingFromEitherSideIsOneReference() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.insert(Note(id: "n1"), into: Tag(id: 1), at: \.notes)
+        try context.save()
+        #expect(try savedReferences(in: context) == 1)
+        try context.insert(Note(id: "n1"), into: Tag(id: 1), at: \.notes)
+        #expect(!context.hasChanges, "Added already.")
+        #expect(try context.fetch(Note.self, id: "n1")?.tags.map(\.id) == [1])
+        #expect(try context.fetch(Tag.self, id: 1)?.notes.map(\.id) == ["n1"])
+    }
+
+    @Test func aReferenceFetchesItsTargetsFromItsOwnZone() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        context.zone = "work"
+        try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
+        try context.insert(Tag(id: 2), into: Note(id: "n1"), at: \.tags)
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        let note: Note = try #require(try context.fetch(Note.self, id: "n1"))
+        context.zone = nil
+        #expect(try context.fetch(Folder.self, id: "f1") == nil, "Not in the default zone.")
+        #expect(try context.fetch(note.folder)?.id == "f1", "Unsaved, and read from the note's zone.")
+        #expect(try context.fetch(note.tags).map(\.id) == [2, 1], "In reference order.")
+        try context.save()
+        #expect(try context.database.fetch(note.folder)?.id == "f1")
+        #expect(try context.database.fetch(note.tags).map(\.id) == [2, 1])
+        context.zone = "work"
+        try context.delete(Tag.self, id: 2)
+        #expect(try context.fetch(note.tags).map(\.id) == [1], "A deleted target is left out.")
+        #expect(try context.fetch(nil as Reference<Folder>?) == nil)
+    }
+
+    @Test func aNewFolderAndNoteAreReferencedInOneCall() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
+        try context.save()
+        #expect(try context.database.fetch(Folder.self, id: "f1")?.notes.map(\.id) == ["n1"])
+        #expect(try context.database.fetch(Note.self, id: "n1")?.folder?.id == "f1")
+    }
+
+    @Test func aNoteIsInOneFolderFromEitherSide() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.insert(Folder(id: "f1"), into: Note(id: "n1"), at: \.folder)
+        try context.save()
+        try context.insert(Folder(id: "f2"), into: Note(id: "n1"), at: \.folder)
+        #expect(try context.fetch(Note.self, id: "n1")?.folder?.id == "f2")
+        #expect(try context.fetch(Folder.self, id: "f1")?.notes.isEmpty == true, "Setting the one side replaces the old reference.")
+        try context.insert(Note(id: "n1"), into: Folder(id: "f3"), at: \.notes)
+        #expect(try context.fetch(Note.self, id: "n1")?.folder?.id == "f3", "So does adding the note to another folder.")
+        #expect(try context.fetch(Folder.self, id: "f2")?.notes.isEmpty == true)
+        try context.save()
+        #expect(try savedReferences(in: context) == 1)
+        #expect(try context.database.fetch(Folder.self, id: "f3")?.notes.map(\.id) == ["n1"])
+    }
+
+    @Test func manyToManyAppendsAndKeepsItsOrder() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        for id in [2, 1, 3] { try context.insert(Tag(id: id), into: Note(id: "n1"), at: \.tags) }
+        try context.save()
+        try context.insert(Tag(id: 2), into: Note(id: "n1"), at: \.tags)
+        try context.insert(Tag(id: 4), into: Note(id: "n1"), at: \.tags)
+        #expect(try context.fetch(Note.self, id: "n1")?.tags.map(\.id) == [2, 1, 3, 4], "A repeat keeps its place.")
+        try context.insert(Note(id: "n2"), into: Tag(id: 2), at: \.notes)
+        #expect(try context.fetch(Tag.self, id: 2)?.notes.map(\.id) == ["n1", "n2"])
+    }
+
+    @Test func removeDeletesOnlyTheReference() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.insert(Folder(id: "f1"), into: Note(id: "n1"), at: \.folder)
+        try context.save()
+        try context.remove(Tag(id: 1), from: Note(id: "n1"), at: \.tags)
+        try context.remove(Note(id: "n1"), from: Folder(id: "f1"), at: \.notes)
+        #expect(try context.fetch(Note.self, id: "n1")?.tags.isEmpty == true)
+        #expect(try context.fetch(Note.self, id: "n1")?.folder == nil, "Removed from the other side.")
+        try context.save()
+        #expect(try savedReferences(in: context) == 0)
+        #expect(try context.database.fetch(Tag.self, id: 1) != nil, "Both values stay.")
+        #expect(try context.database.fetch(Folder.self, id: "f1") != nil)
+    }
+
+    @Test func fetchShowsUnsavedReferencesUntilRollback() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.save()
+        try context.remove(Tag(id: 1), from: Note(id: "n1"), at: \.tags)
+        try context.insert(Tag(id: 2), into: Note(id: "n1"), at: \.tags)
+        #expect(try context.fetch(Note.self, id: "n1")?.tags.map(\.id) == [2])
+        #expect(try context.fetch(Tag.self, id: 2)?.notes.map(\.id) == ["n1"])
+        #expect(try context.database.fetch(Note.self, id: "n1")?.tags.map(\.id) == [1], "Nothing is written before save.")
+        context.rollback()
+        #expect(try context.fetch(Note.self, id: "n1")?.tags.map(\.id) == [1])
+        #expect(try context.fetch(Tag.self, id: 2) == nil, "The tag inserted by adding goes too.")
+    }
+
+    @Test func aOneToOneHoldsOneOnEachSide() throws {
+        let context = try context(for: [Person.self, Passport.self])
+        let first = try make(Person.self, 1), second = try make(Person.self, 2), passport = try make(Passport.self, 9)
+        try context.insert(passport, into: first, at: \.passport)
+        try context.insert(second, into: passport, at: \.owner)
+        #expect(try context.fetch(Person.self, id: 1)?.passport == nil)
+        #expect(try context.fetch(Person.self, id: 2)?.passport?.id == 9)
+        #expect(try context.fetch(Passport.self, id: 9)?.owner?.id == 2)
+    }
+
+    @Test func aOneSidedReferenceHoldsOneAndItsTargetKnowsNothing() throws {
+        let context = try context(for: [Album.self, Photo.self])
+        let album = try make(Album.self, 1)
+        try context.insert(Photo(id: 1), into: album, at: \.cover)
+        try context.insert(Photo(id: 2), into: album, at: \.cover)
+        try context.insert(Photo(id: 1), into: album, at: \.photos)
+        try context.save()
+        #expect(try context.fetch(Album.self, id: 1)?.cover?.id == 2)
+        #expect(try context.fetch(Album.self, id: 1)?.photos.map(\.id) == [1])
+        #expect(try savedReferences(in: context) == 2)
+    }
+
+    @Test func aPropertyThatIsItsOwnOtherSideReferencesBothValues() throws {
+        let context = try context(for: [Contact.self])
+        let first = try make(Contact.self, 1), second = try make(Contact.self, 2)
+        try context.insert(second, into: first, at: \.friends)
+        #expect(try context.fetch(Contact.self, id: 2)?.friends.map(\.id) == [1])
+        try context.save()
+        try context.insert(first, into: second, at: \.friends)
+        #expect(!context.hasChanges, "The same reference from the other end.")
+        #expect(try context.fetch(Contact.self, id: 1)?.colleagues.isEmpty == true)
+        #expect(throws: DatabaseError.self) { try context.insert(first, into: first, at: \.friends) }
+    }
+
+    @Test func aKeyPathThatIsNotARelationshipThrows() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        #expect(throws: DatabaseError.self) { try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.noTags) }
+        #expect(!context.hasChanges)
+    }
+}
+
+private extension ReferenceTests.Note {
+    /// A computed list of references, which no reference can fill.
+    var noTags: References<ReferenceTests.Tag> { References() }
+}
+
+/// Deleting in a context: references go with their value, `.cascade` follows, and `.deny` refuses before anything
+/// changes.
+@MainActor
+struct ContextDeleteRuleTests {
+    typealias Note = ReferenceTests.Note
+    typealias Tag = ReferenceTests.Tag
+    typealias Folder = ReferenceTests.Folder
+    typealias Album = RelationshipTests.Album
+    typealias Photo = RelationshipTests.Photo
+    typealias Person = RelationshipTests.Person
+    typealias Passport = RelationshipTests.Passport
+    typealias Contact = RelationshipTests.Contact
+    typealias Playlist = RelationshipTests.Playlist
+    typealias Song = RelationshipTests.Song
+
+    struct Shelf: Codable, Identifiable {
+        var id: Int
+        @References(to: Book.self, deleteRule: .cascade) var books: References<Book>
+    }
+
+    struct Book: Codable, Identifiable {
+        var id: Int
+        @Reference(from: \Shelf.books) var shelf: Reference<Shelf>?
+        @References(deleteRule: .deny) var pages: References<Page>
+    }
+
+    struct Page: Codable, Identifiable {
+        var id: Int
+    }
+
+    let references = ContextReferenceTests()
+
+    func context(for types: [any Codable.Type]) throws -> LocalDatabase.Context {
+        try references.context(for: types)
+    }
+
+    func make<T: Decodable>(_ type: T.Type, _ id: Int) throws -> T {
+        try references.make(type, id)
+    }
+
+    @Test func deletingANoteDeletesItsReferencesAndKeepsItsTags() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.insert(Folder(id: "f1"), into: Note(id: "n1"), at: \.folder)
+        try context.insert(Note(id: "n2"), into: Note(id: "n1"), at: \.related)
+        try context.save()
+        #expect(try context.delete(Note.self, id: "n1")?.tags.map(\.id) == [1], "Returned as it was.")
+        #expect(try context.fetch(Tag.self, id: 1)?.notes.isEmpty == true)
+        #expect(try context.fetch(Folder.self, id: "f1")?.notes.isEmpty == true)
+        try context.save()
+        #expect(try references.savedReferences(in: context) == 0)
+        #expect(try context.database.fetch(Tag.self, id: 1) != nil)
+        #expect(try context.database.fetch(Note.self, id: "n2") != nil, "A one-sided reference's target stays.")
+    }
+
+    @Test func deletingAFolderCascadesToItsNotesAndTheirReferences() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
+        try context.insert(Note(id: "n2"), into: Folder(id: "f1"), at: \.notes)
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.insert(Note(id: "n3"), into: Folder(id: "f2"), at: \.notes)
+        try context.save()
+        try context.delete(Folder(id: "f1"))
+        #expect(try context.fetch(Note.self, id: "n1") == nil)
+        #expect(try context.fetch(Note.self, id: "n2") == nil)
+        #expect(try context.fetch(Tag.self, id: 1)?.notes.isEmpty == true, "The tag stays, without its note.")
+        try context.save()
+        #expect(try references.savedReferences(in: context) == 1, "Only the other folder's reference is left.")
+        #expect(try context.database.fetch(Note.self, id: "n3")?.folder?.id == "f2")
+    }
+
+    @Test func aOneToOneCascadeDeletesTheOtherSide() throws {
+        let context = try context(for: [Person.self, Passport.self])
+        try context.insert(try make(Passport.self, 9), into: try make(Person.self, 1), at: \.passport)
+        try context.delete(Person.self, id: 1)
+        #expect(try context.fetch(Passport.self, id: 9) == nil)
+        try context.save()
+        #expect(try context.database.ids().isEmpty, "Never saved, so nothing is left to send.")
+    }
+
+    @Test func denyRefusesAndChangesNothing() throws {
+        let context = try context(for: [Playlist.self, Song.self])
+        try context.insert(Song(id: 1), into: try make(Playlist.self, 1), at: \.songs)
+        try context.save()
+        let error = #expect(throws: DatabaseError.self) { try context.delete(Playlist.self, id: 1) }
+        #expect(error?.deleteDeniedMessage != nil)
+        #expect(!context.hasChanges)
+        try context.delete(Song.self, id: 1)
+        #expect(try context.fetch(Playlist.self, id: 1)?.songs.isEmpty == true)
+        try context.delete(Playlist.self, id: 1)
+        try context.save()
+        #expect(try references.savedReferences(in: context) == 0)
+    }
+
+    @Test func denyRefusesAlongACascade() throws {
+        let context = try context(for: [Shelf.self, Book.self, Page.self])
+        try context.insert(try make(Book.self, 1), into: try make(Shelf.self, 1), at: \.books)
+        try context.insert(Page(id: 1), into: try make(Book.self, 1), at: \.pages)
+        try context.save()
+        let error = #expect(throws: DatabaseError.self) { try context.delete(Shelf.self, id: 1) }
+        #expect(error?.deleteDeniedMessage != nil)
+        #expect(!context.hasChanges)
+        #expect(try context.fetch(Book.self, id: 1)?.shelf?.id == 1)
+    }
+
+    @Test func aDeletedFriendLeavesEveryList() throws {
+        let context = try context(for: [Contact.self])
+        let first = try make(Contact.self, 1)
+        for id in [2, 3] { try context.insert(try make(Contact.self, id), into: first, at: \.friends) }
+        try context.insert(try make(Contact.self, 3), into: try make(Contact.self, 2), at: \.friends)
+        try context.save()
+        try context.delete(Contact.self, id: 2)
+        #expect(try context.fetch(Contact.self, id: 1)?.friends.map(\.id) == [3])
+        #expect(try context.fetch(Contact.self, id: 3)?.friends.map(\.id) == [1])
+    }
+
+    @Test func aDeletedOneSidedTargetLeavesItsHolder() throws {
+        let context = try context(for: [Album.self, Photo.self])
+        try context.insert(Photo(id: 1), into: try make(Album.self, 1), at: \.cover)
+        try context.save()
+        try context.delete(Photo.self, id: 1)
+        #expect(try context.fetch(Album.self, id: 1)?.cover == nil)
+        try context.save()
+        #expect(try references.savedReferences(in: context) == 0)
+    }
+
+    @Test func rollbackRestoresWhatADeleteReached() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.save()
+        try context.delete(Folder.self, id: "f1")
+        context.rollback()
+        #expect(try context.fetch(Note.self, id: "n1")?.folder?.id == "f1")
+        #expect(try context.fetch(Note.self, id: "n1")?.tags.map(\.id) == [1])
+    }
+}
+
+/// A context following what others save: drafts rebased, references left by deletions cleaned up, reads refreshed.
+@MainActor
+struct ContextFollowTests {
+    typealias Card = EditMergeTests.Card
+    typealias Folder = ReferenceTests.Folder
+    typealias Tag = ReferenceTests.Tag
+
+    /// Returns once `context` has followed a transaction past `revision`, which every test's save gives it.
+    func caughtUp(_ context: LocalDatabase.Context, past revision: Int) async {
+        context.database.waitForObservers()
+        for _ in 0..<10_000 where context.revision <= revision {
+            await Task.yield()
+        }
+    }
+
+    @Test func refreshReturnsOnceTheContextFollowedEveryCommit() async throws {
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
+        try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: Data([1]))])
+        context.insert(Note(id: "1", title: "A"))
+        let revision = context.revision
+        try context.database.save(server: [server(#"{"id":"1","title":"B"}"#, tag: Data([2]))])
+        try await context.refresh()
+        #expect(context.revision > revision)
+        #expect(try context.fetch(Note.self, id: "1")?.title == "B", "The untouched draft took the saved value.")
+        #expect(context.hasChanges == false)
+    }
+
+    @Test func refreshingAValueReadsItsDraftOrSavedValue() throws {
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
+        let note = Note(id: "1", title: "A")
+        #expect(try context.refresh(note) == nil, "Never saved.")
+        context.insert(Note(id: "1", title: "B"))
+        #expect(try context.refresh(note)?.title == "B")
+        try context.save()
+        try context.delete(note)
+        #expect(try context.refresh(note) == nil)
+        context.rollback()
+        #expect(try context.refresh(note)?.title == "B")
+    }
+
+    @Test func anUntouchedDraftTakesTheSavedValue() async throws {
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
+        try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: Data([1]))])
+        context.insert(Note(id: "1", title: "A"))
+        let revision = context.revision
+        try context.database.save(server: [server(#"{"id":"1","title":"B"}"#, tag: Data([2]))])
+        await caughtUp(context, past: revision)
+        #expect(try context.fetch(Note.self, id: "1")?.title == "B")
+        #expect(!context.hasChanges)
+    }
+
+    @Test func aSaveBetweenAnEditAndItsSaveIsMerged() async throws {
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Card.self], file: nil))
+        try context.database.save(server: [server(#"{"id":"c1","title":"A","body":"B"}"#, type: "Card", tag: Data([1]))])
+        context.insert(Card(id: "c1", title: "Ours", body: "B"))
+        let revision = context.revision
+        try context.database.save(server: [server(#"{"id":"c1","title":"A","body":"Theirs"}"#, type: "Card", tag: Data([2]))])
+        await caughtUp(context, past: revision)
+        #expect(try context.fetch(Card.self, id: "c1") == Card(id: "c1", title: "Ours", body: "Theirs"), "Rebased while editing.")
+        #expect(context.hasChanges)
+        try context.save()
+        #expect(try context.database.fetch(Card.self, id: "c1") == Card(id: "c1", title: "Ours", body: "Theirs"))
+    }
+
+    @Test func anEditOfAValueDeletedElsewhereIsKept() async throws {
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
+        try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: Data([1]))])
+        context.insert(Note(id: "1", title: "Edited"))
+        let revision = context.revision
+        try context.database.save(server: [removal("1")])
+        await caughtUp(context, past: revision)
+        #expect(try context.fetch(Note.self, id: "1")?.title == "Edited")
+        try context.save()
+        #expect(try context.database.fetch(Note.self, id: "1")?.title == "Edited", "Saved again as new.")
+    }
+
+    @Test func aValueDeletedElsewhereLeavesNoReferences() async throws {
+        let context = LocalDatabase.Context(try LocalDatabase(for: [ReferenceTests.Note.self, Tag.self, Folder.self], file: nil))
+        try context.database.save(server: [server(#"{"id":"n1"}"#, tag: Data([1]))])
+        try context.insert(Tag(id: 1), into: ReferenceTests.Note(id: "n1"), at: \.tags)
+        try context.save()
+        let revision = context.revision
+        try context.database.save(server: [removal("n1")])
+        await caughtUp(context, past: revision)
+        context.database.waitForObservers()
+        #expect(try ContextReferenceTests().savedReferences(in: context) == 0)
+        #expect(try context.fetch(Tag.self, id: 1)?.notes.isEmpty == true)
+        #expect(try context.database.fetch(Tag.self, id: 1) != nil, "A sync never cascades.")
+    }
+
+    @Test func aReadIsRefreshedWhenTheDatabaseChanges() async throws {
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = try? context.fetch(Note.self, id: "1")
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        let revision = context.revision
+        try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: Data([1]))])
+        await caughtUp(context, past: revision)
+        let didChange: Bool = changed.withLock { $0 }
+        #expect(didChange)
+        #expect(try context.fetch(Note.self, id: "1")?.title == "A")
+    }
+
+    @Test func aReleasedContextStopsFollowing() async throws {
+        let database = try LocalDatabase(for: [Note.self], file: nil)
+        weak var released: LocalDatabase.Context?
+        do {
+            let context = LocalDatabase.Context(database)
+            released = context
+            context.insert(Note(id: "1", title: "A"))
+            try context.save()
+        }
+        for _ in 0..<100 { await Task.yield() }
+        #expect(released == nil)
+        #expect(database.observers.withLock { $0.handlers.isEmpty })
+        try database.transaction { $0.insert(Note(id: "2", title: "B")) }
+        database.waitForObservers()
+    }
+}
+
+/// Queries in a context: the database's answer with the drafts laid over it, exactly as if they were saved.
+@MainActor
+struct ContextQueryTests {
+    func context() throws -> LocalDatabase.Context {
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
+        try context.database.transaction { batch in
+            for (id, title) in zip(1...9, ["e", "b", "h", "a", "i", "c", "g", "d", "f"]) { batch.insert(Note(id: "\(id)", title: title)) }
+        }
+        return context
+    }
+
+    @Test func draftsShowInQueries() throws {
+        let context = try context()
+        context.insert(Note(id: "10", title: "bb"))
+        context.insert(Note(id: "4", title: "z"))
+        try context.delete(Note.self, id: "2")
+        let sort = [SortDescriptor(\Note.title, comparator: .lexical)]
+        #expect(try context.fetch(Note.self, sortBy: sort).map(\.title) == ["bb", "c", "d", "e", "f", "g", "h", "i", "z"])
+        #expect(try context.fetch(Note.self, where: #Predicate { $0.title < "d" }, sortBy: sort).map(\.title) == ["bb", "c"])
+        #expect(try context.count(Note.self) == 9)
+        #expect(try context.count(Note.self, where: #Predicate { $0.title > "g" }) == 3)
+        #expect(try context.database.count(Note.self) == 9, "The database itself is unchanged.")
+    }
+
+    @Test func pagingMatchesSwiftOverTheDraftedValues() throws {
+        let context = try context()
+        context.insert(Note(id: "10", title: "a"))
+        context.insert(Note(id: "5", title: "a"))
+        try context.delete(Note.self, id: "8")
+        let all: [Note] = try (1...10).compactMap { try context.fetch(Note.self, id: "\($0)") }
+            .sorted { LocalDatabase.Snapshot.ID(type: "Note", id: $0.id, zone: nil).text < LocalDatabase.Snapshot.ID(type: "Note", id: $1.id, zone: nil).text }
+        for sort in [[], [SortDescriptor(\Note.title)], [SortDescriptor(\Note.title, order: .reverse)]] {
+            for offset in 0..<6 {
+                let expected: [String] = Array(all.sorted(using: sort).dropFirst(offset).prefix(3)).map(\.id)
+                #expect(try context.fetch(Note.self, sortBy: sort, offset: offset, limit: 3).map(\.id) == expected, "\(sort.map(\.order)) from \(offset)")
+            }
+        }
+    }
+
+    @Test func aDraftedReferenceChangesARelationshipQuery() throws {
+        typealias Note = ReferenceTests.Note
+        typealias Tag = ReferenceTests.Tag
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self, Tag.self, ReferenceTests.Folder.self], file: nil))
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.save()
+        let one = 1, two = 2
+        try context.insert(Tag(id: 2), into: Note(id: "n2"), at: \.tags)
+        try context.remove(Tag(id: 1), from: Note(id: "n1"), at: \.tags)
+        #expect(try context.fetch(Note.self, where: #Predicate { $0.tags.contains { tag in tag.id == two } }).map(\.id) == ["n2"])
+        #expect(try context.fetch(Note.self, where: #Predicate { $0.tags.contains { tag in tag.id == one } }).isEmpty)
+        #expect(try context.database.fetch(Note.self, where: #Predicate { $0.tags.contains { tag in tag.id == one } }).map(\.id) == ["n1"])
+    }
+
+    @Test func aQueryIsObserved() throws {
+        let context = try context()
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = try? context.fetch(Note.self, where: #Predicate { $0.title < "c" })
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        context.insert(Note(id: "4", title: "y"))
+        let didChange: Bool = changed.withLock { $0 }
+        #expect(didChange)
+    }
+}

@@ -36,21 +36,65 @@ extension Connection {
     /// - `tag`: optional opaque bytes, such as an eTag or sync metadata.
     /// - `error`: optional opaque bytes the server saved about its last refusal, cleared by any other write.
     ///
-    /// The identifier's `type` and `zone` are indexed, so a query on either reads only what it needs.
+    /// The identifier's `type` and `zone` are indexed, so a query on either reads only what it needs, and so are both
+    /// ends of every reference, a row of type `Reference`, which the `references` view reads as `source` and `target`
+    /// columns.
+    ///
+    /// The `SWIFT` collation compares text as Swift's `String` does, so `"é"` written as one scalar equals `"e"` with a
+    /// combining accent, as it does in a `Predicate`. No index uses it.
     func configure() throws(DatabaseError) {
         try execute("PRAGMA journal_mode = WAL")
         try execute("PRAGMA synchronous = NORMAL")
+        // Each collation compares text as Swift does, so SQL filters and sorts exactly as Swift would: `SWIFT` with
+        // `String`'s own `<` and `==`, the others with the `String.StandardComparator` a `SortDescriptor` names. The
+        // context pointer numbers them from 1, since a C callback captures nothing. No index uses them, so a new OS or
+        // locale can never leave one out of order. Linux's Foundation has no localized comparators, so there a sort by
+        // one runs in Swift.
+        #if canImport(Darwin)
+        let names: [String] = ["SWIFT", "LEXICAL", "LOCALIZED", "LOCALIZED_STANDARD"]
+        #else
+        let names: [String] = ["SWIFT", "LEXICAL"]
+        #endif
+        for (index, name) in names.enumerated() {
+            let code: Int32 = sqlite3_create_collation_v2(handle, name, SQLITE_UTF8, UnsafeMutableRawPointer(bitPattern: index + 1), { context, lhsCount, lhsBytes, rhsCount, rhsBytes in
+                let lhs: String = String(decoding: UnsafeRawBufferPointer(start: lhsBytes, count: Int(lhsCount)), as: UTF8.self)
+                let rhs: String = String(decoding: UnsafeRawBufferPointer(start: rhsBytes, count: Int(rhsCount)), as: UTF8.self)
+                var comparator: String.StandardComparator?
+                switch Int(bitPattern: context) {
+                case 2: comparator = .lexical
+                #if canImport(Darwin)
+                case 3: comparator = .localized
+                case 4: comparator = .localizedStandard
+                #endif
+                default: comparator = nil
+                }
+                guard let comparator else { return lhs < rhs ? -1 : lhs == rhs ? 0 : 1 }
+                return switch comparator.compare(lhs, rhs) {
+                case .orderedAscending: -1
+                case .orderedSame: 0
+                case .orderedDescending: 1
+                }
+            }, nil)
+            guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+        }
         try execute(#"CREATE TABLE IF NOT EXISTS "values" (id TEXT PRIMARY KEY, value TEXT, patch TEXT, tag BLOB, error BLOB) STRICT, WITHOUT ROWID"#)
         try execute(#"CREATE INDEX IF NOT EXISTS values_type ON "values" (id ->> '$.type')"#)
         try execute(#"CREATE INDEX IF NOT EXISTS values_zone ON "values" (id -> '$.zone')"#)
         try execute(#"CREATE INDEX IF NOT EXISTS values_pending ON "values" (id) WHERE patch IS NOT NULL"#)
+        try execute(#"CREATE INDEX IF NOT EXISTS values_source ON "values" (value -> '$.source') WHERE id ->> '$.type' = 'Reference'"#)
+        try execute(#"CREATE INDEX IF NOT EXISTS values_target ON "values" (value -> '$.target') WHERE id ->> '$.type' = 'Reference'"#)
+        try execute(#"""
+            CREATE VIEW IF NOT EXISTS "references" AS SELECT id, value -> '$.source' AS source, value -> '$.target' AS target
+            FROM "values" WHERE id ->> '$.type' = 'Reference' AND value IS NOT NULL
+            """#)
         // What is known of the server: `token`, encoded as JSON, and `account`, the account last synced.
         try execute("CREATE TABLE IF NOT EXISTS sync (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID")
     }
 
     /// Runs one SQL statement with `arguments` bound in order and returns its rows.
     ///
-    /// Each argument binds as text when it is a `String`, a blob when it is `Data` and `NULL` when it is `nil`. Each
+    /// Each argument binds as text when it is a `String`, an integer when it is an `Int64`, a real when it is a
+    /// `Double`, a blob when it is `Data` and `NULL` when it is `nil`. Each
     /// column returns the same way: `Data` for a blob, `nil` for `NULL`, and a `String` of its text otherwise.
     @discardableResult
     func execute(_ sql: String, _ arguments: [(any Sendable)?] = []) throws(DatabaseError) -> [[(any Sendable)?]] {
@@ -110,6 +154,10 @@ private extension OpaquePointer {
             sqlite3_bind_null(self, index)
         case let text as String:
             sqlite3_bind_text(self, index, text, -1, SQLITE_TRANSIENT)
+        case let integer as Int64:
+            sqlite3_bind_int64(self, index, integer)
+        case let number as Double:
+            sqlite3_bind_double(self, index, number)
         case let data as Data where data.isEmpty:
             // A blob bound from an empty buffer would be `NULL`, so an empty blob binds as a zero-length one.
             sqlite3_bind_zeroblob(self, index, 0)

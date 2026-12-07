@@ -19,7 +19,7 @@ import SwiftDatabase
 
 struct Note: Codable, Identifiable { var id: String; var title: String }
 
-let database = try LocalDatabase(for: Note.self)   // Application Support/<bundle id>/Database/Local.sqlite
+let database = try LocalDatabase(for: Note.self)   // Application Support/<bundle id>/Database/Database.sqlite
 
 try database.transaction { batch in   // the only way the app writes, saved as one SQLite transaction
     batch.insert(note)                  // inserts, or replaces the stored value with the same id
@@ -40,10 +40,17 @@ own serial queue, so it may read and write the database, a writer never waits fo
 itself to update the UI.
 
 `Database<Server>` is generic over the server it syncs with, and `LocalDatabase` is `Database<Local>`, which never
-syncs. Every value lives in one SQLite file, `file: nil` keeps it in memory, and `Database.defaultFile` is
-`<Server>.sqlite` in a `Database` folder in Application Support.
+syncs. Every value lives in one SQLite file, `file: nil` keeps it in memory, and `Database.defaultFile`, the default
+for `file:`, is `Database.sqlite` in a `Database` folder in Application Support, for every server.
 
-Each value is stored under its `Row.ID`, its type's name, its `Identifiable.id` and its zone, written as JSON with sorted
+A file belongs to no server, so an app built on `Local` can open the same file with a cloud server later and keep every
+value. Tokens are saved under the server's type name. When a file opens with a server other than the one that saved
+its tokens, those tokens and every tag are dropped and every value waits to be sent, as a never-synced `Local` value
+already does, and values in a zone the new server's `Zone` cannot decode, such as one shared from another account, are
+deleted. Values without a zone move to the server's `defaultZone` when its `Zone` is not optional. A server whose zone in
+the user's own account encodes as a plain string, as `Local`'s `String?` does, keeps those zones across the switch.
+
+Each value is stored under its `Snapshot.ID`, its type's name, its `Identifiable.id` and its zone, written as JSON with sorted
 keys and no `null` fields, such as `{"id":"42","type":"Note"}`. Its `type` and `zone` are indexed. Because a `nil` zone
 reads the same as a missing one, a server may move from `DefaultZone` to an optional zone without losing what is
 stored.
@@ -77,10 +84,10 @@ inside it:
 - `DefaultZone`, an enum whose only case is `.default`, means a server without zones. It is stored as absent, and `nil`
   spells it, as it does an optional zone's default.
 - An optional zone, such as `String?`, has a default zone, `nil`. `Local` uses `String?`.
-- Any other zone, such as `String`, must always be named.
+- Any other zone, such as `String`, names its default with the server's `static var defaultZone`.
 
-Every call takes `in zone:`, and a database whose zone is `ExpressibleByNilLiteral`, as `DefaultZone` and every
-optional are, also has each call without it, for the default zone:
+Every call takes `in zone:`, and leaving it out means the server's `defaultZone`, which is `nil` wherever the zone is
+`ExpressibleByNilLiteral`:
 
 ```swift
 try database.transaction { $0.insert(note, in: "work") }
@@ -91,6 +98,137 @@ try database.transaction { $0.delete(zone: "work") }   // every value in it, as 
 
 A default zone, `.default` or `nil`, is stored as absent, so a server that moves from `DefaultZone` to `String?` keeps
 everything it stored.
+
+### Queries
+
+`fetch(_:where:sortBy:offset:limit:in:)` and `count(_:where:in:)` take Foundation's own `Predicate` and
+`SortDescriptor`:
+
+```swift
+let pinned: [Note] = try database.fetch(Note.self, where: #Predicate { $0.isPinned }, sortBy: [SortDescriptor(\.title)], limit: 20)
+let tagged: Int = try database.count(Note.self, where: #Predicate { $0.tags.contains { $0.id == tagID } })
+```
+
+A query returns exactly what Swift would: every value of the type decoded, then `filter`, `sorted(using:)`,
+`dropFirst(offset)` and `prefix(limit)`. SQLite is only a faster way to that answer. A predicate becomes a `JSONFilter`
+and then a `WHERE` clause, each descriptor's key path an `ORDER BY` term, and text compares through collations that call
+Swift itself, so `"é"` and `"e\u{301}"` are equal and `SortDescriptor(\.title)` sorts as Finder does. Whatever SQLite
+cannot express, such as a computed property, runs in Swift. Linux's Foundation has no localized comparators, so there a
+sort by one always runs in Swift.
+
+### References and relationships
+
+`@Reference` holds one reference and `@References` many. A reference is one-sided unless a property on its target
+answers it with `from:`. A two-sided reference is a relationship, and the two shapes decide its kind: one-to-one,
+one-to-many or many-to-many. A one-sided reference's target knows nothing of it. A type holding a reference writes its
+own initializer, since the macro's storage is private.
+
+```swift
+struct Folder: Codable, Identifiable {
+    var id: UUID
+    var name: String
+    @References(to: Note.self, deleteRule: .cascade) var notes: References<Note>
+}
+
+struct Note: Codable, Identifiable {
+    var id: UUID
+    var title: String
+    var isArchived: Bool
+    @Reference(from: \Folder.notes) var folder: Reference<Folder>?   // answers Folder.notes: one-to-many
+    @References var tags: References<Tag>                            // one-sided
+}
+```
+
+Each reference is stored as a value of its own, of type `Reference`, which syncs and merges like any other, so a
+property is read-only and never in its holder's JSON. Every fetch fills it from the saved references, in the order they
+were made, and a predicate may test it, as `count` does above. Only a context adds or removes references.
+
+A fetch takes a reference too, and reads its targets from the zone of the value holding it, since references never
+cross zones:
+
+```swift
+let folder: Folder? = try database.fetch(note.folder)   // nil when there is none
+let tags: [Tag] = try database.fetch(note.tags)         // in the order they were added, leaving out any deleted
+```
+
+### Context
+
+A `Database.Context` is where the app edits, as `ModelContext` is in SwiftData. It is `@MainActor` and `@Observable`:
+each change is a draft that every view reading it sees at once, until `save()` writes every draft in one transaction or
+`rollback()` drops them. Background work keeps using the `Sendable` database.
+
+Views share the database's `mainContext`, made on first use, as `ModelContainer.mainContext` is. A context works in one
+zone, its `zone`, which starts as the server's `defaultZone` and which the app sets, such as when a view moves to a
+shared zone. Its drafts in every zone stay until `save()` or `rollback()`. `Context(database, zone: "work")` makes
+another context, for drafts kept apart from the main one.
+
+On Apple platforms, `.database(for:)` opens the database once and puts its `mainContext` in the environment, as
+SwiftData's `modelContainer(for:)` does; `.database(for:server:)` does the same for a server, and `.database(_:)` takes
+one the app opened itself. Each works on a `View` or a `Scene`, and every call asking for the same server, types and
+file shares one database, so no file ever has two servers syncing it; asking for an open file with another server
+fails. A database that fails to open is replaced by an in-memory one, so the views keep working, and `onSetup` hears
+why.
+
+```swift
+@main struct NotesApp: App {
+    var body: some Scene {
+        // Opens the database once and puts its mainContext in the environment, as SwiftData's modelContainer(for:).
+        WindowGroup { NoteList() }
+            .database(for: [Folder.self, Note.self, Tag.self])
+    }
+}
+
+struct NoteList: View {
+    @Environment(LocalDatabase.Context.self) private var context
+    @State private var editing: Note?
+
+    var body: some View {
+        let notes: [Note] = (try? context.fetch(Note.self, where: #Predicate { !$0.isArchived }, sortBy: [SortDescriptor(\.title)])) ?? []
+        List(notes) { note in
+            Button(note.title) { editing = note }
+        }
+        .sheet(item: $editing) { NoteEditor(note: $0) }
+    }
+}
+
+struct NoteEditor: View {
+    @Environment(LocalDatabase.Context.self) private var context
+    @Environment(\.dismiss) private var dismiss
+    @State var note: Note
+
+    var body: some View {
+        Form { TextField("Title", text: $note.title) }
+            .onChange(of: note.title) { context.insert(note) }   // the list shows it as it is typed
+            .toolbar {
+                Button("Save") { try? context.save(); dismiss() }
+                Button("Cancel", role: .cancel) { context.rollback(); dismiss() }
+            }
+    }
+}
+```
+
+References are added and removed from either side of a relationship, and kept to its kind: moving a note into a
+folder takes it out of the old one.
+
+```swift
+try context.insert(note, into: folder, at: \.notes)   // or: try context.insert(folder, into: note, at: \.folder)
+try context.insert(tag, into: note, at: \.tags)        // a new tag is inserted with the reference
+try context.remove(tag, from: note, at: \.tags)        // both values stay
+try context.delete(folder)                             // and its notes, which cascade, and every reference of each
+```
+
+`delete` finds everything a cascade reaches before changing anything, and throws `DatabaseError.deleteDenied`,
+changing nothing, when a `.deny` property still holds a target. A context follows its database: a draft nobody edited takes what another
+device saved, an edit is merged onto it as `save()` would merge it, and the references of a value deleted elsewhere
+are deleted, since a sync never cascades. Its queries lay its drafts over the database's answer.
+
+`refresh()` syncs and returns once the context shows what arrived, so `.refreshable` stops its spinner at the right
+moment, and `refresh(note)` reads a value you are holding as the context has it now. Neither saves nor drops a draft.
+
+```swift
+List(notes) { … }
+    .refreshable { try? await context.refresh() }
+```
 
 ### Merging
 
@@ -114,8 +252,10 @@ Only SQLite errors throw. Everything else is handled and logged:
 
 ### Syncing
 
-A server conforms to `SyncableServer` and owns how it syncs. `sync()` calls `fetchChanges(into:)`, then
-`sendChanges(from:)`, so every upload carries the server's latest tag, and each works through a `Session`:
+A server conforms to `SyncableServer` and owns how it syncs. [SyncableServer.md](SyncableServer.md) is the guide to
+writing one: snapshots, zones, tokens, fetching, sending, engines, assets and moving a file between servers. `sync()`
+calls `fetchChanges(into:)`, then `sendChanges(from:)`, so every upload carries the server's latest tag, and each works
+through a `Session`:
 
 ```swift
 public protocol SyncableServer: Sendable {
@@ -134,18 +274,20 @@ let database = try Database(for: Note.self, server: NotesServer())
 try await database.sync()
 ```
 
-A `Session` is what a server sees of the database. The app never gets one. It reads with `token(for:)`, `tokens()`,
-`pending()`, `fetch(pending:)` and `fetch(id:)`, and writes only through `transaction { batch in }`, which applies
-every operation in one SQLite transaction. Each operation is named for the columns of a stored row: `value` (the
-current JSON), `patch` (the difference back to the base, the last synced JSON) and `tag` (the server's version of
-that base).
+A `Session` is what a server sees of the database. The app never gets one. It hands over each value as a `Snapshot`,
+a value of any registered type as JSON with its address and tag, as SwiftData's `DefaultSnapshot` carries a model to a
+custom `DataStore`. It reads with `token(for:)`, `tokens()`, `pending()`, `fetch(pending:)`, `fetch(id:)` and
+`fetch(_:where:in:)`, which finds the snapshots of one type a `JSONFilter` accepts, such as to join a value with its
+references, and writes only through `transaction { batch in }`, which applies every operation in one SQLite
+transaction. Each operation is named for the columns of a stored row: `value` (the current JSON), `patch` (the
+difference back to the base, the last synced JSON) and `tag` (the server's version of that base).
 
 | Operation | `value` | `patch` | `tag` | Used for |
 |---|---|---|---|---|
-| `merge(row:)` | merged | recomputed | row's | A row the server sent. Local edits merge on top. |
-| `rebase(row:)` | kept | recomputed | row's | A row the server accepted, as it was sent. |
+| `merge(snapshot:)` | merged | recomputed | snapshot's | A snapshot the server sent. Local edits merge on top. |
+| `rebase(snapshot:)` | kept | recomputed | snapshot's | A snapshot the server accepted, as it was sent. |
 | `revert(id:)` | the base | `NULL` | kept | A change the server refused for good. |
-| `delete(id:)` | deleted | | | A row the server removed. |
+| `delete(id:)` | deleted | | | A value the server removed. |
 | `rebase(zone:)` | kept | from nothing | `NULL` | A zone the server lost, sent again as new. |
 | `delete(zone:)` | deleted | | | A zone the server removed. |
 | `rebaseAll()` | kept | from nothing | `NULL` | Everything the server lost, sent again as new. |
@@ -153,16 +295,16 @@ that base).
 | `save(error:for:)` | | | | The server's own bytes about a refusal, in the row's `error` column. |
 | `save(token:for:)` | | | | A token under a key, or none with `nil`. |
 
-A page and its token go in one transaction, so a sync that stops partway resumes where it left off. A row whose
-`json` is `nil` is a removal. A row the database hands a server carries its `patch`, read-only, whose paths name
-what changed since the last sync. `rebase(row:)` onto a row with neither JSON nor tag sends the value again as new. A
-transaction returns the rows it could not rebase, which stay pending. A server with one token leaves out the key.
-Any write but `save(error:for:)` clears a row's `error`, so a server can skip a refused row, which it reads in
-`Row.error`, until the app saves it again.
+A page and its token go in one transaction, so a sync that stops partway resumes where it left off. A snapshot whose
+`json` is `nil` is a removal. A snapshot the database hands a server carries its `patch`, read-only, whose paths name
+what changed since the last sync. `rebase(snapshot:)` with neither JSON nor tag sends the value again as new. A
+transaction returns the snapshots it could not rebase, which stay pending. A server with one token leaves out the key.
+Any write but `save(error:for:)` clears a row's `error`, so a server can skip a refused value, which it reads in
+`Snapshot.error`, until the app saves it again.
 
 ```swift
 try session.transaction { batch in
-    for row in page { batch.merge(row: row) }
+    for snapshot in page { batch.merge(snapshot: snapshot) }
     batch.save(token: cursor)
 }
 ```

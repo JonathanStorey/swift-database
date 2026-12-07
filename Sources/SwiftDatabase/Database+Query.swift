@@ -1,0 +1,390 @@
+import CSQLite
+public import Foundation
+import Versioning
+
+extension Database {
+    /// The stored rows of `type` in `zone` that `filter` accepts, in identifier order, leaving out removals.
+    ///
+    /// The filter runs in SQLite, reading each value as `fetch` decodes it: a non-optional `Bool`, number or `String`
+    /// missing from an older version's JSON reads as `false`, `0` or `""`, and text compares as Swift's `String` does.
+    ///
+    /// - Throws: `DatabaseError.table` with `SQLITE_MISUSE` when part of `filter` has no SQL form, such as a key
+    ///   holding `"`.
+    func rows(of type: String, where filter: JSONFilter, in zone: Server.Zone) throws(Error) -> [Snapshot] {
+        var arguments: [(any Sendable)?] = []
+        // Qualified, since inside `json_each` a bare `value` names the element's own column.
+        guard let condition: String = filter.sql(on: #""values".value"#, schema: schemas[type], arguments: &arguments) else {
+            throw .table(code: SQLITE_MISUSE, message: "\(filter) has no SQL form.")
+        }
+        let (zoneCondition, zoneArguments) = Self.condition(for: zone)
+        // The type is written out, not bound, so a partial index on one type, such as the references' own, applies.
+        return try rows(where: "id ->> '$.type' = \(type.sqlLiteral) AND \(zoneCondition) AND value IS NOT NULL AND (\(condition))",
+                        zoneArguments + arguments)
+    }
+
+    /// The values of `type` in `zone` that `predicate` accepts, sorted by `sortBy`, past the first `offset`, and at
+    /// most `limit` of them, as `ModelContext.fetch(_:)`.
+    ///
+    /// The answer is exactly what Swift gives by decoding every value of `type`, as `fetch(_:id:in:)` does with its
+    /// relationships filled, then `filter`, `sorted(using:)`, `dropFirst(offset)` and `prefix(limit)`. SQLite is only a
+    /// faster way to it: a predicate or sort it cannot express, such as one on a computed property, runs in Swift.
+    /// Values that sort the same keep the order of their ids.
+    ///
+    /// ```swift
+    /// let recent: [Note] = try database.fetch(Note.self, where: #Predicate { $0.isPinned }, sortBy: [SortDescriptor(\.title)], limit: 20)
+    /// ```
+    public func fetch<T: Codable & Identifiable>(
+        _ type: T.Type, where predicate: Predicate<T>? = nil, sortBy: [SortDescriptor<T>] = [], offset: Int = 0, limit: Int? = nil, in zone: Server.Zone = Server.defaultZone
+    ) throws(Error) -> [T] where T.ID: Codable & Sendable {
+        try fetch(type, where: predicate, sortBy: sortBy, offset: offset, limit: limit, excluding: [], in: zone)
+    }
+
+    /// The values the public `fetch` returns, leaving out each value whose id is in `excluded`, as a context's drafts.
+    func fetch<T: Codable & Identifiable>(
+        _ type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], offset: Int, limit: Int?, excluding excluded: Set<Snapshot.ID>, in zone: Server.Zone
+    ) throws(Error) -> [T] where T.ID: Codable & Sendable {
+        let name: String = String(describing: type)
+        var arguments: [(any Sendable)?] = []
+        let (condition, isFiltered) = self.condition(of: name, where: predicate, excluding: excluded, in: zone, arguments: &arguments)
+        // Every term must translate, or Swift sorts it all.
+        let terms: [String?] = sortBy.map { $0.sql(on: #""values".value"#, schema: schemas[name]) }
+        let isSorted: Bool = !terms.contains(nil)
+        let isExact: Bool = isFiltered && isSorted
+        let order: String = (isSorted ? terms.compactMap(\.self) : []).map { $0 + ", " }.joined() + "id"
+        if isExact { arguments += [Int64(limit ?? -1), Int64(offset)] }
+        var values: [T] = []
+        for columns in try execute(#"SELECT id, value FROM "values" WHERE \#(condition) ORDER BY \#(order)\#(isExact ? " LIMIT ? OFFSET ?" : "")"#, arguments) {
+            guard let text = columns[0] as? String, let id = Snapshot.ID(text: text), let json = columns[1] as? String else { continue }
+            let userInfo: [CodingUserInfoKey: any Sendable] = try referenceInfo(for: id)
+            if let value: T = decode(type, from: resolvingAssets(in: Data(json.utf8), type: name), id: id, userInfo: userInfo) { values.append(value) }
+        }
+        guard !isExact else { return values }
+        if !isFiltered, let predicate {
+            do { values = try values.filter { try predicate.evaluate($0) } } catch {
+                throw .predicate(error)
+            }
+        }
+        if !isSorted { values = values.sorted(using: sortBy) }
+        return Array(values.dropFirst(offset).prefix(limit ?? .max))
+    }
+
+    /// How many values of `type` in `zone` `predicate` accepts, as `ModelContext.fetchCount(_:)`.
+    public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil, in zone: Server.Zone = Server.defaultZone) throws(Error) -> Int where T.ID: Codable & Sendable {
+        try count(type, where: predicate, excluding: [], in: zone)
+    }
+
+    /// The count the public `count` returns, leaving out each value whose id is in `excluded`, as a context's drafts.
+    func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?, excluding excluded: Set<Snapshot.ID>, in zone: Server.Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
+        var arguments: [(any Sendable)?] = []
+        let (condition, isFiltered) = self.condition(of: String(describing: type), where: predicate, excluding: excluded, in: zone, arguments: &arguments)
+        guard isFiltered else {
+            return try fetch(type, where: predicate, sortBy: [], offset: 0, limit: nil, excluding: excluded, in: zone).count
+        }
+        return try execute(#"SELECT count(*) FROM "values" WHERE \#(condition)"#, arguments).first?.first.flatMap { ($0 as? String).flatMap(Int.init) } ?? 0
+    }
+
+    /// The SQL condition selecting the stored values of type `name` in `zone`, but not `excluded`, that `predicate`
+    /// accepts, binding its constants onto `arguments`, and whether it holds the whole predicate. Without it, it
+    /// selects every value of the type in the zone, and Swift filters them.
+    private func condition<T: Decodable>(
+        of name: String, where predicate: Predicate<T>?, excluding excluded: Set<Snapshot.ID>, in zone: Server.Zone, arguments: inout [(any Sendable)?]
+    ) -> (String, isFiltered: Bool) {
+        let (zoneCondition, zoneArguments) = Self.condition(for: zone)
+        arguments += zoneArguments
+        // The type is written out, not bound, so a partial index on one type, such as the references' own, applies.
+        var condition: String = "id ->> '$.type' = \(name.sqlLiteral) AND \(zoneCondition) AND value IS NOT NULL"
+        if !excluded.isEmpty {
+            condition += " AND id NOT IN (SELECT value FROM json_each(?))"
+            arguments.append(JSONRepresentation.array(excluded.map { .string($0.text) }).storedText)
+        }
+        guard let predicate else { return (condition, true) }
+        var filterArguments: [(any Sendable)?] = []
+        guard let filter: String = JSONFilter(predicate)?.sql(on: #""values".value"#, schema: schemas[name], arguments: &filterArguments) else {
+            return (condition, false)
+        }
+        arguments += filterArguments
+        return (condition + " AND (\(filter))", true)
+    }
+
+    /// What decoding the value `id` needs in `userInfo` to fill its `@Reference` and `@References` properties: every
+    /// saved reference touching it, and its id. Empty for a type without any.
+    func referenceInfo(for id: Snapshot.ID) throws(Error) -> [CodingUserInfoKey: any Sendable] {
+        guard let schema = schemas[id.type], case .object(let properties, _) = schema else { return [:] }
+        // Each property's name, such as `tags` for the macro's `_tags`.
+        let names: [String] = properties.compactMap { property in
+            property.value.annotations.contains { if case .keyword("reference", _) = $0 { true } else { false } } ? String(property.key.dropFirst()) : nil
+        }
+        guard !names.isEmpty else { return [:] }
+        var references: [Relationship.Reference] = []
+        for name in names {
+            let holder = JSONRepresentation(identifier: Relationship.Reference.Path(type: id.type, path: name, id: id.id))
+            let filter: JSONFilter = .or(.comparison(["source"], .equal, holder), .comparison(["target"], .equal, holder))
+            for row in try rows(of: "Reference", where: filter, in: id.zone) {
+                guard let json = row.json, let reference = try? JSONDecoder().decode(Relationship.Reference.self, from: json) else {
+                    log("unreadable reference, left out", for: row.id)
+                    continue
+                }
+                references.append(reference)
+            }
+        }
+        return [.references: references, .holder: id.id, .zone: JSONRepresentation(identifier: id.zone)]
+    }
+}
+
+extension JSONFilter {
+    /// This filter as an SQLite condition on the JSON that `document` holds, such as the `value` column, binding its
+    /// constants in order onto `arguments`, or `nil` when part of it has no SQL form.
+    ///
+    /// The condition is never `NULL`, so `NOT` is always its opposite: `nil` compares with `IS` and `IS NOT`, as in
+    /// Swift, and an ordering of a missing value is false. A missing key that `fetch` fills, a non-optional `Bool`,
+    /// number or `String` in `schema`, reads as `false`, `0` or `""`. Text compares with the `SWIFT` collation, so
+    /// canonically equivalent strings are equal, as `String`'s `==` says.
+    ///
+    /// `contains` reads each element through `json_each`, as `e0`, then `e1` inside it, named by `depth`.
+    func sql(on document: String, schema: JSONSchema?, depth: Int = 0, arguments: inout [(any Sendable)?]) -> String? {
+        switch self {
+        case let .comparison(path, op, constant):
+            // A to-one relationship, read as its target's id, such as `note.folder?.id == id`, or as `nil` or not.
+            if depth == 0, let first = path.first, let reference = schema?.reference(at: [first]) {
+                guard path.count == 1 else { return nil }
+                return switch (op, constant) {
+                case (.equal, .null): Self.sql(referencesOf: reference, where: .constant(true), arguments: &arguments).map { "NOT \($0)" }
+                case (.notEqual, .null): Self.sql(referencesOf: reference, where: .constant(true), arguments: &arguments)
+                case (.equal, _): Self.sql(referencesOf: reference, where: .comparison([], .equal, constant), arguments: &arguments)
+                case (.notEqual, _): Self.sql(referencesOf: reference, where: .comparison([], .equal, constant), arguments: &arguments).map { "NOT \($0)" }
+                default: nil
+                }
+            }
+            guard let location: String = path.sqlLiteral else { return nil }
+            // The SQL value at the path: an element of `json_each` is already one, other JSON is read with `->>`.
+            var value: String = path.isEmpty ? document : "\(document) ->> \(location)"
+            let comparison: String = switch op {
+            case .equal: "IS"
+            case .notEqual: "IS NOT"
+            case .less: "<"
+            case .lessOrEqual: "<="
+            case .greater: ">"
+            case .greaterOrEqual: ">="
+            }
+            let isOrdering: Bool = op != .equal && op != .notEqual
+            var collation: String = ""
+            switch constant {
+            case .null:
+                return isOrdering ? "0" : "\(value) \(comparison) NULL"
+            case .bool(let condition):
+                arguments.append(Int64(condition ? 1 : 0))
+            case .number(let text):
+                // An integer binds exactly, since a `Double` rounds past 2^53.
+                if let integer = Int64(text) { arguments.append(integer) } else if let number = Double(text) { arguments.append(number) } else { return nil }
+            case .string(let text):
+                arguments.append(text)
+                collation = " COLLATE SWIFT"
+            case .array, .object:
+                // A whole list or object, compared as canonical JSON text, which only equality can do.
+                guard !isOrdering, let text: String = constant.storedText else { return nil }
+                arguments.append(text)
+                return "\(path.isEmpty ? "json(\(document))" : "\(document) -> \(location)") \(comparison) json(?)"
+            }
+            if let missing: String = schema?.missingValue(at: path) {
+                value = "COALESCE(\(value), \(missing))"
+            }
+            return isOrdering ? "COALESCE(\(value) \(comparison) ?\(collation), 0)" : "\(value) \(comparison) ?\(collation)"
+        case let .contains(path, filter):
+            // A to-many relationship, such as `note.tags.contains { $0.id == id }`.
+            if depth == 0, let first = path.first, let reference = schema?.reference(at: [first]) {
+                return path.count == 1 ? Self.sql(referencesOf: reference, where: filter, arguments: &arguments) : nil
+            }
+            guard let location: String = path.sqlLiteral else { return nil }
+            let element: String = "e\(depth)"
+            let elementSchema: JSONSchema? = switch schema?.schema(at: path)?.unwrapped {
+            case .array(let items)?, .set(let items)?: items
+            default: nil
+            }
+            guard let condition: String = filter.sql(on: "\(element).value", schema: elementSchema, depth: depth + 1, arguments: &arguments) else { return nil }
+            return "EXISTS (SELECT 1 FROM json_each(\(document), \(location)) AS \(element) WHERE \(condition))"
+        case let .and(lhs, rhs):
+            guard let lhs: String = lhs.sql(on: document, schema: schema, depth: depth, arguments: &arguments),
+                  let rhs: String = rhs.sql(on: document, schema: schema, depth: depth, arguments: &arguments) else { return nil }
+            return "(\(lhs) AND \(rhs))"
+        case let .or(lhs, rhs):
+            guard let lhs: String = lhs.sql(on: document, schema: schema, depth: depth, arguments: &arguments),
+                  let rhs: String = rhs.sql(on: document, schema: schema, depth: depth, arguments: &arguments) else { return nil }
+            return "(\(lhs) OR \(rhs))"
+        case let .not(filter):
+            return filter.sql(on: document, schema: schema, depth: depth, arguments: &arguments).map { "NOT (\($0))" }
+        case let .constant(result):
+            return result ? "1" : "0"
+        }
+    }
+}
+
+extension JSONFilter {
+    /// An `EXISTS` over the `references` view: whether the stored value holds a reference through `reference` whose
+    /// other end's id `filter` accepts. Either end of a reference may be the holder, as on a property that is its own
+    /// other side.
+    ///
+    /// Each reference stores the holder's end with its keys sorted and the value's id as canonical JSON text in a
+    /// string, so that end is rebuilt from the row's id and matched exactly, which the `values_source` and
+    /// `values_target` indexes serve. The other end's id reads as `json_each` reads an element: a number or text as
+    /// itself, an object as JSON.
+    fileprivate static func sql(referencesOf reference: (type: String, name: String, element: JSONSchema?), where filter: JSONFilter, arguments: inout [(any Sendable)?]) -> String? {
+        // `|| ''` drops the JSON subtype `->` gives, so `json_quote` quotes the id's text rather than passing it on.
+        let holder: String = #"json('{"id":' || json_quote(("values".id -> '$.id') || '') || "#
+            + ",\"path\":\"\(reference.name)\",\"type\":\"\(reference.type)\"}".sqlLiteral + ")"
+        var sides: [String] = []
+        for (near, far) in [("source", "target"), ("target", "source")] {
+            guard let condition: String = filter.sql(on: "json_extract(l.\(far) ->> '$.id', '$')", schema: reference.element, depth: 1, arguments: &arguments) else {
+                return nil
+            }
+            sides.append("(l.\(near) = \(holder) AND \(condition))")
+        }
+        return "EXISTS (SELECT 1 FROM \"references\" AS l WHERE \(sides.joined(separator: " OR ")))"
+    }
+}
+
+private extension SortDescriptor where Compared: Decodable {
+    /// This descriptor as an `ORDER BY` term on the JSON `document`, or `nil` when SQL cannot sort exactly as it does,
+    /// such as by a computed property, or by a value whose Swift order is not its stored order, such as an enum, a
+    /// `UUID` or a `Decimal`.
+    ///
+    /// Text sorts with the collation of the descriptor's comparator, so `SortDescriptor(\.title)` sorts as Finder
+    /// does. Linux has no localized comparators, so there a sort by one runs in Swift. Numbers and dates sort by value.
+    /// A missing key `fetch` fills reads as its default, and `nil` sorts first, as in Swift, and last in reverse.
+    func sql(on document: String, schema: JSONSchema?) -> String? {
+        guard let keyPath, let path = JSONRepresentation.Path(keyPath: keyPath), let location: String = path.sqlLiteral,
+              let stored: JSONSchema = schema?.schema(at: path) else { return nil }
+        var collation: String = ""
+        switch stored.unwrapped {
+        case .string(let cases, let format, _) where cases == nil && format == nil:
+            var comparator: String.StandardComparator? = stringComparator
+            comparator?.order = .forward
+            if comparator == nil {
+                collation = " COLLATE SWIFT"
+            } else if comparator == .lexical {
+                collation = " COLLATE LEXICAL"
+            } else {
+                #if canImport(Darwin)
+                if comparator == .localized {
+                    collation = " COLLATE LOCALIZED"
+                } else if comparator == .localizedStandard {
+                    collation = " COLLATE LOCALIZED_STANDARD"
+                } else {
+                    return nil
+                }
+                #else
+                return nil
+                #endif
+            }
+        case .integer(let cases, _, _, _) where cases == nil:
+            break
+        case .number(let format) where format != .decimal:
+            break
+        default:
+            return nil
+        }
+        var value: String = "\(document) ->> \(location)"
+        if let missing: String = schema?.missingValue(at: path) { value = "COALESCE(\(value), \(missing))" }
+        return "\(value)\(collation) \(order == .forward ? "ASC" : "DESC")"
+    }
+}
+
+private extension JSONSchema {
+    /// The relationship whose storage the top-level key `path` names, such as `_tags`: its holder's type, its name, and
+    /// the schema of one target's id. `nil` for any other path.
+    func reference(at path: JSONRepresentation.Path) -> (type: String, name: String, element: JSONSchema?)? {
+        guard path.count == 1, let property: JSONSchema = schema(at: path) else { return nil }
+        for case .keyword("reference", let values) in property.annotations {
+            // Such as "Note.tags: References<Tag>".
+            guard let declared: String = values.first, let dot = declared.firstIndex(of: "."), let colon = declared.range(of: ": ") else { return nil }
+            let element: JSONSchema? = switch property.unwrapped {
+            case .array(let items), .set(let items): items
+            case let other: other
+            }
+            return (String(declared[..<dot]), String(declared[declared.index(after: dot)..<colon.lowerBound]), element)
+        }
+        return nil
+    }
+
+    /// The schema without annotations or optionality around it.
+    var unwrapped: JSONSchema {
+        switch self {
+        case .annotated(let schema, _), .optional(let schema): schema.unwrapped
+        default: self
+        }
+    }
+
+    /// The schema of the value at `path`, or `nil` when the schema does not reach it.
+    func schema(at path: JSONRepresentation.Path) -> JSONSchema? {
+        var schema: JSONSchema = self
+        for segment in path {
+            switch (schema.unwrapped, segment) {
+            case (.object(let properties, _), .key(let key)):
+                guard let property: JSONSchema = properties.first(where: { $0.key == key })?.value else { return nil }
+                schema = property
+            case (.dictionary(let values), .key):
+                schema = values
+            case (.array(let items), .index), (.set(let items), .index):
+                schema = items
+            default:
+                return nil
+            }
+        }
+        return schema
+    }
+
+    /// The SQL literal `fetch` decodes the value at `path` as when its key is missing: `0` for a `Bool` or a number and
+    /// `''` for a `String`. `nil` for anything else, such as an enum's cases, a `Date` or a `UUID`, which `fetch` does
+    /// not fill this way, and for a value that is optional or inside an optional, which reads as `nil`.
+    func missingValue(at path: JSONRepresentation.Path) -> String? {
+        var schema: JSONSchema = self
+        for segment in path {
+            guard !schema.isOptional, let next: JSONSchema = schema.schema(at: [segment]) else { return nil }
+            schema = next
+        }
+        guard !schema.isOptional else { return nil }
+        return switch schema.unwrapped {
+        case .boolean: "0"
+        case .integer(let cases, _, _, _) where cases == nil: "0"
+        case .number(let format) where format == nil || format == .decimal || format == .float: "0"
+        case .string(let cases, let format, _) where cases == nil && format == nil: "''"
+        default: nil
+        }
+    }
+
+    /// Whether the schema, inside any annotations, is optional.
+    var isOptional: Bool {
+        switch self {
+        case .annotated(let schema, _): schema.isOptional
+        case .optional: true
+        default: false
+        }
+    }
+}
+
+private extension JSONRepresentation.Path {
+    /// The path as a quoted SQLite JSON path, such as `'$.rooms[0].name'`, or `nil` when a key holds `"`, which
+    /// SQLite's paths cannot quote. A key of letters, digits and underscores is written bare, as an index's expression
+    /// is.
+    var sqlLiteral: String? {
+        var text: String = "$"
+        for segment in self {
+            switch segment {
+            case .index(let index):
+                text += "[\(index)]"
+            case .key(let key) where !key.isEmpty && key.allSatisfy({ $0 == "_" || ($0.isASCII && ($0.isLetter || $0.isNumber)) }) && !key.first!.isNumber:
+                text += "." + key
+            case .key(let key):
+                guard !key.contains("\"") else { return nil }
+                text += ".\"\(key)\""
+            }
+        }
+        return text.sqlLiteral
+    }
+}
+
+extension String {
+    /// This text as a quoted SQL string literal, such as `'it''s'`.
+    var sqlLiteral: String {
+        "'" + replacingOccurrences(of: "'", with: "''") + "'"
+    }
+}

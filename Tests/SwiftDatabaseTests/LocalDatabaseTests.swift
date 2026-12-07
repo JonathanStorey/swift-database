@@ -87,24 +87,30 @@ struct LocalDatabaseTests {
         #expect(try zoned.ids().isEmpty)
     }
 
-    @Test func anIdentifierWithAZoneThatMustBeNamedRequiresIt() throws {
+    @Test @MainActor func aZoneThatIsNotOptionalNamesItsOwnDefault() throws {
         struct Named: SyncableServer {
             typealias Zone = String
+            static let defaultZone: String = "main"
         }
         struct Unzoned: SyncableServer {}
         let database = try Database(for: [Note.self], server: Named(), file: nil)
         try database.transaction { $0.insert(Note(id: "1", title: "A"), in: "work") }
+        try database.transaction { $0.insert(Note(id: "2", title: "B")) }
         #expect(try database.fetch(Note.self, id: "1", in: "work") == Note(id: "1", title: "A"))
+        #expect(try database.fetch(Note.self, id: "1") == nil)
+        #expect(try database.fetch(Note.self, id: "2", in: "main") == Note(id: "2", title: "B"))
+        #expect(try database.ids().contains(#"{"id":"2","type":"Note","zone":"main"}"#))
+        #expect(Database<Named>.Context(database).zone == "main")
         // A stored identifier without its zone cannot be read as this type.
-        #expect(Database<Named>.Row.ID(text: #"{"id":"1","type":"Note"}"#) == nil)
-        #expect(LocalDatabase.Row.ID(text: #"{"id":"1","type":"Note"}"#)?.zone == .some(nil))
-        #expect(Database<Unzoned>.Row.ID(text: #"{"id":"1","type":"Note"}"#)?.zone == .default)
-        #expect(Database<Unzoned>.Row.ID(text: #"{"id":"1","type":"Note","zone":"work"}"#) == nil)
+        #expect(Database<Named>.Snapshot.ID(text: #"{"id":"1","type":"Note"}"#) == nil)
+        #expect(LocalDatabase.Snapshot.ID(text: #"{"id":"1","type":"Note"}"#)?.zone == .some(nil))
+        #expect(Database<Unzoned>.Snapshot.ID(text: #"{"id":"1","type":"Note"}"#)?.zone == .default)
+        #expect(Database<Unzoned>.Snapshot.ID(text: #"{"id":"1","type":"Note","zone":"work"}"#) == nil)
     }
 
     @Test func aNullZoneWrittenByHandIsTheSameAsNone() throws {
-        let id = try #require(LocalDatabase.Row.ID(text: #"{"id":"1","type":"Note","zone":null}"#))
-        #expect(id.text == LocalDatabase.Row.ID(type: "Note", id: "1", zone: nil).text)
+        let id = try #require(LocalDatabase.Snapshot.ID(text: #"{"id":"1","type":"Note","zone":null}"#))
+        #expect(id.text == LocalDatabase.Snapshot.ID(type: "Note", id: "1", zone: nil).text)
         #expect(id.text == #"{"id":"1","type":"Note"}"#)
     }
 
