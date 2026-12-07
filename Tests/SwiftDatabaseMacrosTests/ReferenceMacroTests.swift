@@ -21,12 +21,12 @@ struct ReferenceMacroTests {
         expect(
             """
             struct Folder {
-                @References(to: Note.self, deleteRule: .cascade) var notes: [Reference<Note>]
+                @References(to: Note.self, deleteRule: .cascade) var notes: References<Note>
             }
             """,
             expands: """
             struct Folder {
-                var notes: [Reference<Note>] {
+                var notes: References<Note> {
                     get {
                         _notes.references
                     }
@@ -101,12 +101,12 @@ struct ReferenceMacroTests {
         expect(
             """
             struct Contact {
-                @References(from: \\Contact.self) var friends: [Reference<Contact>]
+                @References(from: \\Contact.self) var friends: References<Contact>
             }
             """,
             expands: """
             struct Contact {
-                var friends: [Reference<Contact>] {
+                var friends: References<Contact> {
                     get {
                         _friends.references
                     }
@@ -176,7 +176,7 @@ struct ReferenceMacroTests {
     @Test func itRefusesArgumentsThatDoNotFit() {
         let expanded = """
             struct Note {
-                var tags: [Reference<Tag>] {
+                var tags: References<Tag> {
                     get {
                         _tags.references
                     }
@@ -194,7 +194,7 @@ struct ReferenceMacroTests {
             expect(
                 """
                 struct Note {
-                    \(attribute) var tags: [Reference<Tag>]
+                    \(attribute) var tags: References<Tag>
                 }
                 """,
                 expands: expanded,
@@ -206,13 +206,14 @@ struct ReferenceMacroTests {
     @Test func itOffersTheReferenceTypeForAPropertyWithoutIt() {
         // The attribute, the property as written, the message, the Fix-Its offered, and the property once the first is applied.
         for (attribute, property, message, fixIts, fixed) in [
-            ("@References", "var tags: [Tag.ID]", "@References's property is [Reference<Tag>], not [Tag.ID].", ["Use [Reference<Tag>]"], "var tags: [Reference<Tag>]"),
+            ("@References", "var tags: [Tag.ID]", "@References's property is References<Tag>, not [Tag.ID].", ["Use References<Tag>"], "var tags: References<Tag>"),
+            ("@References", "var tags: [Reference<Tag>]", "@References's property is References<Tag>, not [Reference<Tag>].", ["Use References<Tag>"], "var tags: References<Tag>"),
             ("@Reference(from: \\Folder.notes)", "var folder: Folder?", "@Reference's property is Reference<Folder>?, not Folder?.", ["Use Reference<Folder>?"], "var folder: Reference<Folder>?"),
-            ("@References(from: \\Folder.notes)", "var notes", "@References's property needs its type, [Reference<Folder>].", ["Add the type [Reference<Folder>]"], "var notes: [Reference<Folder>]"),
+            ("@References(from: \\Folder.notes)", "var notes", "@References's property needs its type, References<Folder>.", ["Add the type References<Folder>"], "var notes: References<Folder>"),
             ("@Reference(to: Photo.self)", "var cover", "@Reference's property needs its type, Reference<Photo>?.", ["Add the type Reference<Photo>?"], "var cover: Reference<Photo>?"),
             ("@Reference", "var cover: Photo", "@Reference's property is Reference<Photo>?, not Photo.", ["Use Reference<Photo>?"], "var cover: Reference<Photo>?"),
-            ("@References(to: Photo.self)", "var photos // in order", "@References's property needs its type, [Reference<Photo>].", ["Add the type [Reference<Photo>]"], "var photos: [Reference<Photo>] // in order"),
-            ("@References", "var photos: [Photo.ID]?", "@References's property is [Reference<Photo>], not [Photo.ID]?.", ["Use [Reference<Photo>]"], "var photos: [Reference<Photo>]"),
+            ("@References(to: Photo.self)", "var photos // in order", "@References's property needs its type, References<Photo>.", ["Add the type References<Photo>"], "var photos: References<Photo> // in order"),
+            ("@References", "var photos: [Photo.ID]?", "@References's property is References<Photo>, not [Photo.ID]?.", ["Use References<Photo>"], "var photos: References<Photo>"),
             ("@Reference", "var cover", "@Reference's property needs its type, Reference<Target>?, where Target is the type it points at.", [], "var cover"),
         ] {
             expect(
@@ -242,12 +243,12 @@ struct ReferenceMacroTests {
         expect(
             """
             struct Note {
-                @References var tags: [Reference<Tag>] = []
+                @References var tags: References<Tag> = []
             }
             """,
             expands: """
             struct Note {
-                var tags: [Reference<Tag>] = []
+                var tags: References<Tag> = []
             }
             """,
             diagnostics: [DiagnosticSpec(message: message, line: 2, column: 5)]
@@ -257,10 +258,10 @@ struct ReferenceMacroTests {
     @Test func itRefusesAPropertyOutsideAType() {
         expect(
             """
-            @References(to: Tag.self) var tags: [Reference<Tag>]
+            @References(to: Tag.self) var tags: References<Tag>
             """,
             expands: """
-            var tags: [Reference<Tag>] {
+            var tags: References<Tag> {
                 get {
                     _tags.references
                 }

@@ -16,13 +16,13 @@ struct RelationshipTests {
     struct Album: Codable, Identifiable {
         var id: Int
         @Reference var cover: Reference<Photo>?
-        @References(to: Photo.self) var photos: [Reference<Photo>]
+        @References(to: Photo.self) var photos: References<Photo>
     }
 
     struct Person: Codable, Identifiable {
         var id: Int
         @Reference(deleteRule: .cascade) var passport: Reference<Passport>?
-        @References(from: \Person.self) var friends: [Reference<Person>]
+        @References(from: \Person.self) var friends: References<Person>
     }
 
     struct Passport: Codable, Identifiable {
@@ -33,7 +33,7 @@ struct RelationshipTests {
     struct Directory: Codable, Identifiable {
         var id: Int
         @Reference(from: \Directory.children) var parent: Reference<Directory>?
-        @References(to: Directory.self, deleteRule: .cascade) var children: [Reference<Directory>]
+        @References(to: Directory.self, deleteRule: .cascade) var children: References<Directory>
     }
 
     struct Employee: Codable, Identifiable {
@@ -43,25 +43,25 @@ struct RelationshipTests {
 
     struct User: Codable, Identifiable {
         var id: Int
-        @References(to: User.self) var following: [Reference<User>]
-        @References(from: \User.following) var followers: [Reference<User>]
+        @References(to: User.self) var following: References<User>
+        @References(from: \User.following) var followers: References<User>
     }
 
     struct Contact: Codable, Identifiable {
         var id: Int
-        @References(from: \Contact.self) var friends: [Reference<Contact>]
-        @References(from: \Contact.self) var colleagues: [Reference<Contact>]
+        @References(from: \Contact.self) var friends: References<Contact>
+        @References(from: \Contact.self) var colleagues: References<Contact>
     }
 
     struct Message: Codable, Identifiable {
         var id: Int
         @Reference var sender: Reference<Member>?
-        @References var recipients: [Reference<Member>]
+        @References var recipients: References<Member>
     }
 
     struct Member: Codable, Identifiable {
         var id: Int
-        @References(from: \Message.recipients) var messages: [Reference<Message>]
+        @References(from: \Message.recipients) var messages: References<Message>
     }
 
     struct Flight: Codable, Identifiable {
@@ -72,23 +72,23 @@ struct RelationshipTests {
 
     struct Airport: Codable, Identifiable {
         var id: String
-        @References(to: Flight.self) var departures: [Reference<Flight>]
-        @References(to: Flight.self) var arrivals: [Reference<Flight>]
+        @References(to: Flight.self) var departures: References<Flight>
+        @References(to: Flight.self) var arrivals: References<Flight>
     }
 
     struct Label: Codable, Identifiable {
         var id: Int
-        @References(to: Memo.self, deleteRule: .deny) var memos: [Reference<Memo>]
+        @References(to: Memo.self, deleteRule: .deny) var memos: References<Memo>
     }
 
     struct Memo: Codable, Identifiable {
         var id: Int
-        @References(from: \Label.memos) var labels: [Reference<Label>]
+        @References(from: \Label.memos) var labels: References<Label>
     }
 
     struct Playlist: Codable, Identifiable {
         var id: Int
-        @References(deleteRule: .deny) var songs: [Reference<Song>]
+        @References(deleteRule: .deny) var songs: References<Song>
     }
 
     struct Song: Codable, Identifiable {
@@ -97,7 +97,7 @@ struct RelationshipTests {
 
     struct Box: Codable, Identifiable {
         var id: Int
-        @References(deleteRule: .cascade) var songs: [Reference<Song>]
+        @References(deleteRule: .cascade) var songs: References<Song>
     }
 
     struct Record: Codable, Identifiable {
@@ -107,7 +107,7 @@ struct RelationshipTests {
 
     struct Disc: Codable, Identifiable {
         var id: Int
-        @References(from: \Record.disc) var records: [Reference<Record>]
+        @References(from: \Record.disc) var records: References<Record>
     }
 
     struct Poster: Codable, Identifiable {
@@ -127,8 +127,8 @@ struct RelationshipTests {
 
     struct Hub: Codable, Identifiable {
         var id: Int
-        @References(to: Spoke.self) var spokes: [Reference<Spoke>]
-        @References(from: \Spoke.hub) var extra: [Reference<Spoke>]
+        @References(to: Spoke.self) var spokes: References<Spoke>
+        @References(from: \Spoke.hub) var extra: References<Spoke>
     }
 
     struct Spoke: Codable, Identifiable {
@@ -138,7 +138,7 @@ struct RelationshipTests {
 
     struct Deck: Codable, Identifiable {
         var id: Int
-        @References(to: Photo.self) var slides: [Reference<Photo>]
+        @References(to: Photo.self) var slides: References<Photo>
     }
 
     struct Slide: Codable, Identifiable {
@@ -148,13 +148,13 @@ struct RelationshipTests {
 
     struct Fan: Codable, Identifiable {
         var id: Int
-        @References(from: \Band.fans) var likes: [Reference<Band>]
-        @References(from: \Band.fans) var follows: [Reference<Band>]
+        @References(from: \Band.fans) var likes: References<Band>
+        @References(from: \Band.fans) var follows: References<Band>
     }
 
     struct Band: Codable, Identifiable {
         var id: Int
-        @References(to: Fan.self) var fans: [Reference<Fan>]
+        @References(to: Fan.self) var fans: References<Fan>
     }
 
     struct Mirror: Codable, Identifiable {
@@ -164,17 +164,17 @@ struct RelationshipTests {
 
     struct Gallery: Codable, Identifiable {
         var id: Int
-        @References var photos: [Reference<Photo>]
+        @References var photos: References<Photo>
     }
 
     struct Student: Codable, Identifiable {
         var id: Int
-        @References(to: Course.self, deleteRule: .cascade) var courses: [Reference<Course>]
+        @References(to: Course.self, deleteRule: .cascade) var courses: References<Course>
     }
 
     struct Course: Codable, Identifiable {
         var id: Int
-        @References(from: \Student.courses) var students: [Reference<Student>]
+        @References(from: \Student.courses) var students: References<Student>
     }
 
     struct Page: Codable, Identifiable {
@@ -184,7 +184,7 @@ struct RelationshipTests {
 
     struct Chapter: Codable, Identifiable {
         var id: Int
-        @References(from: \Page.chapter) var pages: [Reference<Page>]
+        @References(from: \Page.chapter) var pages: References<Page>
     }
 
     struct Outer: Codable, Identifiable {
