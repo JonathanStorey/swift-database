@@ -110,7 +110,7 @@ extension Database {
         public mutating func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, into source: Source, at keyPath: KeyPath<Source, References<Target>>, in zone: Server.Zone = Server.defaultZone
         ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            changes.append(.reference(source: Snapshot(source, zone: zone), target: Snapshot(target, zone: zone), name: keyPath.referenceName, isAdded: true))
+            changes.append(.reference(source: Snapshot(source, holding: source[keyPath: keyPath], zone: zone), target: Snapshot(target, zone: zone), name: keyPath.referenceName, isAdded: true))
         }
 
         /// Sets the `@Reference` property at `keyPath` of `source` in `zone` to `target`, replacing what it held, as
@@ -118,7 +118,7 @@ extension Database {
         public mutating func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, into source: Source, at keyPath: KeyPath<Source, Reference<Target>>, in zone: Server.Zone = Server.defaultZone
         ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            changes.append(.reference(source: Snapshot(source, zone: zone), target: Snapshot(target, zone: zone), name: keyPath.referenceName, isAdded: true))
+            changes.append(.reference(source: Snapshot(source, holding: source[keyPath: keyPath].references, zone: zone), target: Snapshot(target, zone: zone), name: keyPath.referenceName, isAdded: true))
         }
 
         /// Removes `target` from the `@References` property at `keyPath` of `source` in `zone`. Both values stay, whatever
@@ -130,7 +130,7 @@ extension Database {
         public mutating func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, from source: Source, at keyPath: KeyPath<Source, References<Target>>, in zone: Server.Zone = Server.defaultZone
         ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            changes.append(.reference(source: Snapshot(removing: Source.self, id: source.id, zone: zone), target: Snapshot(removing: Target.self, id: target.id, zone: zone),
+            changes.append(.reference(source: Snapshot(source, holding: source[keyPath: keyPath], zone: zone), target: Snapshot(removing: Target.self, id: target.id, zone: zone),
                                       name: keyPath.referenceName, isAdded: false))
         }
 
@@ -138,7 +138,7 @@ extension Database {
         public mutating func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, from source: Source, at keyPath: KeyPath<Source, Reference<Target>>, in zone: Server.Zone = Server.defaultZone
         ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            changes.append(.reference(source: Snapshot(removing: Source.self, id: source.id, zone: zone), target: Snapshot(removing: Target.self, id: target.id, zone: zone),
+            changes.append(.reference(source: Snapshot(source, holding: source[keyPath: keyPath].references, zone: zone), target: Snapshot(removing: Target.self, id: target.id, zone: zone),
                                       name: keyPath.referenceName, isAdded: false))
         }
     }
@@ -552,6 +552,20 @@ extension Database.Snapshot {
     /// A row from the app that removes the value of `type` with `id` from `zone`.
     init<T: Identifiable>(removing type: T.Type, id: T.ID, zone: Server.Zone) where T.ID: Codable & Sendable {
         self.init(id: ID(type, id: id, zone: zone), json: nil, tag: nil)
+    }
+
+    /// A row from the app that saves `source`, the value holding `references`, at the address its references name, so
+    /// a value stored under a key, as `@DataStorage` stores one, is its stored row, and a fetched value is its own. A
+    /// value made in code names none, so it is `source` in `zone`, as `init(_:zone:)` saves it.
+    init<Source: Codable & Identifiable, Target: Identifiable>(_ source: Source, holding references: References<Target>, zone: Server.Zone)
+    where Source.ID: Codable & Sendable, Target.ID: Decodable {
+        let row = Database.Snapshot(source, zone: zone)
+        // A path keeps its value's id as JSON text.
+        guard let holder: Relationship.Reference.Path = references.source, let id = JSONRepresentation(text: holder.id) else {
+            self = row
+            return
+        }
+        self.init(id: ID(type: holder.type, id: id, zone: zone), json: row.json, tag: nil)
     }
 
     /// A row from the app that stores `value` under `key` in `zone`.

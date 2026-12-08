@@ -121,6 +121,19 @@ struct DataStorageTests {
         #expect(try ContextReferenceTests().savedReferences(in: context) == 0)
     }
 
+    @Test func aBatchAddsAndRemovesItsReferences() throws {
+        let database = try LocalDatabase(for: [Note.self, Tag.self, Folder.self, Pinned.self], file: nil)
+        let pinned: Pinned = try database.fetch(forKey: "main", default: Pinned(isCompact: true))
+        try database.transaction { $0.insert(Note(id: "n1"), into: pinned, at: \.notes) }
+        let stored: Pinned = try database.fetch(forKey: "main", default: Pinned())
+        #expect(stored.notes.map(\.id) == ["n1"])
+        #expect(stored.isCompact, "The default was saved with its first reference.")
+        #expect(try database.fetch(Pinned.self, id: 0) == nil, "Not a value of its type.")
+        try database.transaction { $0.remove(Note(id: "n1"), from: stored, at: \.notes) }
+        #expect(try database.fetch(forKey: "main", default: Pinned()).notes.isEmpty)
+        #expect(try database.fetch(Note.self, id: "n1") != nil, "Both values stay.")
+    }
+
     @Test func aRelationshipIsRefused() throws {
         let context = try context(for: [Note.self, Tag.self, Folder.self])
         let favorite: Tag = try context.fetch(forKey: "favorite", default: Tag(id: 9))

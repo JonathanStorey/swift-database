@@ -399,7 +399,8 @@ every value.
 It may hold `@Asset` properties, and one-sided `@Reference` and `@References` properties, which need the type to be
 `Identifiable`, though its `id` names nothing. A relationship answered with `from:` is refused, since its other side
 would name `Preferences` rather than the stored value. Deleting a target removes the reference, as it does from any
-value. References on a stored value are added through a context, as drafts like any other.
+value. References on a stored value are added and removed through a context, as drafts like any other, or through a
+batch, since each reference names the stored row it was read from.
 
 Code outside a view uses the same values:
 
