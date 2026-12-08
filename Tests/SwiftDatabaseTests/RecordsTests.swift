@@ -29,24 +29,25 @@ struct RecordsTests {
         let context = try context()
         let first = records(in: context)
         #expect(first.map(\.title) == ["a", "b"])
-        #expect(first.canLoadMore)
+        #expect(first.totalCount == 5)
         #expect(records(in: context, batches: 2).map(\.title) == ["a", "b", "c", "d"], "The rows shown keep their places.")
         let all = records(in: context, batches: 3)
         #expect(all.map(\.title) == ["a", "b", "c", "d", "e"])
-        #expect(!all.canLoadMore)
-        #expect(!records(in: try self.context(["a", "b"])).canLoadMore, "Exactly one full batch has nothing more.")
+        #expect(all.totalCount == 5)
+        let full = records(in: try self.context(["a", "b"]))
+        #expect(full.count == full.totalCount, "Exactly one full batch has nothing more.")
     }
 
     @Test func withoutABatchSizeEverythingLoads() throws {
         let records = records(in: try context(), batchSize: nil)
         #expect(records.count == 5)
-        #expect(!records.canLoadMore)
+        #expect(records.totalCount == 5)
     }
 
     @Test func noValuesHasNothingToLoad() throws {
         let records = records(in: try context([]))
         #expect(records.isEmpty)
-        #expect(!records.canLoadMore)
+        #expect(records.totalCount == 0)
     }
 
     @Test func moreBatchesThanValuesLoadsThemAll() throws {
@@ -72,13 +73,13 @@ struct RecordsTests {
         #expect(records(in: context).map(\.title) == ["a", "aa"])
         let all = records(in: context, batches: 3)
         #expect(all.map(\.title) == ["a", "aa", "b", "c", "d"])
-        #expect(!all.canLoadMore)
+        #expect(records(in: context).totalCount == 5, "Drafts are counted.")
     }
 
     @Test func aPredicateNarrowsWhatLoads() throws {
         let records = records(in: try context(), where: #Predicate { $0.title != "b" }, batches: 2)
         #expect(records.map(\.title) == ["a", "c", "d", "e"])
-        #expect(!records.canLoadMore)
+        #expect(records.totalCount == 4)
     }
 
     @Test func insertAndDeleteAreDrafts() throws {
@@ -122,7 +123,7 @@ struct RecordsTests {
     @Test func withoutAContextThereIsNothing() {
         let records = records(in: nil)
         #expect(records.isEmpty)
-        #expect(!records.canLoadMore)
+        #expect(records.totalCount == 0)
         records.insert(Note(id: "1", title: "a"))
     }
 }

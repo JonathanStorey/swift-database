@@ -24,15 +24,20 @@ public import SwiftUI
 ///
 /// With a `batchSize`, the values load a batch at a time, for a list that loads more as it scrolls. They are always
 /// the first values in order, so the rows already shown keep their places as `loadMore()` adds a batch, and a value
-/// inserted or deleted elsewhere shifts the rest by one rather than across a batch. Every read fetches them all again,
-/// so its cost grows with the batches loaded. The view keeps how many are loaded, so a new predicate, such as a new
-/// search, keeps them: give the view a new identity with `.id(search)` to start again from one batch.
+/// inserted or deleted elsewhere shifts the rest by one rather than across a batch. Every read fetches them all again
+/// and counts them all, so its cost grows with the batches loaded. The view keeps how many are loaded, so a new
+/// predicate, such as a new search, keeps them: give the view a new identity with `.id(search)` to start again from
+/// one batch.
 public struct FetchedRecords<Value: Codable & Identifiable>: RandomAccessCollection where Value.ID: Codable & Sendable {
     /// The values loaded, in order.
     let elements: [Value]
-    /// Whether values past those loaded exist, so that `loadMore()` shows more. Without a `batchSize`, every value is
-    /// loaded, so it is `false`.
-    public let canLoadMore: Bool
+    /// How many values there are, loaded or not, as `Context.count(_:where:)` counts them, so that `count` below it
+    /// means `loadMore()` shows more. Without a `batchSize`, every value is loaded, so it is `count`.
+    ///
+    /// ```swift
+    /// if $notes.count < $notes.totalCount { ProgressView() }
+    /// ```
+    public let totalCount: Int
     /// How many batches are loaded, at least 1.
     private let batches: Int
     /// The context the values came from and each change goes to, or `nil` when no `database` modifier put one in the
@@ -60,17 +65,20 @@ public struct FetchedRecords<Value: Codable & Identifiable>: RandomAccessCollect
         // A batch holds at least one value, so a size below 1 reads as 1.
         var shown: Int = .max
         if let batchSize { shown = Swift.max(batchSize, 1) * batches }
-        var fetched: [Value] = []
+        var elements: [Value] = []
+        var total: Int = 0
         if let context {
             do {
-                // One value past those shown, so a value that comes back says there are more, with no count.
-                fetched = try context.fetch(Value.self, where: predicate, sortBy: sortBy, offset: 0, limit: shown == .max ? nil : shown + 1, zone: zone)
+                elements = try context.fetch(Value.self, where: predicate, sortBy: sortBy, offset: 0, limit: shown == .max ? nil : shown, zone: zone)
+                // Every value is loaded when fewer came back than were asked for, so only a full window needs counting.
+                total = elements.count < shown ? elements.count : try context.count(Value.self, where: predicate, zone: zone)
             } catch {
                 context.log("@Records could not fetch \(Value.self): \(error)")
             }
         }
-        canLoadMore = fetched.count > shown
-        elements = Array(fetched.prefix(shown))
+        self.elements = elements
+        // Never below what loaded, should another task's save land between the fetch and the count.
+        totalCount = Swift.max(total, elements.count)
     }
 
     public var startIndex: Int { elements.startIndex }
@@ -81,7 +89,7 @@ public struct FetchedRecords<Value: Codable & Identifiable>: RandomAccessCollect
 
     /// Loads one more batch, or does nothing once every value is loaded, so a last row that appears again loads nothing.
     @MainActor public func loadMore() {
-        if canLoadMore { load(batches + 1) }
+        if count < totalCount { load(batches + 1) }
     }
 
     /// Drafts `value` in the context, in this list's zone, as `Context.insert(_:)` does. It shows wherever `sortBy`
