@@ -212,11 +212,8 @@ extension Database {
             let id: Snapshot.ID = try id(of: references)
             guard let source: Relationship.Reference.Path = references.source else { return [] }
             // Every reference naming the property at one end, in the order they were added, as decoding fills it.
-            var values: [T] = []
-            for targetID in References<T>(try self.references(of: id), from: source, zone: nil) {
-                if let value: T = try fetch(T.self, id: targetID, in: id.zone) { values.append(value) }
-            }
-            return values
+            let ids: [T.ID] = Array(References<T>(try self.references(of: id), from: source, zone: nil))
+            return try fetch(T.self, ids: ids, in: id.zone)
         }
 
         /// `value` as this context has it now: its draft, else its saved value, or `nil` when it was deleted.
@@ -252,6 +249,31 @@ extension Database {
                 // The delivery queue is serial, so the marker follows every transaction committed before it.
                 database.delivery.async { [transactions] in transactions.yield(nil) }
             }
+        }
+
+        /// The values of `type` with `ids` in `zone`, as `fetch(_:id:)` reads each, in the order of `ids`, leaving out any
+        /// this context has none of: three statements, however many there are.
+        private func fetch<T: Codable & Identifiable>(_ type: T.Type, ids: [T.ID], in zone: Server.Zone) throws(Error) -> [T] where T.ID: Codable & Sendable {
+            _ = revision
+            let identifiers: [Snapshot.ID] = ids.map { Snapshot.ID(type, id: $0, zone: zone) }
+            // The saved JSON of each value without a draft, read at once.
+            let unsaved: [JSONRepresentation] = identifiers.filter { drafts[$0] == nil }.map { .string($0.text) }
+            var saved: [Snapshot.ID: Data] = [:]
+            if !unsaved.isEmpty {
+                for row in try database.rows(where: "id IN (SELECT value FROM json_each(?))", [JSONRepresentation.array(unsaved).text]) {
+                    saved[row.id] = row.json
+                }
+            }
+            // Every value's references at once, which decoding sorts out by the holder each names.
+            let references: [Relationship.Reference] = try self.references(of: identifiers)
+            var values: [T] = []
+            for identifier in identifiers {
+                let json: Data? = drafts[identifier].map { $0.ours.map { Data($0.description.utf8) } } ?? saved[identifier]
+                guard let json else { continue }
+                let userInfo: [CodingUserInfoKey: any Sendable] = [.references: references, .holder: identifier.id, .zone: JSONRepresentation(identifier: identifier.zone)]
+                if let value: T = database.decode(type, from: json, id: identifier, userInfo: userInfo) { values.append(value) }
+            }
+            return values
         }
 
         /// The value of `type` with `id` in `zone`, as `fetch(_:id:)` describes.
@@ -535,12 +557,20 @@ extension Database {
         /// Every reference touching the value `id`, from its own properties or as a one-sided reference's target: its
         /// saved references as its drafted references change them.
         func references(of id: Snapshot.ID) throws(Error) -> [Relationship.Reference] {
+            try references(of: [id])
+        }
+
+        /// Every reference touching any of `ids`, all in one zone, as `references(of:)` reads one value's.
+        func references(of ids: [Snapshot.ID]) throws(Error) -> [Relationship.Reference] {
+            guard let zone: Server.Zone = ids.first?.zone else { return [] }
             let type: String = String(describing: Relationship.Reference.self)
-            let saved: [Relationship.Reference] = try database.references(of: id)
-            var references: [Relationship.Reference] = saved.filter { drafts[Snapshot.ID(type: type, id: $0.id, zone: id.zone)] == nil }
-            for (key, draft) in drafts where key.type == type && key.zone == id.zone {
+            let saved: [Relationship.Reference] = try database.references(of: ids)
+            var references: [Relationship.Reference] = saved.filter { drafts[Snapshot.ID(type: type, id: $0.id, zone: zone)] == nil }
+            // Each value as a reference's end names it: its type and its id's text.
+            let values: Set<[String]> = Set(ids.map { [$0.type, $0.id.text] })
+            for (key, draft) in drafts where key.type == type && key.zone == zone {
                 guard let reference = draft.ours.flatMap({ try? $0.decode(Relationship.Reference.self) }),
-                      [reference.source, reference.target].contains(where: { $0.type == id.type && $0.id == id.id.text }) else { continue }
+                      [reference.source, reference.target].contains(where: { values.contains([$0.type, $0.id]) }) else { continue }
                 references.append(reference)
             }
             return references
@@ -646,26 +676,14 @@ extension Database.Context: RecordsContext {
     /// Removes a reference for each removal, then adds one for each insertion, as `remove(_:from:at:)` and
     /// `insert(_:into:at:)` do, inserting a value this context has none of.
     ///
-    /// A property holding many keeps its references in the order they were added, so every target from the first
-    /// insertion on is added again, in the new order, and the ones before it keep their references. The offsets of a
-    /// property holding one mean nothing: what it inserts replaces what it held.
+    /// A reference's place is when it was added, so each insertion is added last, whatever its offset, and a property
+    /// holding one replaces what it held.
     func apply<Target: Codable & Identifiable>(_ difference: CollectionDifference<Target>, to references: References<Target>) throws(DatabaseError)
     where Target.ID: Codable & Sendable {
         for case .remove(_, let target, _) in difference.removals {
             try remove(target, from: references)
         }
-        guard case .insert(let start, _, _)? = difference.insertions.first else { return }
-        guard let name = references.source?.name, relationships[name]?.isMany == true else {
-            for case .insert(_, let target, _) in difference.insertions { try insert(target, into: references) }
-            return
-        }
-        // The list as it now reads with each insertion at its offset, or at the end should the list have shrunk since.
-        var targets: [Target] = try fetch(references)
-        for case .insert(let offset, let target, _) in difference.insertions {
-            targets.insert(target, at: min(offset, targets.count))
-        }
-        for target in targets[min(start, targets.count)...] {
-            try remove(target, from: references)
+        for case .insert(_, let target, _) in difference.insertions {
             try insert(target, into: references)
         }
     }

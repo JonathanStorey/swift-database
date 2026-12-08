@@ -294,13 +294,13 @@ A view showing one value's references reads them with `@Referenced`, afresh from
 anywhere shows at once. A `@References` property carries all it takes to read and change it on its own, the value
 holding it included, so `Referenced(note.tags)` needs nothing else and a view can be handed `note.tags` alone. A
 `@Reference` does the same, even holding nothing, so `Referenced(note.folder)` needs nothing else either. A list reads
-as an array, and `$tags` is a `ReferencedRecords` collection, as `$notes` is for
-`@Records`, whose `append`, `remove(atOffsets:)` and `move(fromOffsets:toOffset:)` go through the context and fit
-`onDelete` and `onMove`. A `@Reference` reads as an optional, and `$folder` is a `Binding` with no operations:
+as an array, and `$tags` is a `ReferencedRecords` collection, as `$notes` is for `@Records`, whose `append` and
+`remove(atOffsets:)` go through the context and fit `onDelete`. A `@Reference` reads as an optional, and `$folder` is a `Binding` with no operations:
 setting a folder replaces the old one, and `nil` removes it. Either way a change is the difference between the old
 value and the new, as Versioning's `DiffableByElement` measures it, and the context applies it as drafts. A
-reference's place is when it was added, so a list's difference adds every tag from its first insertion again, in the
-new order.
+reference's place is when it was added, which one timestamp orders on both sides of a many-to-many relationship, so a
+list has no `move`, and each tag it gains is added last. Each read takes three statements however many tags there
+are.
 
 ```swift
 struct NoteDetail: View {
@@ -316,7 +316,6 @@ struct NoteDetail: View {
         List {
             ForEach($tags) { tag in Text(tag.name) }
                 .onDelete { try? $tags.remove(atOffsets: $0) }
-                .onMove { try? $tags.move(fromOffsets: $0, toOffset: $1) }
         }
         Picker("Folder", selection: $folder) { … }
     }

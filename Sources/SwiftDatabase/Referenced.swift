@@ -12,7 +12,6 @@ public import SwiftUI
 /// List {
 ///     ForEach($tags) { tag in Text(tag.name) }
 ///         .onDelete { try? $tags.remove(atOffsets: $0) }
-///         .onMove { try? $tags.move(fromOffsets: $0, toOffset: $1) }
 /// }
 /// Button("Add tag") { $tags.append(Tag(name: "New")) }
 /// ```
@@ -20,7 +19,8 @@ public import SwiftUI
 /// Its values are what the context had when the view's body read them, drafts included, leaving out any deleted one.
 /// Each change edits a copy of the list and gives the context the difference, which it makes as drafts, as
 /// `Context.insert(_:into:at:)` and `Context.remove(_:from:at:)` make them, and the next read shows. A value appears
-/// once, since a value holds one reference to each target.
+/// once, since a value holds one reference to each target, and keeps its place: a reference's place is when it was
+/// added, and that one timestamp orders both sides of a many-to-many relationship, so there is no `move`.
 public struct ReferencedRecords<Value: Identifiable>: RandomAccessCollection where Value.ID: Decodable {
     /// The values, in the order their references were added.
     let elements: [Value]
@@ -77,17 +77,6 @@ extension ReferencedRecords where Value: Codable, Value.ID: Codable & Sendable {
         try change(to: edited)
     }
 
-    /// Moves the values at `offsets` to before the value at `destination`, as `Array`'s `move(fromOffsets:toOffset:)`
-    /// does, for `onMove`.
-    ///
-    /// A reference's place is when it was added, so each value from the first one whose place changes is removed and
-    /// added again, in its new order. The values before it keep their references.
-    @MainActor public func move(fromOffsets offsets: IndexSet, toOffset destination: Int) throws(DatabaseError) {
-        var edited: [Value] = elements
-        edited.moveSubranges(RangeSet(offsets, within: edited), to: destination)
-        try change(to: edited)
-    }
-
     /// Changes the references so that the list reads `edited`, as one difference matching values by id.
     @MainActor private func change(to edited: [Value]) throws(DatabaseError) {
         try context?.apply(edited.difference(from: elements) { $0.id == $1.id }, to: references)
@@ -112,7 +101,6 @@ extension ReferencedRecords where Value: Codable, Value.ID: Codable & Sendable {
 ///         List {
 ///             ForEach($tags) { tag in Text(tag.name) }
 ///                 .onDelete { try? $tags.remove(atOffsets: $0) }
-///                 .onMove { try? $tags.move(fromOffsets: $0, toOffset: $1) }
 ///         }
 ///         Picker("Folder", selection: $folder) { … }
 ///     }
@@ -120,7 +108,7 @@ extension ReferencedRecords where Value: Codable, Value.ID: Codable & Sendable {
 /// ```
 ///
 /// A `@References` property reads as an array of every value it points at, in the order the references were added,
-/// and `$tags` is a ``ReferencedRecords`` that appends, removes and moves them. A `@Reference` property reads as the
+/// and `$tags` is a ``ReferencedRecords`` that appends and removes them. A `@Reference` property reads as the
 /// value it points at, or `nil`, and `$folder` is a `Binding`: setting a value points the property at it, replacing
 /// the old one, and setting `nil` removes the reference. A value that was deleted is left out. Either way a change is
 /// the difference between the old and new value, which the context makes as drafts, as `Context.insert(_:into:at:)`
@@ -128,10 +116,11 @@ extension ReferencedRecords where Value: Codable, Value.ID: Codable & Sendable {
 /// new reference.
 ///
 /// Either needs only the property, ``References`` or ``Reference``, which carries the value it belongs to, so a view
-/// can be handed `note.tags` or `note.folder` alone. The references are read afresh rather than from the list given, so a reference added anywhere,
-/// by this view, another view or another device, shows at once. They are read from the zone the value was fetched from, or from the
-/// context's `zone` for a value made in code. Like `@Records`, each read fetches, so read `tags` or `$tags` once in a
-/// body, and without a `database` modifier there are no values and changes go nowhere.
+/// can be handed `note.tags` or `note.folder` alone. The references are read afresh rather than from the list given,
+/// so a reference added anywhere, by this view, another view or another device, shows at once. They are read from the
+/// zone the value was fetched from, or from the context's `zone` for a value made in code. Like `@Records`, each read
+/// fetches, in three statements however many targets there are, so read `tags` or `$tags` once in a body, and without
+/// a `database` modifier there are no values and changes go nowhere.
 @MainActor @propertyWrapper
 public struct Referenced<Value: ReferencedValue>: DynamicProperty
 where Value.Element: Codable & Identifiable, Value.Element.ID: Codable & Sendable {
