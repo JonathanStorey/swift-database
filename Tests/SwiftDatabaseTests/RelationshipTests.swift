@@ -201,7 +201,8 @@ struct RelationshipTests {
     /// Each relationship paired from the schemas of `types`, as "target inverse kind", such as "Tag notes manyToMany",
     /// followed by its delete rule unless it is `nullify`.
     func pairs(_ types: [any Codable.Type]) throws -> [String: String] {
-        try LocalDatabase(for: types, file: nil).schemas.relationships().mapValues {
+        // Values stored under keys hold the one-sided ones again, as DataStorageTests checks.
+        try LocalDatabase(for: types, file: nil).schemas.relationships().filter { !$0.key.isStorageName }.mapValues {
             ([$0.target, $0.inverse ?? "nil", $0.kind.rawValue] + ($0.deleteRule == .nullify ? [] : [$0.deleteRule.rawValue])).joined(separator: " ")
         }
     }

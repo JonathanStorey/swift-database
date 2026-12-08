@@ -61,7 +61,7 @@ struct DatabaseTests {
         #expect(Database<Named>.Session(database: referencing).schemas["Reference"] == "SwiftDatabase.Relationship.Reference")
         #expect(referencing.schemas["Reference"] == nil)
         let plain = try Database(for: [Note.self], server: Named(), file: nil)
-        #expect(Database<Named>.Session(database: plain).schemas.keys.sorted() == ["Note"])
+        #expect(Database<Named>.Session(database: plain).schemas.keys.sorted() == ["DataStorage_Note", "Note"])
     }
 
     @Test func aServerRefusingReferencesFailsTheOpen() {
@@ -91,7 +91,7 @@ struct DatabaseTests {
 
     @Test func registersTypes() throws {
         let database = try LocalDatabase(for: [V1.Item.self], file: nil)
-        #expect(database.schemas.keys.sorted() == ["Item"])
+        #expect(database.schemas.keys.sorted() == ["DataStorage_Item", "Item"], "Its values, and those stored under keys.")
     }
 
     @Test func twoTypesWithOneNameThrow() {
@@ -103,7 +103,7 @@ struct DatabaseTests {
 
     @Test func oneTypeRegisteredTwiceOpens() throws {
         let database = try LocalDatabase(for: [V1.Item.self, V1.Item.self], file: nil)
-        #expect(database.schemas.keys.sorted() == ["Item"])
+        #expect(database.schemas.keys.sorted() == ["DataStorage_Item", "Item"])
     }
 
     @Test func createsTheValuesTableAndItsIndexes() throws {

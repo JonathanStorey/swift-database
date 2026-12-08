@@ -82,6 +82,7 @@ draft is lost to the app switcher.
 | `.modelContainer(for: [Note.self])` | `.database(for: [Note.self])` |
 | `@Environment(\.modelContext)` | `@Environment(LocalDatabase.Context.self)`, or your server's database type |
 | `@Query(filter:sort:)` | `@Records(where:sortBy:batchSize:)` |
+| `@AppStorage("key")` beside the store | `@DataStorage("key")`, stored and synced with everything else |
 | `context.fetch(FetchDescriptor(predicate:sortBy:))` | `context.fetch(Note.self, where:sortBy:offset:limit:)` |
 | `context.fetchCount(_:)` | `context.count(_:where:)` |
 | `note.title = "New"` on a model | `note.title = "New"`, then `context.insert(note)` |
@@ -364,6 +365,49 @@ refreshes when the server saves or clears one. A `LocalDatabase` refuses nothing
 
 ```swift
 if let failure = try context.failure(of: note) { throw failure }
+```
+
+### Stored values
+
+A value stored under a key, such as the app's preferences, is read and written with `@DataStorage`, as `@AppStorage`
+keeps one in `UserDefaults`, and syncs like every other value:
+
+```swift
+struct Preferences: Codable {
+    var isCompact: Bool = false
+    var sortOrder: SortOrder = .title
+}
+
+struct SettingsView: View {
+    @DataStorage("preferences") private var preferences = Preferences()
+    @DataStorage("team", in: sharedZone) private var team = Preferences()
+
+    var body: some View {
+        Toggle("Compact rows", isOn: $preferences.isCompact)
+    }
+}
+```
+
+Its type is registered with the rest, in `.database(for: [Note.self, Preferences.self])`, and any registered type can be
+stored under a key. A stored value is a row like any other, named `DataStorage_Preferences` with the key as its id, so
+no query of `Preferences` and no `@Records` ever reads it, and keys are per type. Setting it saves at once in one
+transaction, as `UserDefaults` does, so a Cancel's `rollback()` never undoes a preference and `hasChanges` never counts
+one. Setting what it already holds saves nothing, the default is never written until it is first set, and a view
+reading it refreshes when that one value changes, here or on another device. It merges by key on its type's rules, like
+every value.
+
+It may hold `@Asset` properties, and one-sided `@Reference` and `@References` properties, which need the type to be
+`Identifiable`, though its `id` names nothing. A relationship answered with `from:` is refused, since its other side
+would name `Preferences` rather than the stored value. Deleting a target removes the reference, as it does from any
+value. References on a stored value are added and removed through a context, as drafts like any other, or through a
+batch, since each reference names the stored row it was read from.
+
+Code outside a view uses the same values:
+
+```swift
+let preferences: Preferences = try database.fetch(forKey: "preferences", default: Preferences())   // or context.fetch, observed
+try database.transaction { $0.insert(preferences, forKey: "preferences") }
+try database.transaction { $0.delete(Preferences.self, forKey: "preferences") }
 ```
 
 ## Queries

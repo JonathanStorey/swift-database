@@ -105,7 +105,7 @@ extension Database {
     /// saved reference touching it, and its id. Empty for a type without any.
     func referenceInfo(for id: Snapshot.ID) throws(Error) -> [CodingUserInfoKey: any Sendable] {
         guard schemas[id.type]?.referenceNames.isEmpty == false else { return [:] }
-        return [.references: try references(of: id), .holder: id.id, .zone: JSONRepresentation(identifier: id.zone)]
+        return [.references: try references(of: id), .holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
     }
 
     /// Every saved reference touching the value `id`, through any of its `@Reference` and `@References` properties or

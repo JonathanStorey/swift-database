@@ -115,6 +115,12 @@ A server reads and writes `Database.Snapshot`s. A snapshot is one stored value o
 The server builds the `Snapshot.ID` of everything it fetches with `Snapshot.ID(type:id:zone:)`. The type name must be the one the
 app registered, which is a key of `session.schemas`.
 
+**Values stored under a key have the same shape too**, as `@DataStorage` writes them: type `"DataStorage_Preferences"`
+for a registered `Preferences`, the key as the id, and the value's JSON. `session.schemas` holds each registered type
+under both names, with one schema the server described once, so a server needs nothing more for them. The name is
+letters, digits and an underscore, which CloudKit takes as a record type. A stored value holds only one-sided
+references, which `session.relationships` lists under the stored name too, such as `"DataStorage_Preferences.pinned"`.
+
 **Reference snapshots have the same shape**: type `"Reference"`, the reference's id, and JSON naming both of its
 values, as [What the app writes](#what-the-app-writes-and-what-a-server-sees) introduces.
 

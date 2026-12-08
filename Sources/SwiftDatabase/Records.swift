@@ -32,6 +32,11 @@ import Foundation
     /// Changes the property `references` were read from as `difference` changes its targets.
     func apply<Target: Codable & Identifiable>(_ difference: CollectionDifference<Target>, to references: References<Target>) throws(DatabaseError)
     where Target.ID: Codable & Sendable
+    /// The value stored under `key` in `zone`, or `defaultValue`, as `Context.fetch(forKey:default:)` reads it,
+    /// observing it, since it is one value.
+    func fetch<T: Codable>(forKey key: String, default defaultValue: T, zone: (any Sendable)?) throws(DatabaseError) -> T
+    /// Saves `value` under `key` in `zone` at once, as `Batch.insert(_:forKey:in:)` does, telling each view reading it.
+    func insert<T: Codable>(_ value: T, forKey key: String, zone: (any Sendable)?) throws(DatabaseError)
     /// The zone of the value `references` belong to, as `zone:` takes it.
     func zone<Target: Identifiable>(of references: References<Target>) throws(DatabaseError) -> any Sendable
     /// Whether nothing `stamp` names changed since it was read, observing each part for the view reading it when
