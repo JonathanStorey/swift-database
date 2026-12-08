@@ -272,7 +272,7 @@ try context.delete(folder)                             // and its notes, which c
 
 A view showing one value's references reads them with `@Referenced`, afresh from the context each time, so a tag added
 anywhere shows at once. A list reads as an array, and `$tags` is a `ReferencedRecords` collection, as `$notes` is for
-`@Records`, whose `insert`, `remove(atOffsets:)` and `move(fromOffsets:toOffset:)` go through the context and fit
+`@Records`, whose `append`, `remove(atOffsets:)` and `move(fromOffsets:toOffset:)` go through the context and fit
 `onDelete` and `onMove`. A reference's place is when it was added, so a move adds every tag from the first one that
 moves again, in its new order. A `@Reference` reads as an optional, and `$folder` is a `Binding` with no operations:
 setting a folder replaces the old one, and `nil` removes it.

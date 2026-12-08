@@ -52,7 +52,7 @@ struct ReferencedTests {
         let (context, note) = try context()
         let records = try records(of: note, in: context)
         #expect(records.map(\.id) == [1, 2, 3])
-        try records.insert(Tag(id: 4))
+        try records.append(Tag(id: 4))
         try records.remove(Tag(id: 1))
         #expect(try tags(of: note, in: context) == [2, 3, 4])
         #expect(try context.fetch(Tag.self, id: 4) != nil, "A new tag is inserted with its reference.")
@@ -78,7 +78,7 @@ struct ReferencedTests {
     @Test func withoutAContextAListShowsAndChangesNothing() throws {
         let records = try records(of: Note(id: "n1"), in: nil)
         #expect(records.isEmpty)
-        try records.insert(Tag(id: 1))
+        try records.append(Tag(id: 1))
         try records.move(fromOffsets: [0], toOffset: 0)
     }
 

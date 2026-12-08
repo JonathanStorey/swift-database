@@ -14,7 +14,7 @@ public import SwiftUI
 ///         .onDelete { try? $tags.remove(atOffsets: $0) }
 ///         .onMove { try? $tags.move(fromOffsets: $0, toOffset: $1) }
 /// }
-/// Button("Add tag") { try? $tags.insert(Tag(name: "New")) }
+/// Button("Add tag") { try? $tags.append(Tag(name: "New")) }
 /// ```
 ///
 /// Its values are what the context had when the view's body read them, drafts included, leaving out any deleted one.
@@ -46,8 +46,9 @@ public struct ReferencedRecords<Value: Identifiable>: RandomAccessCollection {
     public subscript(position: Int) -> Value { elements[position] }
 
     /// Adds a reference to `value` after the others, as `Context.insert(_:into:at:)` does, or leaves it in its place
-    /// when it is already here. A value the context has none of is inserted with it.
-    @MainActor public func insert(_ value: Value) throws(DatabaseError) {
+    /// when it is already here, since a value holds one reference to each target. A value the context has none of is
+    /// inserted with it.
+    @MainActor public func append(_ value: Value) throws(DatabaseError) {
         guard let context else { return }
         try change(context, value, true)
     }
@@ -107,7 +108,7 @@ public struct ReferencedRecords<Value: Identifiable>: RandomAccessCollection {
 /// ```
 ///
 /// A `@References` property reads as an array of every value it points at, in the order the references were added,
-/// and `$tags` is a ``ReferencedRecords`` that inserts, removes and moves them. A `@Reference` property reads as the
+/// and `$tags` is a ``ReferencedRecords`` that appends, removes and moves them. A `@Reference` property reads as the
 /// value it points at, or `nil`, and `$folder` is a `Binding`: setting a value points the property at it, replacing
 /// the old one, and setting `nil` removes the reference. A value that was deleted is left out. Every change is a draft
 /// in the context, as `Context.insert(_:into:at:)` and `Context.remove(_:from:at:)` make it, so a new note gets its
