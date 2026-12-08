@@ -23,18 +23,17 @@ struct ReferencedTests {
 
     /// The ids of the tags `note` has as `context` has them now, read as `@Referenced` reads them.
     func tags(of note: Note, in context: LocalDatabase.Context) throws -> [Int] {
-        try context.fetch(Tag.self, at: ReferenceSource(note, at: \Note.tags)).map(\.id)
+        try context.fetch(note.tags).map(\.id)
     }
 
     /// The id of the folder `note` is in as `context` has it now, read as `@Referenced` reads it.
     func folder(of note: Note, in context: LocalDatabase.Context) throws -> String? {
-        try context.fetch(Folder.self, at: ReferenceSource(note, at: \Note.folder)).last?.id
+        try context.fetch(References<Folder>(note, at: \Note.folder)).last?.id
     }
 
     /// The tags of `note` as `$tags` gives them, read and changed through `context`, as `@Referenced` makes them.
     func records(of note: Note, in context: LocalDatabase.Context?) throws -> ReferencedRecords<Tag> {
-        let source = ReferenceSource(note, at: \Note.tags)
-        return ReferencedRecords(try context?.fetch(Tag.self, at: source) ?? [], context: context, source: source)
+        ReferencedRecords(try context?.fetch(note.tags) ?? [], context: context, references: note.tags)
     }
 
     /// The ids of the tags of `note` after `move` on its records.
@@ -63,7 +62,7 @@ struct ReferencedTests {
 
     @Test func anAppendTheContextRefusesAddsNothing() throws {
         let (context, note) = try context()
-        let refusing = ReferencedRecords<Tag>([], context: context, source: ReferenceSource(note, at: \Note.id))
+        let refusing = ReferencedRecords<Tag>([], context: context, references: References(note, at: \Note.id))
         #expect(!refusing.append(Tag(id: 4)), "Note.id is no reference, so the context refuses it, which is logged.")
         #expect(try context.fetch(Tag.self, id: 4) == nil, "Nothing is drafted.")
     }
@@ -114,16 +113,16 @@ struct ReferencedTests {
 
     @Test func oneIsSetReplacedAndClearedByItsDifference() throws {
         let (context, note) = try context()
-        let source = ReferenceSource(note, at: \Note.folder)
+        let reference = References<Folder>(note, at: \Note.folder)
         #expect(try folder(of: note, in: context) == "f1")
         let f1: Folder? = Folder(id: "f1")
         let f2: Folder? = Folder(id: "f2")
-        try context.apply(f2.difference(from: f1) { $0.id == $1.id }, into: source)
+        try context.apply(f2.difference(from: f1) { $0.id == $1.id }, to: reference)
         #expect(try folder(of: note, in: context) == "f2", "The new folder replaces the old.")
-        #expect(try context.fetch(Note.self, at: ReferenceSource(Folder(id: "f1"), at: \Folder.notes)).isEmpty, "Either side reads the same references.")
-        try context.apply(Folder?.none.difference(from: f2) { $0.id == $1.id }, into: source)
+        #expect(try context.fetch(Folder(id: "f1").notes).isEmpty, "Either side reads the same references.")
+        try context.apply(Folder?.none.difference(from: f2) { $0.id == $1.id }, to: reference)
         #expect(try folder(of: note, in: context) == nil)
-        try context.apply(f1.difference(from: nil) { $0.id == $1.id }, into: source)
+        try context.apply(f1.difference(from: nil) { $0.id == $1.id }, to: reference)
         #expect(try folder(of: note, in: context) == "f1")
     }
 
@@ -146,9 +145,9 @@ struct ReferencedTests {
         try context.save()
         let note = try #require(try context.fetch(Note.self, id: "w1"))
         context.zone = nil
-        let zone: JSONRepresentation? = ReferenceSource(note, at: \Note.folder).zone
+        let zone: JSONRepresentation? = References<Folder>(note, at: \Note.folder).zone
         #expect(zone != nil, "A @Reference holding nothing still knows its zone.")
-        #expect(ReferenceSource(note, at: \Note.tags).zone == zone)
+        #expect(note.tags.zone == zone)
         #expect(try tags(of: Note(id: "w1"), in: context) == [], "A note made in code is in the context's own zone, which has no such note.")
         #expect(try tags(of: note, in: context) == [9])
         try context.insert(Tag(id: 10), into: note, at: \.tags)
@@ -164,7 +163,8 @@ struct ReferencedTests {
     @Test func aValueMadeInCodeUsesTheContextsZoneAndIsInserted() throws {
         let (context, _) = try context()
         let note = Note(id: "new")
-        #expect(ReferenceSource(note, at: \Note.tags).zone == nil)
+        #expect(note.tags.zone == nil)
+        #expect(note.tags.source != nil, "Its property still names it, so its references read and change on their own.")
         #expect(try records(of: note, in: context).append(Tag(id: 1)))
         #expect(try context.fetch(Note.self, id: "new") != nil, "The note's draft comes with its first reference.")
         #expect(try tags(of: note, in: context) == [1])
@@ -172,10 +172,20 @@ struct ReferencedTests {
 
     @Test func onlyAPropertyPointingAtTheTargetIsRead() throws {
         let (context, note) = try context()
-        #expect(throws: DatabaseError.self) { try context.fetch(Tag.self, at: ReferenceSource(note, at: \Note.id)) }
-        #expect(throws: DatabaseError.self) { try context.fetch(Folder.self, at: ReferenceSource(note, at: \Note.tags)) }
+        #expect(throws: DatabaseError.self) { try context.fetch(References<Tag>(note, at: \Note.id)) }
+        #expect(throws: DatabaseError.self) { try context.fetch(References<Folder>(note, at: \Note.tags)) }
         #expect(throws: DatabaseError.self) {
-            try context.apply([Tag(id: 4)].difference(from: []) { $0.id == $1.id }, into: ReferenceSource(note, at: \Note.id))
+            try context.apply([Tag(id: 4)].difference(from: []) { $0.id == $1.id }, to: References(note, at: \Note.id))
         }
+    }
+
+    @Test func aPropertysReferencesReadAfreshOnTheirOwn() throws {
+        let (context, _) = try context()
+        let tags: References<Tag> = Note(id: "n1").tags
+        #expect(tags.isEmpty, "A note made in code holds no references.")
+        #expect(try context.fetch(tags).map(\.id) == [1, 2, 3], "It reads the references of the note with its id.")
+        try context.insert(Tag(id: 4), into: Note(id: "n1"), at: \.tags)
+        #expect(try context.fetch(tags).map(\.id) == [1, 2, 3, 4], "Read afresh each time, drafts included.")
+        #expect(tags == Note(id: "n1").tags, "The copy of the note it carries is left out of equality.")
     }
 }

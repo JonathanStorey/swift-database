@@ -3,28 +3,6 @@ public import Foundation
 public import SwiftUI
 #endif
 
-/// The value whose `@Reference` or `@References` property a `@Referenced` property reads and changes, as a context
-/// finds it without knowing its type: where it is, and the value itself, so a context that has none of it, as for a
-/// new note or one deleted here or elsewhere, inserts it again with the first reference added to it.
-struct ReferenceSource {
-    /// The value's type, property and id, such as a note's `tags`.
-    let path: Relationship.Reference.Path
-    /// The zone the value was fetched from, as the database stores it, or `nil` for a value made in code, which is in
-    /// the context's own `zone`.
-    let zone: JSONRepresentation?
-    /// The value as it was given.
-    let value: any Encodable
-
-    /// The property at `keyPath` of `root`.
-    init<Root: Codable & Identifiable>(_ root: Root, at keyPath: PartialKeyPath<Root>) where Root.ID: Codable & Sendable {
-        let name: String? = keyPath.referenceName
-        path = Relationship.Reference.Path(type: String(describing: Root.self), path: name, id: JSONRepresentation(identifier: root.id))
-        // Kept in the property's storage, `_tags`, which even a `@Reference` holding nothing has.
-        zone = name.flatMap { Mirror(reflecting: root).descendant("_" + $0, "references", "zone") } as? JSONRepresentation
-        value = root
-    }
-}
-
 /// The values a `@Referenced` list points at, as `FetchedRecords` is for `@Records`: read-only, in the order their
 /// references were added, and able to change those references through the context they came from.
 ///
@@ -43,20 +21,20 @@ struct ReferenceSource {
 /// Each change edits a copy of the list and gives the context the difference, which it makes as drafts, as
 /// `Context.insert(_:into:at:)` and `Context.remove(_:from:at:)` make them, and the next read shows. A value appears
 /// once, since a value holds one reference to each target.
-public struct ReferencedRecords<Value: Identifiable>: RandomAccessCollection {
+public struct ReferencedRecords<Value: Identifiable>: RandomAccessCollection where Value.ID: Decodable {
     /// The values, in the order their references were added.
     let elements: [Value]
     /// The context the values came from and each change goes to, or `nil` when no `database` modifier put one in the
     /// environment, as in a preview without one.
     private let context: (any RecordsContext)?
-    /// The property whose references these are.
-    private let source: ReferenceSource
+    /// The references `elements` were read from, which each change goes to.
+    private let references: References<Value>
 
-    /// `elements`, which `context` changes at `source`.
-    init(_ elements: [Value], context: (any RecordsContext)?, source: ReferenceSource) {
+    /// `elements`, read from `references` through `context`.
+    init(_ elements: [Value], context: (any RecordsContext)?, references: References<Value>) {
         self.elements = elements
         self.context = context
-        self.source = source
+        self.references = references
     }
 
     public var startIndex: Int { elements.startIndex }
@@ -81,7 +59,7 @@ extension ReferencedRecords where Value: Codable, Value.ID: Codable & Sendable {
     public func append(_ value: Value) -> Bool {
         guard let context, !contains(where: { $0.id == value.id }) else { return false }
         do { try change(to: elements + [value]) } catch {
-            context.log("@Referenced could not append \(Value.self) \(value.id) to \(source.path.name): \(error)")
+            context.log("@Referenced could not append \(Value.self) \(value.id) to \(references.source?.name ?? "?"): \(error)")
             return false
         }
         return true
@@ -112,7 +90,7 @@ extension ReferencedRecords where Value: Codable, Value.ID: Codable & Sendable {
 
     /// Changes the references so that the list reads `edited`, as one difference matching values by id.
     @MainActor private func change(to edited: [Value]) throws(DatabaseError) {
-        try context?.apply(edited.difference(from: elements) { $0.id == $1.id }, into: source)
+        try context?.apply(edited.difference(from: elements) { $0.id == $1.id }, to: references)
     }
 }
 
@@ -126,7 +104,7 @@ extension ReferencedRecords where Value: Codable, Value.ID: Codable & Sendable {
 ///     @Referenced private var folder: Folder?
 ///
 ///     init(note: Note) {
-///         _tags = Referenced(note, at: \.tags)
+///         _tags = Referenced(note.tags)
 ///         _folder = Referenced(note, at: \.folder)
 ///     }
 ///
@@ -149,20 +127,21 @@ extension ReferencedRecords where Value: Codable, Value.ID: Codable & Sendable {
 /// and `Context.remove(_:from:at:)` make them, so a new note, or one deleted elsewhere, gets its draft with its first
 /// new reference.
 ///
-/// The references are read afresh rather than from the value given, so a reference added anywhere, by this view,
-/// another view or another device, shows at once. They are read from the zone the value was fetched from, or from the
+/// A list needs only the property's ``References``, which carry the value they belong to, so a view can be handed
+/// `note.tags` alone. The references are read afresh rather than from the list given, so a reference added anywhere,
+/// by this view, another view or another device, shows at once. They are read from the zone the value was fetched from, or from the
 /// context's `zone` for a value made in code. Like `@Records`, each read fetches, so read `tags` or `$tags` once in a
 /// body, and without a `database` modifier there are no values and changes go nowhere.
 @MainActor @propertyWrapper
 public struct Referenced<Value: ReferencedValue>: DynamicProperty
 where Value.Element: Codable & Identifiable, Value.Element.ID: Codable & Sendable {
     @Environment(\.recordsContext) private var context: (any RecordsContext)?
-    /// The property this reads and changes.
-    private let source: ReferenceSource
+    /// The references of the property this reads and changes, which carry the value they belong to.
+    private let references: References<Value.Element>
     /// The targets as `Value`: all of them, or the newest.
     private let read: ([Value.Element]) -> Value
-    /// `$` for the targets, changing them through a context at `source`: a list or a `Binding`.
-    private let project: @MainActor (_ targets: [Value.Element], _ context: (any RecordsContext)?, _ source: ReferenceSource) -> Value.Projection
+    /// `$` for the targets, changing `references` through a context: a list or a `Binding`.
+    private let project: @MainActor (_ targets: [Value.Element], _ context: (any RecordsContext)?, _ references: References<Value.Element>) -> Value.Projection
 
     /// The values the property points at.
     public var wrappedValue: Value {
@@ -172,27 +151,27 @@ where Value.Element: Codable & Identifiable, Value.Element.ID: Codable & Sendabl
     /// The values the property points at, changed through the context: a ``ReferencedRecords`` for a list, or a
     /// `Binding` for one.
     public var projectedValue: Value.Projection {
-        project(targets, context, source)
+        project(targets, context, references)
     }
 
-    /// The values the `@References` property at `keyPath` of `root` points at, in the order they were added.
-    public init<Root: Codable & Identifiable, Target>(_ root: Root, at keyPath: KeyPath<Root, References<Target>>)
-    where Value == [Target], Root.ID: Codable & Sendable {
-        source = ReferenceSource(root, at: keyPath)
+    /// The values a `@References` property points at, in the order they were added, read and changed through
+    /// `references`, as the property gives them, such as `note.tags`.
+    public init<Target>(_ references: References<Target>) where Value == [Target] {
+        self.references = references
         read = { $0 }
-        project = { ReferencedRecords($0, context: $1, source: $2) }
+        project = { ReferencedRecords($0, context: $1, references: $2) }
     }
 
     /// The value the `@Reference` property at `keyPath` of `root` points at, or `nil`.
-    public init<Root: Codable & Identifiable, Target>(_ root: Root, at keyPath: KeyPath<Root, Reference<Target>?>)
+    public init<Root: Codable & Identifiable & Sendable, Target>(_ root: Root, at keyPath: KeyPath<Root, Reference<Target>?>)
     where Value == Target?, Root.ID: Codable & Sendable {
-        source = ReferenceSource(root, at: keyPath)
+        references = References(root, at: keyPath)
         // The newest, as the property reads it, should two devices each have set it.
         read = \.last
-        project = { targets, context, source in
+        project = { targets, context, references in
             Binding(get: { @MainActor in targets.last }, set: { @MainActor (target: Target?) in
-                do { try context?.apply(target.difference(from: targets.last) { $0.id == $1.id }, into: source) } catch {
-                    context?.log("@Referenced could not set \(source.path.name): \(error)")
+                do { try context?.apply(target.difference(from: targets.last) { $0.id == $1.id }, to: references) } catch {
+                    context?.log("@Referenced could not set \(references.source?.name ?? "?"): \(error)")
                 }
             })
         }
@@ -201,8 +180,8 @@ where Value.Element: Codable & Identifiable, Value.Element.ID: Codable & Sendabl
     /// The targets as the context has them now, in the order they were added, or none without one.
     private var targets: [Value.Element] {
         guard let context else { return [] }
-        do { return try context.fetch(Value.Element.self, at: source) } catch {
-            context.log("@Referenced could not fetch \(source.path.name): \(error)")
+        do { return try context.fetch(references) } catch {
+            context.log("@Referenced could not fetch \(references.source?.name ?? "?"): \(error)")
             return []
         }
     }
@@ -217,7 +196,7 @@ public protocol ReferencedValue: DiffableByElement {
 }
 
 // Identifiable alone, since a conformance cannot depend on `Sendable`. Only `Referenced`'s initializers make one.
-extension Array: ReferencedValue where Element: Identifiable {
+extension Array: ReferencedValue where Element: Identifiable, Element.ID: Decodable {
     public typealias Projection = ReferencedRecords<Element>
 }
 

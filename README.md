@@ -90,7 +90,7 @@ draft is lost to the app switcher.
 | `.deny` | check `folder.notes.isEmpty` before deleting, or `.deleteOrphans` for targets others may share |
 | `note.folder = folder` | `try context.insert(note, into: folder, at: \.notes)` |
 | `note.folder?.name` | `try context.fetch(note.folder)?.name` |
-| `ForEach(note.tags)` in a view | `@Referenced var tags: [Tag]`, set to `Referenced(note, at: \.tags)` |
+| `ForEach(note.tags)` in a view | `@Referenced var tags: [Tag]`, set to `Referenced(note.tags)` |
 | `@Attribute(.externalStorage)` | `@Asset` |
 | `@ModelActor` | the `Sendable` database, from any task |
 | `ModelContext.didSave` | `database.observe(_:)` |
@@ -106,7 +106,9 @@ types as it opens, as a `ModelContainer` does.
 `@Reference` holds one reference and `@References` many. A reference is one-sided unless a property on its target
 answers it with `from:`. A two-sided reference is a relationship, and the two shapes decide its kind: one-to-one,
 one-to-many or many-to-many. A one-sided reference's target knows nothing of it. The macro keeps each reference in
-private storage with a default value, so the memberwise initializer still works and leaves the references out.
+private storage with a default value, so the memberwise initializer still works and leaves the references out. A type
+holding `@References` is `Sendable`, as a struct of `Sendable` values is without saying so, since its references carry a
+copy of it.
 
 ```swift
 struct Folder: Codable, Identifiable {
@@ -275,7 +277,9 @@ so adding a tag to a note another device deleted brings the note back. A referen
 was fetched from, since references never cross zones.
 
 A view showing one value's references reads them with `@Referenced`, afresh from the context each time, so a tag added
-anywhere shows at once. A list reads as an array, and `$tags` is a `ReferencedRecords` collection, as `$notes` is for
+anywhere shows at once. A `@References` property carries all it takes to read and change it on its own, the value
+holding it included, so `Referenced(note.tags)` needs nothing else and a view can be handed `note.tags` alone. A
+`@Reference` holding nothing carries nothing, so it is named by its holder and key path instead. A list reads as an array, and `$tags` is a `ReferencedRecords` collection, as `$notes` is for
 `@Records`, whose `append`, `remove(atOffsets:)` and `move(fromOffsets:toOffset:)` go through the context and fit
 `onDelete` and `onMove`. A `@Reference` reads as an optional, and `$folder` is a `Binding` with no operations:
 setting a folder replaces the old one, and `nil` removes it. Either way a change is the difference between the old
@@ -289,7 +293,7 @@ struct NoteDetail: View {
     @Referenced private var folder: Folder?
 
     init(note: Note) {
-        _tags = Referenced(note, at: \.tags)
+        _tags = Referenced(note.tags)
         _folder = Referenced(note, at: \.folder)
     }
 

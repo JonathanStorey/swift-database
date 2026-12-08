@@ -113,7 +113,7 @@ public struct FetchedRecords<Value: Codable & Identifiable>: RandomAccessCollect
 
 /// A context `@Records` and `@Referenced` read and change without knowing its server: `@Records` gives each zone as
 /// `any Sendable`, `nil` for the context's own `zone` or a zone the context checks is its server's, and `@Referenced`
-/// gives a ``ReferenceSource``, which keeps the zone its value was fetched from.
+/// gives a property's ``References``, which keep the value they belong to and the zone it was fetched from.
 @MainActor protocol RecordsContext: AnyObject, Sendable {
     /// The first `limit` values of `type` in `zone` that `predicate` accepts, sorted by `sortBy`, and how many it
     /// accepts in all, as `fetch` and `count` give them.
@@ -122,12 +122,11 @@ public struct FetchedRecords<Value: Codable & Identifiable>: RandomAccessCollect
     ) throws(DatabaseError) -> (values: [T], count: Int) where T.ID: Codable & Sendable
     func insert<T: Codable & Identifiable>(_ value: T, zone: (any Sendable)?) throws(DatabaseError) where T.ID: Codable & Sendable
     func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, zone: (any Sendable)?) throws(DatabaseError) where T.ID: Codable & Sendable
-    /// The values of `type` the property `source` names points at, in the order they were added, as the context has
-    /// them now.
-    func fetch<Target: Codable & Identifiable>(_ type: Target.Type, at source: ReferenceSource) throws(DatabaseError) -> [Target]
+    /// As `Context.fetch(_:)` reads `references`: afresh, drafts included.
+    func fetch<Target: Codable & Identifiable>(_ references: References<Target>) throws(DatabaseError) -> [Target]
     where Target.ID: Codable & Sendable
-    /// Changes the references of the property `source` names as `difference` changes its targets.
-    func apply<Target: Codable & Identifiable>(_ difference: CollectionDifference<Target>, into source: ReferenceSource) throws(DatabaseError)
+    /// Changes the property `references` were read from as `difference` changes its targets.
+    func apply<Target: Codable & Identifiable>(_ difference: CollectionDifference<Target>, to references: References<Target>) throws(DatabaseError)
     where Target.ID: Codable & Sendable
     func log(_ text: String)
 }

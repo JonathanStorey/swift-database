@@ -12,7 +12,7 @@ public import SwiftSyntaxMacros
 /// @References(to: Note.self, deleteRule: .cascade) var notes: References<Note>
 ///
 /// // inside `struct Folder`, expands to
-/// var notes: References<Note> { get { _notes.references } }
+/// var notes: References<Note> { get { _notes.references(of: self) } }
 /// private var _notes = _RelationshipStorage<_Relationship_notes>()
 /// private enum _Relationship_notes: _RelationshipDescription {
 ///     typealias Holder = Folder
@@ -39,9 +39,9 @@ extension ReferenceMacro: AccessorMacro {
         guard let property: (name: String, target: String, isMany: Bool) = try? declaration.relationshipProperty(node) else {
             return []
         }
-        // A `@Reference` reads its newest reference, so when two devices each set it, the later one shows until the
-        // database deletes the other.
-        return [property.isMany ? "get { _\(raw: property.name).references }" : "get { _\(raw: property.name).references.last }"]
+        // A `@References` list carries its holder, so it reads and changes on its own. A `@Reference` reads its newest
+        // reference, so when two devices each set it, the later one shows until the database deletes the other.
+        return [property.isMany ? "get { _\(raw: property.name).references(of: self) }" : "get { _\(raw: property.name).references.last }"]
     }
 }
 

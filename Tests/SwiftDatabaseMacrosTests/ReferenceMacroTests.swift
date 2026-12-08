@@ -28,7 +28,7 @@ struct ReferenceMacroTests {
             struct Folder {
                 var notes: References<Note> {
                     get {
-                        _notes.references
+                        _notes.references(of: self)
                     }
                 }
 
@@ -108,7 +108,7 @@ struct ReferenceMacroTests {
             struct Contact {
                 var friends: References<Contact> {
                     get {
-                        _friends.references
+                        _friends.references(of: self)
                     }
                 }
 
@@ -178,7 +178,7 @@ struct ReferenceMacroTests {
             struct Note {
                 var tags: References<Tag> {
                     get {
-                        _tags.references
+                        _tags.references(of: self)
                     }
                 }
             }
@@ -263,7 +263,7 @@ struct ReferenceMacroTests {
             expands: """
             var tags: References<Tag> {
                 get {
-                    _tags.references
+                    _tags.references(of: self)
                 }
             }
             """,

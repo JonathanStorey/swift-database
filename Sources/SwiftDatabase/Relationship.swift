@@ -168,6 +168,13 @@ public struct _RelationshipStorage<Description: _RelationshipDescription>: Hasha
     }
 }
 
+extension _RelationshipStorage where Description.Holder: Encodable & Identifiable & Sendable, Description.Holder.ID: Encodable {
+    /// The references, held by `holder`, so they read and change on their own, as a `@References` property gives them.
+    public func references(of holder: Description.Holder) -> References<Description.Target> {
+        references.held(by: holder, at: Description.name)
+    }
+}
+
 extension _RelationshipStorage: Codable {
     /// The references the decoder's `userInfo` holds for this property, from the holder's references.
     ///

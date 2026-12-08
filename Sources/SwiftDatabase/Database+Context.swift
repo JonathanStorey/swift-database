@@ -195,18 +195,30 @@ extension Database {
             return try fetch(T.self, id: reference.id, in: reference.zone.flatMap { try? $0.decode(Server.Zone.self) } ?? zone)
         }
 
-        /// The values `references` point at, as this context has them, in their order, leaving out any deleted one.
+        /// The values `references` point at, as this context has them now, in the order they were added, leaving out any
+        /// deleted one.
         ///
-        /// They are read from the zone of the value holding `references`, as `fetch(_:)` reads one reference.
+        /// They are read afresh, drafts included, from the value holding `references` in the zone it was fetched from,
+        /// or in `zone` for a value made in code, so a reference added or removed anywhere since `references` was read
+        /// shows.
         ///
         /// ```swift
         /// let tags: [Tag] = try context.fetch(note.tags)
         /// ```
+        ///
+        /// - Throws: `DatabaseError.schema` when `references` were read from no property pointing at `T`.
         public func fetch<T: Codable & Identifiable>(_ references: References<T>) throws(Error) -> [T] where T.ID: Codable & Sendable {
-            let zone: Server.Zone = references.zone.flatMap { try? $0.decode(Server.Zone.self) } ?? self.zone
+            _ = revision
+            let id: Snapshot.ID = try id(of: references)
+            guard let source: Relationship.Reference.Path = references.source else { return [] }
+            // Every reference naming the property at one end, in the order they were added, as decoding fills it.
+            var found: [Reference<T>] = []
+            for reference in try self.references(of: id) {
+                if let one = try? Reference<T>(reference, holder: source) { found.append(one) }
+            }
             var values: [T] = []
-            for reference in references {
-                if let value: T = try fetch(T.self, id: reference.id, in: zone) { values.append(value) }
+            for reference in found.sorted() {
+                if let value: T = try fetch(T.self, id: reference.id, in: id.zone) { values.append(value) }
             }
             return values
         }
@@ -279,17 +291,17 @@ extension Database {
         ///
         /// - Throws: `DatabaseError.schema` when `keyPath` is not a `@References` property pointing at
         ///   `Target`, or relates a value to itself through one property.
-        public func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+        public func insert<Source: Codable & Identifiable & Sendable, Target: Codable & Identifiable>(
             _ target: Target, into source: Source, at keyPath: KeyPath<Source, References<Target>>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try insert(target, into: ReferenceSource(source, at: keyPath))
+            try insert(target, into: References(source, at: keyPath))
         }
 
         /// Sets the `@Reference` property at `keyPath` of `source` to `target`, replacing what it held.
-        public func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+        public func insert<Source: Codable & Identifiable & Sendable, Target: Codable & Identifiable>(
             _ target: Target, into source: Source, at keyPath: KeyPath<Source, Reference<Target>?>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try insert(target, into: ReferenceSource(source, at: keyPath))
+            try insert(target, into: References(source, at: keyPath))
         }
 
         /// Removes `target` from the `@References` property at `keyPath` of `source`, in the zone `source` was
@@ -298,17 +310,17 @@ extension Database {
         /// ```swift
         /// try context.remove(tag, from: note, at: \.tags)
         /// ```
-        public func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+        public func remove<Source: Codable & Identifiable & Sendable, Target: Codable & Identifiable>(
             _ target: Target, from source: Source, at keyPath: KeyPath<Source, References<Target>>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try remove(target, from: ReferenceSource(source, at: keyPath))
+            try remove(target, from: References(source, at: keyPath))
         }
 
         /// Removes `target` from the `@Reference` property at `keyPath` of `source`. Both values stay.
-        public func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+        public func remove<Source: Codable & Identifiable & Sendable, Target: Codable & Identifiable>(
             _ target: Target, from source: Source, at keyPath: KeyPath<Source, Reference<Target>?>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try remove(target, from: ReferenceSource(source, at: keyPath))
+            try remove(target, from: References(source, at: keyPath))
         }
 
         /// The values of `type` in `zone` that `predicate` accepts, sorted by `sortBy`, past the first `offset`, and at
@@ -478,44 +490,50 @@ extension Database {
             return values
         }
 
-        /// Adds `target` to the property `source` names, as the public overloads describe.
-        private func insert<Target: Codable & Identifiable>(_ target: Target, into source: ReferenceSource) throws(Error)
+        /// Adds `target` to the property `references` were read from, as the public overloads describe.
+        private func insert<Target: Codable & Identifiable>(_ target: Target, into references: References<Target>) throws(Error)
         where Target.ID: Codable & Sendable {
-            let sourceID: Snapshot.ID = id(of: source)
+            let sourceID: Snapshot.ID = try id(of: references)
             let zone: Server.Zone = sourceID.zone
-            let found = try Database.reference(from: sourceID, at: source.path.path,
+            let found = try Database.reference(from: sourceID, at: references.source?.path,
                                                to: Snapshot.ID(Target.self, id: target.id, zone: zone), following: relationships)
-            // A value this context has none of, being new or deleted here or elsewhere, comes back as it was given.
+            // A value this context has none of, being new or deleted here or elsewhere, comes back as it was read.
             let sourceIsHere: Bool
             if let draft: Draft = drafts[sourceID] { sourceIsHere = draft.ours != nil } else {
                 sourceIsHere = try database.rows(where: "id = ?", [sourceID.text]).first?.json != nil
             }
-            if !sourceIsHere { draft(for: sourceID).ours = JSONRepresentation(identifier: source.value) }
+            if !sourceIsHere, let holder = references.holder { draft(for: sourceID).ours = JSONRepresentation(identifier: holder) }
             if try fetch(Target.self, id: target.id, in: zone) == nil { insert(target, in: zone) }
             // Added already, so it keeps its timestamp and its place.
-            guard try !references(of: sourceID).contains(where: { $0.id == found.reference.id }) else { return }
+            guard try !self.references(of: sourceID).contains(where: { $0.id == found.reference.id }) else { return }
             // Each side holding one value lets go of the one it held, such as the note's old folder.
             for end in found.replacing {
-                for old in try references(of: end.value) where old.source == end.path || old.target == end.path {
+                for old in try self.references(of: end.value) where old.source == end.path || old.target == end.path {
                     draft(of: Relationship.Reference.self, id: old.id, in: zone).ours = nil
                 }
             }
             insert(found.reference, in: zone)
         }
 
-        /// Removes `target` from the property `source` names, as the public overloads describe.
-        private func remove<Target: Codable & Identifiable>(_ target: Target, from source: ReferenceSource) throws(Error)
+        /// Removes `target` from the property `references` were read from, as the public overloads describe.
+        private func remove<Target: Codable & Identifiable>(_ target: Target, from references: References<Target>) throws(Error)
         where Target.ID: Codable & Sendable {
-            let sourceID: Snapshot.ID = id(of: source)
-            let found = try Database.reference(from: sourceID, at: source.path.path,
+            let sourceID: Snapshot.ID = try id(of: references)
+            let found = try Database.reference(from: sourceID, at: references.source?.path,
                                                to: Snapshot.ID(Target.self, id: target.id, zone: sourceID.zone), following: relationships)
             draft(of: Relationship.Reference.self, id: found.reference.id, in: sourceID.zone).ours = nil
         }
 
-        /// The value `source` names, in the zone it was fetched from, or in this context's `zone` for one made in code.
-        private func id(of source: ReferenceSource) -> Snapshot.ID {
-            Snapshot.ID(type: source.path.type, id: JSONRepresentation(text: source.path.id) ?? .null,
-                        zone: source.zone.flatMap { try? $0.decode(Server.Zone.self) } ?? zone)
+        /// The value `references` belong to, in the zone it was fetched from, or in this context's `zone` for one made in
+        /// code.
+        ///
+        /// - Throws: `.schema` when `references` were read from no property pointing at `T`.
+        private func id<T: Identifiable>(of references: References<T>) throws(Error) -> Snapshot.ID {
+            guard let source = references.source, relationships[source.name]?.target == String(describing: T.self),
+                  let id = JSONRepresentation(text: source.id) else {
+                throw .schema("\(references.source?.name ?? "These references") is not a @Reference or @References property pointing at \(T.self).")
+            }
+            return Snapshot.ID(type: source.type, id: id, zone: references.zone.flatMap { try? $0.decode(Server.Zone.self) } ?? zone)
         }
 
         /// Every reference touching the value `id`, from its own properties or as a one-sided reference's target: its
@@ -629,50 +647,30 @@ extension Database.Context: RecordsContext {
         try delete(type, id: id, in: self.zone(zone))
     }
 
-    /// Reads the references afresh each time, drafts included, so a target added or removed anywhere shows at once.
-    func fetch<Target: Codable & Identifiable>(_ type: Target.Type, at source: ReferenceSource) throws(DatabaseError) -> [Target]
-    where Target.ID: Codable & Sendable {
-        _ = revision
-        guard relationships[source.path.name]?.target == String(describing: type) else {
-            throw .schema("\(source.path.type).\(source.path.path ?? "?") is not a @Reference or @References property pointing at \(type).")
-        }
-        let id: Database.Snapshot.ID = id(of: source)
-        // Every reference naming the property at one end, in the order they were added, as decoding fills it.
-        var references: [Reference<Target>] = []
-        for reference in try self.references(of: id) {
-            if let found = try? Reference<Target>(reference, holder: source.path) { references.append(found) }
-        }
-        var targets: [Target] = []
-        for reference in references.sorted() {
-            if let target: Target = try fetch(type, id: reference.id, in: id.zone) { targets.append(target) }
-        }
-        return targets
-    }
-
     /// Removes a reference for each removal, then adds one for each insertion, as `remove(_:from:at:)` and
     /// `insert(_:into:at:)` do, inserting a value this context has none of.
     ///
     /// A property holding many keeps its references in the order they were added, so every target from the first
     /// insertion on is added again, in the new order, and the ones before it keep their references. The offsets of a
     /// property holding one mean nothing: what it inserts replaces what it held.
-    func apply<Target: Codable & Identifiable>(_ difference: CollectionDifference<Target>, into source: ReferenceSource) throws(DatabaseError)
+    func apply<Target: Codable & Identifiable>(_ difference: CollectionDifference<Target>, to references: References<Target>) throws(DatabaseError)
     where Target.ID: Codable & Sendable {
         for case .remove(_, let target, _) in difference.removals {
-            try remove(target, from: source)
+            try remove(target, from: references)
         }
         guard case .insert(let start, _, _)? = difference.insertions.first else { return }
-        guard relationships[source.path.name]?.isMany == true else {
-            for case .insert(_, let target, _) in difference.insertions { try insert(target, into: source) }
+        guard let name = references.source?.name, relationships[name]?.isMany == true else {
+            for case .insert(_, let target, _) in difference.insertions { try insert(target, into: references) }
             return
         }
         // The list as it now reads with each insertion at its offset, or at the end should the list have shrunk since.
-        var targets: [Target] = try fetch(Target.self, at: source)
+        var targets: [Target] = try fetch(references)
         for case .insert(let offset, let target, _) in difference.insertions {
             targets.insert(target, at: min(offset, targets.count))
         }
         for target in targets[min(start, targets.count)...] {
-            try remove(target, from: source)
-            try insert(target, into: source)
+            try remove(target, from: references)
+            try insert(target, into: references)
         }
     }
 
