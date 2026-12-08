@@ -1,0 +1,128 @@
+import Foundation
+@testable import SwiftDatabase
+import Testing
+
+/// The collection behind `@Records`: the values a context has, loaded a page at a time, changed through the context.
+@MainActor
+struct RecordsTests {
+    typealias Folder = ReferenceTests.Folder
+
+    /// A context holding saved notes titled `titles`, with ids "1", "2", and so on.
+    func context(_ titles: [String] = ["a", "b", "c", "d", "e"]) throws -> LocalDatabase.Context {
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
+        try context.database.transaction { batch in
+            for (offset, title) in titles.enumerated() { batch.insert(Note(id: "\(offset + 1)", title: title)) }
+        }
+        return context
+    }
+
+    /// The first `batches` batches of the notes `context` has, by title, with each count it is asked to load put in
+    /// `loaded`.
+    func records(
+        in context: (any RecordsContext)?, where predicate: Predicate<Note>? = nil, batchSize: Int? = 2, batches: Int = 1,
+        zone: (any Sendable)? = nil, loaded: ((Int) -> Void)? = nil
+    ) -> FetchedRecords<Note> {
+        FetchedRecords(where: predicate, sortBy: [SortDescriptor(\.title)], batchSize: batchSize, zone: zone, batches: batches, context: context) { loaded?($0) }
+    }
+
+    @Test func eachBatchAddsToTheValuesBefore() throws {
+        let context = try context()
+        let first = records(in: context)
+        #expect(first.map(\.title) == ["a", "b"])
+        #expect(first.canLoadMore)
+        #expect(records(in: context, batches: 2).map(\.title) == ["a", "b", "c", "d"], "The rows shown keep their places.")
+        let all = records(in: context, batches: 3)
+        #expect(all.map(\.title) == ["a", "b", "c", "d", "e"])
+        #expect(!all.canLoadMore)
+        #expect(!records(in: try self.context(["a", "b"])).canLoadMore, "Exactly one full batch has nothing more.")
+    }
+
+    @Test func withoutABatchSizeEverythingLoads() throws {
+        let records = records(in: try context(), batchSize: nil)
+        #expect(records.count == 5)
+        #expect(!records.canLoadMore)
+    }
+
+    @Test func noValuesHasNothingToLoad() throws {
+        let records = records(in: try context([]))
+        #expect(records.isEmpty)
+        #expect(!records.canLoadMore)
+    }
+
+    @Test func moreBatchesThanValuesLoadsThemAll() throws {
+        let context = try context()
+        #expect(records(in: context, batches: 9).count == 5)
+        #expect(records(in: context, batches: -3).count == 2, "At least one batch.")
+        #expect(records(in: context, batchSize: 0).count == 1, "A batch holds at least one value.")
+    }
+
+    @Test func loadMoreAsksForOneMoreBatchUntilEverythingIsLoaded() throws {
+        let context = try context()
+        var loaded: [Int] = []
+        records(in: context, loaded: { loaded.append($0) }).loadMore()
+        records(in: context, batches: 2, loaded: { loaded.append($0) }).loadMore()
+        records(in: context, batches: 3, loaded: { loaded.append($0) }).loadMore()
+        #expect(loaded == [2, 3], "Once everything is loaded, a last row seen again loads nothing.")
+    }
+
+    @Test func draftsAreLoadedInOrder() throws {
+        let context = try context()
+        context.insert(Note(id: "6", title: "aa"))
+        try context.delete(Note.self, id: "5")
+        #expect(records(in: context).map(\.title) == ["a", "aa"])
+        let all = records(in: context, batches: 3)
+        #expect(all.map(\.title) == ["a", "aa", "b", "c", "d"])
+        #expect(!all.canLoadMore)
+    }
+
+    @Test func aPredicateNarrowsWhatLoads() throws {
+        let records = records(in: try context(), where: #Predicate { $0.title != "b" }, batches: 2)
+        #expect(records.map(\.title) == ["a", "c", "d", "e"])
+        #expect(!records.canLoadMore)
+    }
+
+    @Test func insertAndDeleteAreDrafts() throws {
+        let context = try context()
+        let records = records(in: context, batchSize: nil)
+        records.insert(Note(id: "6", title: "f"))
+        try records.delete(Note(id: "1", title: "a"))
+        try records.delete(atOffsets: [1, 2])
+        #expect(context.hasChanges)
+        #expect(self.records(in: context, batchSize: nil).map(\.title) == ["d", "e", "f"])
+        #expect(try context.database.fetch(Note.self, id: "1") != nil, "Nothing is saved until the context saves.")
+    }
+
+    @Test func aDeleteFollowsTheDeleteRules() throws {
+        let context = LocalDatabase.Context(try LocalDatabase(for: [ReferenceTests.Note.self, ReferenceTests.Tag.self, Folder.self], file: nil))
+        try context.insert(ReferenceTests.Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
+        try context.save()
+        let folders = FetchedRecords<Folder>(where: nil, sortBy: [], batchSize: nil, zone: nil, batches: 1, context: context) { _ in }
+        try folders.delete(atOffsets: [0])
+        #expect(try context.fetch(ReferenceTests.Note.self, id: "n1") == nil, "Its notes cascade.")
+    }
+
+    @Test func aZoneReadsAndWritesThereWhateverTheContextsZone() throws {
+        let context = try context()
+        context.insert(Note(id: "w1", title: "work"), in: "work")
+        let work = records(in: context, batchSize: nil, zone: "work" as String?)
+        #expect(work.map(\.title) == ["work"])
+        work.insert(Note(id: "w2", title: "more work"))
+        #expect(try context.fetch(Note.self, sortBy: [SortDescriptor(\.title)], in: "work").map(\.title) == ["more work", "work"])
+        #expect(try context.count(Note.self, in: "work") == 2)
+        #expect(try context.count(Note.self) == 5, "The context's own zone is untouched.")
+        #expect(records(in: context, batchSize: nil, zone: String?.none as String?).count == 5, "A nil zone of the server's type is its default zone.")
+    }
+
+    @Test func aZoneOfAnotherTypeIsRefused() throws {
+        let context = try context()
+        #expect(throws: DatabaseError.self) { try context.count(Note.self, where: nil, zone: 5) }
+        #expect(records(in: context, zone: 5).isEmpty, "Logged, and shown as no values.")
+    }
+
+    @Test func withoutAContextThereIsNothing() {
+        let records = records(in: nil)
+        #expect(records.isEmpty)
+        #expect(!records.canLoadMore)
+        records.insert(Note(id: "1", title: "a"))
+    }
+}

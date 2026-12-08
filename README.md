@@ -81,7 +81,7 @@ draft is lost to the app switcher.
 | `@Model final class Note` | `struct Note: Codable, Identifiable` |
 | `.modelContainer(for: [Note.self])` | `.database(for: [Note.self])` |
 | `@Environment(\.modelContext)` | `@Environment(LocalDatabase.Context.self)`, or your server's database type |
-| `@Query(filter:sort:)` | `context.fetch(_:where:sortBy:)` inside `body` |
+| `@Query(filter:sort:)` | `@Records(where:sortBy:batchSize:)` |
 | `context.fetch(FetchDescriptor(predicate:sortBy:))` | `context.fetch(Note.self, where:sortBy:offset:limit:)` |
 | `context.fetchCount(_:)` | `context.count(_:where:)` |
 | `note.title = "New"` on a model | `note.title = "New"`, then `context.insert(note)` |
