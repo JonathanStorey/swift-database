@@ -37,7 +37,7 @@ struct ReferenceTests {
 
     /// The tags `references` hold for the holder, as decoding reads them.
     func tags(_ references: [Relationship.Reference]) -> [Int] {
-        Array(References<Tag>(references, from: holder, zone: nil))
+        References<Tag>(references, from: holder, zone: nil).ids
     }
 
     /// The timestamp `second` seconds past 1970.
@@ -105,7 +105,9 @@ struct ReferenceTests {
     @Test func referencesListInTheOrderTheyWereAddedWithTheirSource() throws {
         let (older, newer) = (tag(2, at: try second(1)), tag(1, at: try second(2)))
         let tags = References<Tag>([newer, older], from: holder, zone: .null)
-        #expect(Array(tags) == [2, 1], "In the order they were added.")
+        #expect(tags.ids == [2, 1], "In the order they were added.")
+        #expect(tags.map(\.id) == [2, 1], "Each element is a reference to its own target.")
+        #expect(tags[1].references == tags, "An element knows the list it was read from.")
         #expect(tags.source == holder && tags.zone == .null)
         #expect(tags == References<Tag>([older, newer], from: holder, zone: .null))
         #expect(References<Tag>() != References<Tag>(source: holder), "Empty lists from different values differ.")
@@ -124,15 +126,15 @@ struct ReferenceTests {
         let folder = Relationship.Reference.Path(type: "Folder", path: "notes", id: .string("f1"))
         let note = Relationship.Reference.Path(type: "Note", path: "folder", id: .string("n1"))
         let reference = Relationship.Reference(source: folder, target: note)
-        #expect(Array(References<Note>([reference], from: folder, zone: nil)) == ["n1"])
-        #expect(Array(References<Folder>([reference], from: note, zone: nil)) == ["f1"])
+        #expect(References<Note>([reference], from: folder, zone: nil).ids == ["n1"])
+        #expect(References<Folder>([reference], from: note, zone: nil).ids == ["f1"])
     }
 
     @Test func aSelfRelationshipPointsAtTheOtherNote() throws {
         let other = Relationship.Reference.Path(type: "Note", path: "related", id: .string("n2"))
         let mine = Relationship.Reference.Path(type: "Note", path: "related", id: .string("n1"))
-        #expect(Array(References<Note>([Relationship.Reference(source: other, target: mine)], from: mine, zone: nil)) == ["n2"])
-        #expect(Array(References<Note>([Relationship.Reference(source: mine, target: other)], from: mine, zone: nil)) == ["n2"], "Either end holds it.")
+        #expect(References<Note>([Relationship.Reference(source: other, target: mine)], from: mine, zone: nil).ids == ["n2"])
+        #expect(References<Note>([Relationship.Reference(source: mine, target: other)], from: mine, zone: nil).ids == ["n2"], "Either end holds it.")
     }
 
     @Test func aReferenceThatCannotBeReadIsLeftOut() {

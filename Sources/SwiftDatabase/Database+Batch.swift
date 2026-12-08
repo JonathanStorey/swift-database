@@ -158,7 +158,8 @@ extension Database {
     /// let folder: Folder? = try database.fetch(note.folder)
     /// ```
     public func fetch<T: Codable & Identifiable>(_ reference: Reference<T>) throws(Error) -> T? where T.ID: Codable & Sendable {
-        try fetch(reference.references).last
+        guard let id: T.ID = reference.id else { return nil }
+        return try fetch(T.self, id: id, in: reference.references.zone.flatMap { try? $0.decode(Server.Zone.self) } ?? Server.defaultZone)
     }
 
     /// The values `references` point at, in their order, leaving out any deleted one, read from the zone of the value
@@ -170,7 +171,7 @@ extension Database {
     public func fetch<T: Codable & Identifiable>(_ references: References<T>) throws(Error) -> [T] where T.ID: Codable & Sendable {
         let zone: Server.Zone = references.zone.flatMap { try? $0.decode(Server.Zone.self) } ?? Server.defaultZone
         var values: [T] = []
-        for id in references {
+        for id in references.ids {
             if let value: T = try fetch(T.self, id: id, in: zone) { values.append(value) }
         }
         return values

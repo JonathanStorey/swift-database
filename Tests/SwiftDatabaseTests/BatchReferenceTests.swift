@@ -26,8 +26,8 @@ struct BatchReferenceTests {
             batch.insert(Note(id: "n1"), into: Tag(id: 1), at: \.notes)
         }
         #expect(try savedReferences(in: database) == 1)
-        #expect(try database.fetch(Note.self, id: "n1").map { Array($0.tags) } == [1])
-        #expect(try database.fetch(Tag.self, id: 1).map { Array($0.notes) } == ["n1"])
+        #expect(try database.fetch(Note.self, id: "n1").map { $0.tags.ids } == [1])
+        #expect(try database.fetch(Tag.self, id: 1).map { $0.notes.ids } == ["n1"])
     }
 
     @Test func addingANoteToAnotherFolderMovesIt() throws {
@@ -48,7 +48,7 @@ struct BatchReferenceTests {
             batch.insert(Tag(id: 2), into: Note(id: "n1"), at: \.tags)
         }
         try database.transaction { $0.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags) }
-        #expect(try database.fetch(Note.self, id: "n1").map { Array($0.tags) } == [1, 2])
+        #expect(try database.fetch(Note.self, id: "n1").map { $0.tags.ids } == [1, 2])
     }
 
     @Test func removingAndAddingAgainMovesAReferenceToTheEnd() throws {
@@ -60,7 +60,7 @@ struct BatchReferenceTests {
             batch.remove(Tag(id: 1), from: Note(id: "n1"), at: \.tags)
             batch.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
         }
-        #expect(try database.fetch(Note.self, id: "n1").map { Array($0.tags) } == [2, 3, 1])
+        #expect(try database.fetch(Note.self, id: "n1").map { $0.tags.ids } == [2, 3, 1])
     }
 
     @Test func removeKeepsBothValues() throws {

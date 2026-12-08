@@ -32,6 +32,9 @@ struct PredicateSQL {
     fileprivate var scopes: [PredicateExpressions.VariableID: Scope] = [:]
     /// How many lists' elements are open, naming the next one's `e<depth>`.
     fileprivate var depth: Int = 0
+    /// The top-level properties the predicate reads, by JSON key, and the relationships, by name, so a context can tell
+    /// a view showing the values exactly when an edit may change which values those are.
+    private(set) var properties: Set<String> = []
 
     /// `predicate` as a condition on the JSON `document` holds, such as the `value` column, whose type's schema is
     /// `schema`.
@@ -85,24 +88,27 @@ extension PredicateSQL {
     }
 
     /// Where `read`'s value is stored: its variable's scope, and its path within the variable's value.
-    fileprivate func stored(_ read: Read) throws(DatabaseError) -> (scope: Scope, path: JSONRepresentation.Path) {
+    fileprivate mutating func stored(_ read: Read) throws(DatabaseError) -> (scope: Scope, path: JSONRepresentation.Path) {
         guard let scope = scopes[read.variable], let path = scope.path(read.keyPath), path.starts(with: scope.prefix) else {
             throw unsupported(because: "reads a computed \(type(of: read.keyPath).valueType) of \(type(of: read.keyPath).rootType)")
         }
+        // Each scope's path starts at the input's own JSON, so its first key is the property read.
+        if case .key(let key)? = path.first { properties.insert(key) }
         return (scope, JSONRepresentation.Path(path.dropFirst(scope.prefix.count)))
     }
 
     /// The relationship `read` names, a `@Reference` or `@References` property of the value itself, or `nil` when it
     /// reads any other value.
-    fileprivate func relationship(_ read: Read) throws(DatabaseError) -> (type: String, name: String, element: JSONSchema?)? {
+    fileprivate mutating func relationship(_ read: Read) throws(DatabaseError) -> (type: String, name: String, element: JSONSchema?)? {
         let (scope, path) = try stored(read)
         guard let first = path.first, let reference = scope.schema?.reference(at: [first]) else { return nil }
+        properties.insert(reference.name)
         guard path.count == 1 else { throw unsupported(because: "reads past the id of the relationship \(reference.type).\(reference.name)") }
         return reference
     }
 
     /// The SQL value of the stored value `read`, with a key `fetch` fills when it is missing read as `fetch` fills it.
-    fileprivate func sql(of read: Read) throws(DatabaseError) -> String {
+    fileprivate mutating func sql(of read: Read) throws(DatabaseError) -> String {
         if let reference = try relationship(read) {
             throw unsupported(because: "reads the relationship \(reference.type).\(reference.name) other than by comparing or testing its ids, or counting them")
         }

@@ -24,7 +24,8 @@ struct RecordsTests {
         in context: (any RecordsContext)?, where predicate: Predicate<Note>? = nil, batchSize: Int? = 2, batches: Int = 1,
         zone: (any Sendable)? = nil, loaded: ((Int) -> Void)? = nil
     ) -> Records<Note>.Collection {
-        Records.Collection(where: predicate, sortBy: [SortDescriptor(\.title)], batchSize: batchSize, zone: zone, batches: batches, context: context) { loaded?($0) }
+        Records.Collection(where: predicate, sortBy: [SortDescriptor(\.title)], batchSize: batchSize, zone: zone, batches: batches, context: context,
+                           last: LastRead(), key: "notes", observingValues: false) { loaded?($0) }
     }
 
     @Test func eachBatchAddsToTheValuesBefore() throws {
@@ -99,7 +100,8 @@ struct RecordsTests {
         let context = LocalDatabase.Context(try LocalDatabase(for: [ReferenceTests.Note.self, ReferenceTests.Tag.self, Folder.self], file: nil))
         try context.insert(ReferenceTests.Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
         try context.save()
-        let folders = Records<Folder>.Collection(where: nil, sortBy: [], batchSize: nil, zone: nil, batches: 1, context: context) { _ in }
+        let folders = Records<Folder>.Collection(where: nil, sortBy: [], batchSize: nil, zone: nil, batches: 1, context: context,
+                                                 last: LastRead(), key: "folders", observingValues: false) { _ in }
         try folders.delete(atOffsets: [0])
         #expect(try context.fetch(ReferenceTests.Note.self, id: "n1") == nil, "Its notes cascade.")
     }

@@ -33,7 +33,8 @@ struct ReferencedTests {
 
     /// The tags of `note` as `$tags` gives them, read and changed through `context`, as `@Referenced` makes them.
     func records(of note: Note, in context: LocalDatabase.Context?) throws -> References<Tag>.Collection {
-        References<Tag>.Collection(try context?.fetch(note.tags) ?? [], context: context, references: note.tags)
+        let observed: Observed<Tag> = try context.map { (context) throws(DatabaseError) in try context.fetch(note.tags) } ?? Observed()
+        return References<Tag>.Collection(observed, context: context, references: note.tags, zone: try context?.zone(of: note.tags))
     }
 
     @Test func aListsRecordsChangeItsReferencesAsDrafts() throws {
@@ -45,14 +46,14 @@ struct ReferencedTests {
         try records.remove(Tag(id: 1))
         #expect(try tags(of: note, in: context) == [2, 3, 4])
         #expect(try context.fetch(Tag.self, id: 4) != nil, "A new tag is inserted with its reference.")
-        #expect(try context.database.fetch(Note.self, id: "n1").map { Array($0.tags) } == [1, 2, 3], "Nothing is saved until the context saves.")
+        #expect(try context.database.fetch(Note.self, id: "n1").map { $0.tags.ids } == [1, 2, 3], "Nothing is saved until the context saves.")
         try self.records(of: note, in: context).remove(atOffsets: [0, 2])
         #expect(try tags(of: note, in: context) == [3])
     }
 
     @Test func anAppendTheContextRefusesAddsNothing() throws {
         let (context, note) = try context()
-        let refusing = References<Tag>.Collection([], context: context, references: References(note, at: \Note.id))
+        let refusing = References<Tag>.Collection(Observed(), context: context, references: References(note, at: \Note.id), zone: nil)
         #expect(!refusing.append(Tag(id: 4)), "Note.id is no reference, so the context refuses it, which is logged.")
         #expect(try context.fetch(Tag.self, id: 4) == nil, "Nothing is drafted.")
     }
@@ -81,7 +82,7 @@ struct ReferencedTests {
         #expect(try tags(of: note, in: context) == [1, 2, 3])
         try context.insert(Tag(id: 4), into: note, at: \.tags)
         try context.remove(Tag(id: 2), from: note, at: \.tags)
-        #expect(Array(note.tags) == [1, 2, 3], "The value given keeps what it was fetched with.")
+        #expect(note.tags.ids == [1, 2, 3], "The value given keeps what it was fetched with.")
         #expect(try tags(of: note, in: context) == [1, 3, 4], "The references are read afresh, drafts included.")
         _ = try context.delete(Tag.self, id: 3)
         #expect(try tags(of: note, in: context) == [1, 4], "A deleted target is left out.")
@@ -92,7 +93,7 @@ struct ReferencedTests {
     @Test func eachTargetReadsItsOwnReferences() throws {
         let (context, note) = try context()
         try context.insert(Tag(id: 2), into: Note(id: "n2"), at: \.tags)
-        let notes: [[String]] = try context.fetch(note.tags).map { Array($0.notes) }
+        let notes: [[String]] = try context.fetch(note.tags).map { $0.notes.ids }
         #expect(notes == [["n1"], ["n1", "n2"], ["n1"]], "Read for every tag at once, drafts included.")
     }
 
@@ -129,7 +130,7 @@ struct ReferencedTests {
         #expect(try context.fetch(Note.self, id: "n1") != nil, "The note comes back as the view was given it.")
         #expect(try tags(of: note, in: context) == [4], "Its old references went with it.")
         try context.save()
-        #expect(try context.database.fetch(Note.self, id: "n1").map { Array($0.tags) } == [4])
+        #expect(try context.database.fetch(Note.self, id: "n1").map { $0.tags.ids } == [4])
     }
 
     @Test func aFetchedValueKeepsItsZoneEvenWithoutReferences() throws {
@@ -166,8 +167,8 @@ struct ReferencedTests {
 
     @Test func onlyAPropertyPointingAtTheTargetIsRead() throws {
         let (context, note) = try context()
-        #expect(throws: DatabaseError.self) { try context.fetch(References<Tag>(note, at: \Note.id)) }
-        #expect(throws: DatabaseError.self) { try context.fetch(References<Folder>(note, at: \Note.tags)) }
+        #expect(throws: DatabaseError.self) { try context.fetch(References<Tag>(note, at: \Note.id)) as [Tag] }
+        #expect(throws: DatabaseError.self) { try context.fetch(References<Folder>(note, at: \Note.tags)) as [Folder] }
         #expect(try context.fetch(nil as Reference<Folder>) == nil, "nil points at nothing.")
         #expect(throws: DatabaseError.self) {
             try context.apply([Tag(id: 4)].difference(from: []) { $0.id == $1.id }, to: References(note, at: \Note.id))

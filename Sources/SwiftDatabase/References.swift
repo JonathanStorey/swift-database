@@ -1,15 +1,16 @@
 import Foundation
 import Versioning
 
-/// The read-only references of a `@References` property, as the targets' ids in the order they were added, with what
-/// it takes to read and change the same list again on its own: the value they belong to, its zone, and the value
-/// itself. ``Reference`` is the same for one.
+/// The read-only references of a `@References` property, each a ``Reference`` to one target in the order they were
+/// added, with what it takes to read and change the same list again on its own: the value they belong to, its zone,
+/// and the value itself.
 ///
 /// ```swift
-/// Array(note.tags)                  // [Tag.ID], in the order they were added
-/// note.tags.contains(tagID)         // whether the note has that tag
-/// try context.fetch(note.tags)      // [Tag], as the context has them now
-/// NoteTags(tags: note.tags)         // a view with `@Referenced` needs nothing else
+/// note.tags.map(\.id)                      // [Tag.ID?], in the order they were added
+/// note.tags.contains { $0.id == tagID }    // whether the note has that tag
+/// try context.fetch(note.tags)             // [Tag], as the context has them now
+/// NoteTags(tags: note.tags)                // a view with `@Referenced` needs nothing else
+/// ForEach(note.tags) { TagRow(tag: $0) }   // and one with `@Referenced` per tag
 /// ```
 ///
 /// Only the database and the property make one. Its list is every reference whose source or target path is `source`,
@@ -78,7 +79,9 @@ public struct References<Target: Identifiable>: RandomAccessCollection, Hashable
 
     public var endIndex: Int { ids.endIndex }
 
-    public subscript(position: Int) -> Target.ID { ids[position] }
+    /// The reference to the target at `position`, which knows this list, so a view given it alone reads and edits that
+    /// target.
+    public subscript(position: Int) -> Reference<Target> { Reference(self, id: ids[position]) }
 }
 
 extension References {

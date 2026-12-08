@@ -22,9 +22,10 @@ public import Versioning
 ///     @References(from: \Note.tags) var notes: References<Note>
 /// }
 ///
-/// Array(note.tags)     // [Tag.ID], in the order they were added
-/// note.folder.id       // Folder.ID?
-/// note.folder == nil   // whether the note is in no folder
+/// note.tags.map(\.id)   // [Tag.ID?], in the order they were added
+/// note.tags[0]          // Reference<Tag> to the first tag added
+/// note.folder.id        // Folder.ID?
+/// note.folder == nil    // whether the note is in no folder
 /// ```
 ///
 /// The property is `Reference<Target>` for `@Reference` or `References<Target>` for `@References`, and has no initial
