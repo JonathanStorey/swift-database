@@ -30,6 +30,14 @@ public struct References<Target: Identifiable>: RandomAccessCollection, Hashable
         self.zone = zone
     }
 
+    /// The references the `@References` or `@Reference` property `name` of `root` keeps in its storage, which the macro
+    /// names `_tags`, so that a `@Reference` holding nothing still knows its source and zone, or `nil` when `root` has
+    /// no such property pointing at `Target`.
+    init?(of root: Any, at name: String) {
+        guard let references = Mirror(reflecting: root).descendant("_" + name, "references") as? Self else { return nil }
+        self = references
+    }
+
     public var startIndex: Int { elements.startIndex }
 
     public var endIndex: Int { elements.endIndex }

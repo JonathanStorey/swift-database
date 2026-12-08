@@ -90,6 +90,7 @@ draft is lost to the app switcher.
 | `.deny` | check `folder.notes.isEmpty` before deleting, or `.deleteOrphans` for targets others may share |
 | `note.folder = folder` | `try context.insert(note, into: folder, at: \.notes)` |
 | `note.folder?.name` | `try context.fetch(note.folder)?.name` |
+| `ForEach(note.tags)` in a view | `@Referenced var tags: [Tag]`, set to `Referenced(note, at: \.tags)` |
 | `@Attribute(.externalStorage)` | `@Asset` |
 | `@ModelActor` | the `Sendable` database, from any task |
 | `ModelContext.didSave` | `database.observe(_:)` |
@@ -267,6 +268,32 @@ try context.insert(note, into: folder, at: \.notes)   // or: try context.insert(
 try context.insert(tag, into: note, at: \.tags)        // a new tag is inserted with the reference
 try context.remove(tag, from: note, at: \.tags)        // both values stay
 try context.delete(folder)                             // and its notes, which cascade, and every reference of each
+```
+
+A view showing one value's references reads them with `@Referenced`, afresh from the context each time, so a tag added
+anywhere shows at once. `$tags` inserts and removes them through the context, and its `remove(atOffsets:)` and
+`move(fromOffsets:toOffset:)` fit `onDelete` and `onMove`. A reference's place is when it was added, so a move adds
+every tag from the first one that moves again, in its new order.
+
+```swift
+struct NoteDetail: View {
+    @Referenced private var tags: [Tag]
+    @Referenced private var folder: Folder?
+
+    init(note: Note) {
+        _tags = Referenced(note, at: \.tags)
+        _folder = Referenced(note, at: \.folder)
+    }
+
+    var body: some View {
+        List {
+            ForEach(tags) { tag in Text(tag.name) }
+                .onDelete { try? $tags.remove(atOffsets: $0) }
+                .onMove { try? $tags.move(fromOffsets: $0, toOffset: $1) }
+        }
+        .navigationTitle(folder?.name ?? "No folder")
+    }
+}
 ```
 
 `delete` finds everything its rules reach before changing anything, against the context's drafts. A context follows

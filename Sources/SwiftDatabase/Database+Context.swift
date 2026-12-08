@@ -278,14 +278,14 @@ extension Database {
         public func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, into source: Source, at keyPath: KeyPath<Source, References<Target>>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try insert(target, into: source, at: keyPath as PartialKeyPath<Source>)
+            try insert(target, into: source, at: keyPath as PartialKeyPath<Source>, in: zone)
         }
 
         /// Sets the `@Reference` property at `keyPath` of `source` to `target`, replacing what it held.
         public func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, into source: Source, at keyPath: KeyPath<Source, Reference<Target>?>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try insert(target, into: source, at: keyPath as PartialKeyPath<Source>)
+            try insert(target, into: source, at: keyPath as PartialKeyPath<Source>, in: zone)
         }
 
         /// Removes `target` from the `@References` property at `keyPath` of `source`. Both values stay.
@@ -296,18 +296,14 @@ extension Database {
         public func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, from source: Source, at keyPath: KeyPath<Source, References<Target>>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            let found = try Database.reference(from: Snapshot.ID(Source.self, id: source.id, zone: zone), at: keyPath.referenceName,
-                                               to: Snapshot.ID(Target.self, id: target.id, zone: zone), following: relationships)
-            draft(of: Relationship.Reference.self, id: found.reference.id, in: zone).ours = nil
+            try remove(target, from: source, at: keyPath as PartialKeyPath<Source>, in: zone)
         }
 
         /// Removes `target` from the `@Reference` property at `keyPath` of `source`. Both values stay.
         public func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, from source: Source, at keyPath: KeyPath<Source, Reference<Target>?>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            let found = try Database.reference(from: Snapshot.ID(Source.self, id: source.id, zone: zone), at: keyPath.referenceName,
-                                               to: Snapshot.ID(Target.self, id: target.id, zone: zone), following: relationships)
-            draft(of: Relationship.Reference.self, id: found.reference.id, in: zone).ours = nil
+            try remove(target, from: source, at: keyPath as PartialKeyPath<Source>, in: zone)
         }
 
         /// The values of `type` in `zone` that `predicate` accepts, sorted by `sortBy`, past the first `offset`, and at
@@ -477,15 +473,15 @@ extension Database {
             return values
         }
 
-        /// Adds `target` to the relationship at `keyPath` of `source`, as the public overloads describe.
+        /// Adds `target` to the relationship at `keyPath` of `source` in `zone`, as the public overloads describe.
         private func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, into source: Source, at keyPath: PartialKeyPath<Source>
+            _ target: Target, into source: Source, at keyPath: PartialKeyPath<Source>, in zone: Server.Zone
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             let sourceID = Snapshot.ID(Source.self, id: source.id, zone: zone)
             let found = try Database.reference(from: sourceID, at: keyPath.referenceName,
                                                to: Snapshot.ID(Target.self, id: target.id, zone: zone), following: relationships)
-            if try fetch(Source.self, id: source.id) == nil { insert(source) }
-            if try fetch(Target.self, id: target.id) == nil { insert(target) }
+            if try fetch(Source.self, id: source.id, in: zone) == nil { insert(source, in: zone) }
+            if try fetch(Target.self, id: target.id, in: zone) == nil { insert(target, in: zone) }
             // Added already, so it keeps its timestamp and its place.
             guard try !references(of: sourceID).contains(where: { $0.id == found.reference.id }) else { return }
             // Each side holding one value lets go of the one it held, such as the note's old folder.
@@ -494,7 +490,16 @@ extension Database {
                     draft(of: Relationship.Reference.self, id: old.id, in: zone).ours = nil
                 }
             }
-            insert(found.reference)
+            insert(found.reference, in: zone)
+        }
+
+        /// Removes `target` from the relationship at `keyPath` of `source` in `zone`, as the public overloads describe.
+        private func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, from source: Source, at keyPath: PartialKeyPath<Source>, in zone: Server.Zone
+        ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            let found = try Database.reference(from: Snapshot.ID(Source.self, id: source.id, zone: zone), at: keyPath.referenceName,
+                                               to: Snapshot.ID(Target.self, id: target.id, zone: zone), following: relationships)
+            draft(of: Relationship.Reference.self, id: found.reference.id, in: zone).ours = nil
         }
 
         /// Every reference touching the value `id`, from its own properties or as a one-sided reference's target: its
@@ -606,6 +611,41 @@ extension Database.Context: RecordsContext {
 
     func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, zone: (any Sendable)?) throws(DatabaseError) where T.ID: Codable & Sendable {
         try delete(type, id: id, in: self.zone(zone))
+    }
+
+    /// Reads `root`'s references afresh each time, drafts included, so a target added or removed anywhere shows at once.
+    func fetch<Root: Codable & Identifiable, Target: Codable & Identifiable>(
+        _ type: Target.Type, at keyPath: PartialKeyPath<Root>, of root: Root, zone: JSONRepresentation?
+    ) throws(DatabaseError) -> [Target] where Root.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+        _ = revision
+        let zone: Server.Zone = zone.flatMap { try? $0.decode(Server.Zone.self) } ?? self.zone
+        let id = Database.Snapshot.ID(Root.self, id: root.id, zone: zone)
+        guard let name: String = keyPath.referenceName, relationships["\(id.type).\(name)"]?.target == String(describing: type) else {
+            throw .schema("\(id.type).\(keyPath.referenceName ?? "?") is not a @Reference or @References property pointing at \(type).")
+        }
+        let holder = Relationship.Reference.Path(type: id.type, path: name, id: id.id)
+        // Every reference naming the property at one end, in the order they were added, as decoding fills it.
+        var references: [Reference<Target>] = []
+        for reference in try self.references(of: id) {
+            if let found = try? Reference<Target>(reference, holder: holder) { references.append(found) }
+        }
+        var targets: [Target] = []
+        for reference in references.sorted() {
+            if let target: Target = try fetch(type, id: reference.id, in: zone) { targets.append(target) }
+        }
+        return targets
+    }
+
+    func insert<Root: Codable & Identifiable, Target: Codable & Identifiable>(
+        _ target: Target, into root: Root, at keyPath: PartialKeyPath<Root>, zone: JSONRepresentation?
+    ) throws(DatabaseError) where Root.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+        try insert(target, into: root, at: keyPath, in: zone.flatMap { try? $0.decode(Server.Zone.self) } ?? self.zone)
+    }
+
+    func remove<Root: Codable & Identifiable, Target: Codable & Identifiable>(
+        _ target: Target, from root: Root, at keyPath: PartialKeyPath<Root>, zone: JSONRepresentation?
+    ) throws(DatabaseError) where Root.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+        try remove(target, from: root, at: keyPath, in: zone.flatMap { try? $0.decode(Server.Zone.self) } ?? self.zone)
     }
 
     func log(_ text: String) {
