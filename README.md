@@ -270,12 +270,18 @@ try context.remove(tag, from: note, at: \.tags)        // both values stay
 try context.delete(folder)                             // and its notes, which cascade, and every reference of each
 ```
 
+A value either side names that the context has none of, being new or deleted here or elsewhere, is inserted as given,
+so adding a tag to a note another device deleted brings the note back. A reference is written in the zone its value
+was fetched from, since references never cross zones.
+
 A view showing one value's references reads them with `@Referenced`, afresh from the context each time, so a tag added
 anywhere shows at once. A list reads as an array, and `$tags` is a `ReferencedRecords` collection, as `$notes` is for
 `@Records`, whose `append`, `remove(atOffsets:)` and `move(fromOffsets:toOffset:)` go through the context and fit
-`onDelete` and `onMove`. A reference's place is when it was added, so a move adds every tag from the first one that
-moves again, in its new order. A `@Reference` reads as an optional, and `$folder` is a `Binding` with no operations:
-setting a folder replaces the old one, and `nil` removes it.
+`onDelete` and `onMove`. A `@Reference` reads as an optional, and `$folder` is a `Binding` with no operations:
+setting a folder replaces the old one, and `nil` removes it. Either way a change is the difference between the old
+value and the new, as Versioning's `DiffableByElement` measures it, and the context applies it as drafts. A
+reference's place is when it was added, so a list's difference adds every tag from its first insertion again, in the
+new order.
 
 ```swift
 struct NoteDetail: View {
