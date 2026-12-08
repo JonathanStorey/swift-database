@@ -107,10 +107,16 @@ struct ContextUndoTests {
     }
 
     @Test func aChangeThatChangesNothingIsNotRecorded() throws {
-        let context = try context(for: [Card.self])
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Card.self], file: nil))
+        // Grouping by event, a manager opens a group only when something is first recorded, and closes it as the run
+        // loop turns, which it never does inside this test. A group opened by hand is kept even when empty.
+        let manager = UndoManager()
+        context.undoManager = manager
         try context.database.transaction { $0.insert(Card(id: "c1", title: "A", body: "1")) }
-        step(context) { context.insert(Card(id: "c1", title: "A", body: "1")) }
-        #expect(context.undoManager?.canUndo == false)
+        context.insert(Card(id: "c1", title: "A", body: "1"))
+        #expect(manager.groupingLevel == 0, "Nothing was recorded.")
+        context.insert(Card(id: "c1", title: "B", body: "1"))
+        #expect(manager.groupingLevel == 1, "A change is.")
     }
 }
 #endif
