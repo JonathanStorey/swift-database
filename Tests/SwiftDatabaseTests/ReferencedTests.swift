@@ -26,6 +26,62 @@ struct ReferencedTests {
         try context.fetch(Tag.self, at: \Note.tags, of: note, zone: zone).map(\.id)
     }
 
+    /// The tags of `note` as `$tags` gives them, read and changed through `context`, as `@Referenced` makes them.
+    func records(of note: Note, in context: LocalDatabase.Context?) throws -> ReferencedRecords<Tag> {
+        let tags: [Tag] = try context.map { try $0.fetch(Tag.self, at: \Note.tags, of: note, zone: nil) } ?? []
+        return ReferencedRecords(tags, context: context) { context, tag, isAdded throws(DatabaseError) in
+            if isAdded {
+                try context.insert(tag, into: note, at: \Note.tags, zone: nil)
+            } else {
+                try context.remove(tag, from: note, at: \Note.tags, zone: nil)
+            }
+        }
+    }
+
+    /// The ids of the tags of `note` after `move` on its records.
+    func moving(_ source: IndexSet, to destination: Int) throws -> [Int] {
+        let (context, note) = try context()
+        try records(of: note, in: context).move(fromOffsets: source, toOffset: destination)
+        let moved: [Int] = try tags(of: note, in: context)
+        try context.save()
+        #expect(try tags(of: note, in: context) == moved, "The order is saved.")
+        return moved
+    }
+
+    @Test func aListsRecordsChangeItsReferencesAsDrafts() throws {
+        let (context, note) = try context()
+        let records = try records(of: note, in: context)
+        #expect(records.map(\.id) == [1, 2, 3])
+        try records.insert(Tag(id: 4))
+        try records.remove(Tag(id: 1))
+        #expect(try tags(of: note, in: context) == [2, 3, 4])
+        #expect(try context.fetch(Tag.self, id: 4) != nil, "A new tag is inserted with its reference.")
+        #expect(try context.database.fetch(Note.self, id: "n1")?.tags.map(\.id) == [1, 2, 3], "Nothing is saved until the context saves.")
+        try self.records(of: note, in: context).remove(atOffsets: [0, 2])
+        #expect(try tags(of: note, in: context) == [3])
+    }
+
+    @Test func aMoveAddsAgainFromTheFirstValueThatMoves() throws {
+        #expect(try moving([0], to: 3) == [2, 3, 1])
+        #expect(try moving([2], to: 0) == [3, 1, 2])
+        #expect(try moving([0, 2], to: 2) == [2, 1, 3], "Moved values keep their order, before the value at the destination.")
+        #expect(try moving([1], to: 1) == [1, 2, 3])
+        #expect(try moving([1], to: 2) == [1, 2, 3], "Just after itself is where it was.")
+        let (context, note) = try context()
+        try records(of: note, in: context).move(fromOffsets: [2], toOffset: 2)
+        #expect(!context.hasChanges, "A move that changes nothing writes nothing.")
+        try records(of: note, in: context).move(fromOffsets: [2], toOffset: 1)
+        let drafted: Int = context.drafts.keys.filter { $0.type == "Reference" }.count
+        #expect(drafted == 2, "Only the values from the first that moves are added again: 3 and 2.")
+    }
+
+    @Test func withoutAContextAListShowsAndChangesNothing() throws {
+        let records = try records(of: Note(id: "n1"), in: nil)
+        #expect(records.isEmpty)
+        try records.insert(Tag(id: 1))
+        try records.move(fromOffsets: [0], toOffset: 0)
+    }
+
     @Test func aListReadsEveryTargetInTheOrderItWasAdded() throws {
         let (context, note) = try context()
         #expect(try tags(of: note, in: context) == [1, 2, 3])

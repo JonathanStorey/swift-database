@@ -271,10 +271,11 @@ try context.delete(folder)                             // and its notes, which c
 ```
 
 A view showing one value's references reads them with `@Referenced`, afresh from the context each time, so a tag added
-anywhere shows at once. A list's `$tags` inserts and removes them through the context, and its `remove(atOffsets:)`
-and `move(fromOffsets:toOffset:)` fit `onDelete` and `onMove`. A reference's place is when it was added, so a move adds
-every tag from the first one that moves again, in its new order. A `@Reference` such as `folder` has no operations: the
-context changes it, and the view shows the change at once.
+anywhere shows at once. A list reads as an array, and `$tags` is a `ReferencedRecords` collection, as `$notes` is for
+`@Records`, whose `insert`, `remove(atOffsets:)` and `move(fromOffsets:toOffset:)` go through the context and fit
+`onDelete` and `onMove`. A reference's place is when it was added, so a move adds every tag from the first one that
+moves again, in its new order. A `@Reference` reads as an optional, and `$folder` is a `Binding` with no operations:
+setting a folder replaces the old one, and `nil` removes it.
 
 ```swift
 struct NoteDetail: View {
@@ -288,11 +289,11 @@ struct NoteDetail: View {
 
     var body: some View {
         List {
-            ForEach(tags) { tag in Text(tag.name) }
+            ForEach($tags) { tag in Text(tag.name) }
                 .onDelete { try? $tags.remove(atOffsets: $0) }
                 .onMove { try? $tags.move(fromOffsets: $0, toOffset: $1) }
         }
-        .navigationTitle(folder?.name ?? "No folder")
+        Picker("Folder", selection: $folder) { … }
     }
 }
 ```
