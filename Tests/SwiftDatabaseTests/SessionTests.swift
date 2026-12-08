@@ -202,9 +202,9 @@ struct SessionTests {
     @Test func aFailureAnotherVersionCannotReadIsNone() throws {
         try session.transaction { $0.merge(snapshot: row("1", "A", tag: 1)) }
         try database.execute(#"UPDATE "values" SET error = ? WHERE id = ?"#, [Data("not json".utf8), id("1").text])
-        let row = try #require(try session.fetch(id: id("1")))
-        #expect(row.failure == nil)
-        #expect(row.json != nil, "The value itself still reads.")
+        let stored = try #require(try session.fetch(id: id("1")))
+        #expect(stored.failure == nil)
+        #expect(stored.json != nil, "The value itself still reads.")
     }
 
     @MainActor @Test func aContextReadsAFailureAndHearsItChange() async throws {
