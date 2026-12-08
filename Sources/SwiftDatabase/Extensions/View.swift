@@ -7,11 +7,12 @@ extension View {
     /// `modelContainer(for:inMemory:isAutosaveEnabled:isUndoEnabled:onSetup:)` does for SwiftData.
     ///
     /// The database opens the first time any `database(for:)` asks for it, in `Database.defaultFile`, or in memory
-    /// when `inMemory`, and `server` is made only then. Every later call with the same server and types, from a view
-    /// or a scene, shares it, so redrawing never reopens it, every window shares one `mainContext`, and no file ever
-    /// has two servers syncing it. Asking for the open file with another server or other types fails. When the database cannot
-    /// open, such as for a type whose relationships do not pair, an in-memory database stands in, so the views keep
-    /// working, and `onSetup` hears the error.
+    /// when `inMemory`, and `server` is made only then, with its `mainContext` saving as `autosave` says: by default
+    /// when the app stops being active, or with `nil` only when the app calls `save()`. Every later call with the same
+    /// server and types, from a view or a scene, shares it, so redrawing never reopens it, every window shares one
+    /// `mainContext`, and no file ever has two servers syncing it. Asking for the open file with another server or
+    /// other types fails. When the database cannot open, such as for a type whose relationships do not pair, an
+    /// in-memory database stands in, so the views keep working, and `onSetup` hears the error.
     ///
     /// ```swift
     /// typealias AppDatabase = Database<CKRecordServer>   // as `LocalDatabase` is for `Local`
@@ -27,19 +28,21 @@ extension View {
         for types: [any Codable.Type],
         server: @autoclosure () -> Server,
         inMemory: Bool = false,
+        autosave: Database<Server>.Context.AutosaveStrategy? = .whenInactive,
         onSetup: @escaping (Result<Database<Server>, DatabaseError>) -> Void = { _ in }
     ) -> some View {
-        environment(openedDatabase(for: types, server: server, inMemory: inMemory, onSetup: onSetup).mainContext)
+        environment(openedDatabase(for: types, server: server, inMemory: inMemory, autosave: autosave, onSetup: onSetup).mainContext)
     }
 
     /// Opens a `LocalDatabase` for `types`, once, and puts its `mainContext` in the environment, as
-    /// `database(for:server:inMemory:onSetup:)` describes.
+    /// `database(for:server:inMemory:autosave:onSetup:)` describes.
     public func database(
         for types: [any Codable.Type],
         inMemory: Bool = false,
+        autosave: LocalDatabase.Context.AutosaveStrategy? = .whenInactive,
         onSetup: @escaping (Result<LocalDatabase, DatabaseError>) -> Void = { _ in }
     ) -> some View {
-        database(for: types, server: Local(), inMemory: inMemory, onSetup: onSetup)
+        database(for: types, server: Local(), inMemory: inMemory, autosave: autosave, onSetup: onSetup)
     }
 
     /// Puts `database.mainContext` in the environment, for a database the app opened itself, such as one it also syncs
@@ -51,7 +54,7 @@ extension View {
 
 extension Scene {
     /// Opens a database for `types` that syncs with `server`, once, and puts its `mainContext` in the environment of
-    /// every window, as `View.database(for:server:inMemory:onSetup:)` describes.
+    /// every window, as `View.database(for:server:inMemory:autosave:onSetup:)` describes.
     ///
     /// ```swift
     /// WindowGroup { NoteList() }
@@ -61,9 +64,10 @@ extension Scene {
         for types: [any Codable.Type],
         server: @autoclosure () -> Server,
         inMemory: Bool = false,
+        autosave: Database<Server>.Context.AutosaveStrategy? = .whenInactive,
         onSetup: @escaping (Result<Database<Server>, DatabaseError>) -> Void = { _ in }
     ) -> some Scene {
-        environment(openedDatabase(for: types, server: server, inMemory: inMemory, onSetup: onSetup).mainContext)
+        environment(openedDatabase(for: types, server: server, inMemory: inMemory, autosave: autosave, onSetup: onSetup).mainContext)
     }
 
     /// Opens a `LocalDatabase` for `types`, once, and puts its `mainContext` in the environment of every window.
@@ -75,9 +79,10 @@ extension Scene {
     public func database(
         for types: [any Codable.Type],
         inMemory: Bool = false,
+        autosave: LocalDatabase.Context.AutosaveStrategy? = .whenInactive,
         onSetup: @escaping (Result<LocalDatabase, DatabaseError>) -> Void = { _ in }
     ) -> some Scene {
-        database(for: types, server: Local(), inMemory: inMemory, onSetup: onSetup)
+        database(for: types, server: Local(), inMemory: inMemory, autosave: autosave, onSetup: onSetup)
     }
 
     /// Puts `database.mainContext` in the environment of every window, for a database the app opened itself.
@@ -91,7 +96,8 @@ extension Scene {
 /// runs the body that asks.
 @MainActor private var openedDatabases: [String: any Sendable] = [:]
 
-/// The database for `types` and `server`, opened on the first call for its key and shared after.
+/// The database for `types` and `server`, opened on the first call for its key, with its `mainContext` saving as
+/// `autosave` says, and shared after.
 ///
 /// The first call reports how the open went to `onSetup` on the next turn of the main actor, never during the body that
 /// asked. A file is open with one server and one list of types at a time, so asking for an open file with another
@@ -101,6 +107,7 @@ extension Scene {
     for types: [any Codable.Type],
     server: () -> Server,
     inMemory: Bool,
+    autosave: Database<Server>.Context.AutosaveStrategy?,
     onSetup: @escaping (Result<Database<Server>, DatabaseError>) -> Void
 ) -> Database<Server> {
     let file: URL? = inMemory ? nil : Database<Server>.defaultFile
@@ -120,6 +127,7 @@ extension Scene {
         database = (try? Database(for: types, server: server, file: nil)) ?? (try! Database(for: [], server: server, file: nil))
         result = .failure(error)
     }
+    database.mainContext.autosave = autosave
     openedDatabases[key] = database
     Task { @MainActor in onSetup(result) }
     return database

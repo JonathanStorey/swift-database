@@ -31,3 +31,12 @@ jobs:
           set -o pipefail
           swift test 2>&1 | tee "$RUNNER_TEMP/test.log"
           grep -q "Test run with .* passed" "$RUNNER_TEMP/test.log"
+      # `swift test` builds for macOS only, so the iOS code, such as autosave's UIKit notifications, is compiled here.
+      # Xcode names the package's schemes itself, so the step prints them and builds the first.
+      - run: |
+          set -o pipefail
+          xcodebuild -list -json | tee "$RUNNER_TEMP/schemes.json"
+          scheme=$(jq -r '(.workspace // .project).schemes[0] // empty' "$RUNNER_TEMP/schemes.json")
+          test -n "$scheme"
+          xcodebuild build -scheme "$scheme" -destination 'generic/platform=iOS' -skipMacroValidation -quiet
+        shell: bash

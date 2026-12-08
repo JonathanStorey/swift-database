@@ -58,18 +58,18 @@ struct NoteEditor: View {
 
     var body: some View {
         Form { TextField("Title", text: $note.title) }
-            .onChange(of: note.title) { context.insert(note) }   // the list shows it as it is typed
             .toolbar {
-                Button("Save") { try? context.save(); dismiss() }
-                Button("Cancel", role: .cancel) { context.rollback(); dismiss() }
+                Button("Save") { context.insert(note); try? context.save(); dismiss() }
+                Button("Cancel", role: .cancel) { dismiss() }   // the edit was only ever a copy
             }
     }
 }
 ```
 
-A value is a struct, so an edit is a copy until `insert` hands it back to the context. The editor inserts on every
-change, and the list, reading the same context, shows the title as it is typed. `save()` writes every draft in one
-transaction, and `rollback()` drops them.
+A value is a struct, so an edit is a copy until `insert` hands it back to the context, and Cancel has nothing to undo.
+`insert` makes a draft that every view reading the context sees at once, `save()` writes every draft in one
+transaction, and `rollback()` drops them. The `mainContext` also saves on its own as the app stops being active, so no
+draft is lost to the app switcher.
 
 ## Coming from SwiftData
 
@@ -85,7 +85,7 @@ transaction, and `rollback()` drops them.
 | `context.fetch(FetchDescriptor(predicate:sortBy:))` | `context.fetch(Note.self, where:sortBy:offset:limit:)` |
 | `context.fetchCount(_:)` | `context.count(_:where:)` |
 | `note.title = "New"` on a model | `note.title = "New"`, then `context.insert(note)` |
-| autosave | `try context.save()` |
+| `isAutosaveEnabled` | `context.autosave`: `.whenInactive` for `mainContext`, `nil` for a context you make, or `.whenIdle(for:)` |
 | `@Relationship(deleteRule:inverse:)` | `@Reference` or `@References(deleteRule:)`, answered with `from:` |
 | `.deny` | check `folder.notes.isEmpty` before deleting, or `.deleteOrphans` for targets others may share |
 | `note.folder = folder` | `try context.insert(note, into: folder, at: \.notes)` |
@@ -221,6 +221,25 @@ Views share the database's `mainContext`, made on first use, as `ModelContainer.
 zone, its `zone`, which starts as the server's `defaultZone` and which the app sets, such as when a view moves to a
 shared zone. Its drafts in every zone stay until `save()` or `rollback()`. `Context(database, zone: "work")` makes
 another context, for drafts kept apart from the main one.
+
+A context saves only when the app calls `save()`, except as its `autosave` says. The `mainContext` saves
+`.whenInactive`: as the app stops being active, such as when a window loses focus or the app switcher opens on iOS and
+iPadOS, or when another app becomes active or the app quits on macOS. A context the app makes, such as one for an
+editor with a Cancel button, never saves on its own unless asked. That is quieter than SwiftData, which saves soon after
+each change, because every save here is a transaction a server sends. `.whenIdle(for:)` also saves after a pause in
+editing, and `nil` turns autosave off.
+
+```swift
+context.autosave = .whenIdle(for: .seconds(5))   // after five quiet seconds, and as the app stops being active
+
+WindowGroup { NoteList() }
+    .database(for: [Note.self], autosave: nil)    // the mainContext saves only when the app calls save()
+```
+
+`save()` and `rollback()` cancel a pending autosave. An autosave that fails keeps every draft and logs the error, and
+the next one tries again, so an app that must hear a failure calls `save()` itself. The context reads the system's own
+notifications rather than `scenePhase`, which misses the iOS app switcher and every case on macOS. Elsewhere, such as
+on Linux, `.whenInactive` never fires and `.whenIdle(for:)` saves only after the pause.
 
 On Apple platforms, `.database(for:)` opens the database once and puts its `mainContext` in the environment, as
 SwiftData's `modelContainer(for:)` does; `.database(for:server:)` does the same for a server, and `.database(_:)` takes
