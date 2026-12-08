@@ -590,19 +590,14 @@ extension Database {
 
 // In the class's own file, since `RecordsContext` is `Sendable`.
 extension Database.Context: RecordsContext {
-    /// Fetches at most `limit` values and counts the rest only when a full `limit` came back. SQLite counts what it
-    /// filters without decoding a value. A predicate it cannot run decodes every value to fetch any of them, and again
-    /// to count them, so then one fetch of them all gives both.
+    /// Fetches at most `limit` values, and counts them all only when a full `limit` came back.
     func fetch<T: Codable & Identifiable>(
         _ type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], limit: Int?, zone: (any Sendable)?
     ) throws(DatabaseError) -> (values: [T], count: Int) where T.ID: Codable & Sendable {
         let zone: Server.Zone = try self.zone(zone)
-        guard let limit, database.canFilter(by: predicate) else {
-            let values: [T] = try fetch(type, where: predicate, sortBy: sortBy, in: zone)
-            return (Array(values.prefix(limit ?? .max)), values.count)
-        }
         let values: [T] = try fetch(type, where: predicate, sortBy: sortBy, limit: limit, in: zone)
-        return (values, values.count < limit ? values.count : try count(type, where: predicate, in: zone))
+        guard let limit, values.count == limit else { return (values, values.count) }
+        return (values, try count(type, where: predicate, in: zone))
     }
 
     func insert<T: Codable & Identifiable>(_ value: T, zone: (any Sendable)?) throws(DatabaseError) where T.ID: Codable & Sendable {

@@ -293,16 +293,30 @@ let tagged: Int = try database.count(Note.self, where: #Predicate { $0.tags.cont
 ```
 
 A query returns exactly what Swift would: every value of the type decoded, then `filter`, `sorted(using:)`,
-`dropFirst(offset)` and `prefix(limit)`. SQLite is only a faster way to that answer. A predicate becomes a `JSONFilter`
-and then a `WHERE` clause, each descriptor's key path an `ORDER BY` term, and text compares through collations and
-functions that call Swift itself, so `"é"` and `"e\u{301}"` are equal, `localizedStandardContains(_:)` matches as it
-does in Swift, and `SortDescriptor(\.title)` sorts as Finder does.
+`dropFirst(offset)` and `prefix(limit)`. SQLite is only a faster way to that answer. The predicate's expressions become
+a `WHERE` clause, each read with its Swift type, each descriptor's key path an `ORDER BY` term, and text compares
+through collations and functions that call Swift itself, so `"é"` and `"e\u{301}"` are equal, `count` counts
+characters, `localizedStandardContains(_:)` matches as it does in Swift, and `SortDescriptor(\.title)` sorts as Finder
+does.
 
-SQLite runs a predicate made of stored properties compared with constants, `&&`, `||`, `!`, `contains` on a list or
-with a condition on its elements, and `String`'s `contains(_:)`, `starts(with:)` and `localizedStandardContains(_:)`
-with a constant. A predicate with anything else, such as a computed property, `count`, `isEmpty` or `??`, runs whole in
-Swift, which decodes every value of the type. Linux's Foundation has no localized comparators and no
-`localizedStandardContains(_:)` in a predicate, so there a sort by one always runs in Swift.
+SQLite runs:
+
+- stored properties, also through optional chaining and inside a list's elements, compared with constants or with
+  each other, and relationships by their targets' ids.
+- `&&`, `||`, `!`, `??` and the ternary, and arithmetic on integers and `Double`s.
+- `count` and `isEmpty` of text, lists, sets and relationships.
+- a list's `contains(_:)`, `contains(where:)` and `allSatisfy(_:)`, and a range's `contains(_:)`.
+- `String`'s `contains(_:)`, `starts(with:)` and `localizedStandardContains(_:)`.
+
+Anything else, such as a computed property, throws `unsupportedPredicate` naming it, as SwiftData does, rather than
+decode every value to run it in Swift. Fetch with what SQLite runs, then filter in Swift:
+
+```swift
+let overdue: [Note] = try context.fetch(Note.self, where: #Predicate { !$0.isDone }).filter(\.isOverdue)
+```
+
+A sort SQLite cannot express runs in Swift on the values the predicate accepts. Linux's Foundation has no localized
+comparators and no `localizedStandardContains(_:)` in a predicate, so there a sort by one always runs in Swift.
 
 ## The database
 
@@ -390,7 +404,8 @@ do { notes = try context.fetch(Note.self, where: predicate) } catch .predicate(l
 |---|---|
 | `table(code:message:)` | SQLite failed: the file could not open, the disk is full, the file is corrupt. `code` is SQLite's result code. |
 | `schema(_:)` | A registered type cannot be stored as declared, found as the database opens, or a context or batch cannot reference through a key path. |
-| `predicate(_:)` | `Predicate.evaluate` threw while a predicate ran in Swift. |
+| `predicate(_:)` | `Predicate.evaluate` threw while a predicate ran in Swift on a context's drafts. |
+| `unsupportedPredicate(_:)` | SQLite cannot run part of a predicate, named in the message, such as a computed property. |
 | `server(_:)` | The server failed, with its own error, such as a `CKError` or a `URLError`. |
 | `validation(_:)` | Values changed on their way through a server's entities, one line for each change. |
 | `closed` | A server's session was used after its database was released. |

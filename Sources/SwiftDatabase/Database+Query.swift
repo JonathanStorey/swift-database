@@ -28,8 +28,11 @@ extension Database {
     ///
     /// The answer is exactly what Swift gives by decoding every value of `type`, as `fetch(_:id:in:)` does with its
     /// relationships filled, then `filter`, `sorted(using:)`, `dropFirst(offset)` and `prefix(limit)`. SQLite is only a
-    /// faster way to it: a predicate or sort it cannot express, such as one on a computed property, runs in Swift.
-    /// Values that sort the same keep the order of their ids.
+    /// faster way to it: the predicate always runs there, and a sort it cannot express, such as one by a computed
+    /// property, runs in Swift on the values the predicate accepts. Values that sort the same keep the order of their ids.
+    ///
+    /// - Throws: `DatabaseError.unsupportedPredicate` when SQLite cannot run part of `predicate`, such as a computed
+    ///   property, rather than decode every value of `type` to run it in Swift.
     ///
     /// ```swift
     /// let recent: [Note] = try database.fetch(Note.self, where: #Predicate { $0.isPinned }, sortBy: [SortDescriptor(\.title)], limit: 20)
@@ -46,30 +49,26 @@ extension Database {
     ) throws(Error) -> [T] where T.ID: Codable & Sendable {
         let name: String = String(describing: type)
         var arguments: [(any Sendable)?] = []
-        let (condition, isFiltered) = self.condition(of: name, where: predicate, excluding: excluded, in: zone, arguments: &arguments)
+        let condition: String = try self.condition(of: name, where: predicate, excluding: excluded, in: zone, arguments: &arguments)
         // Every term must translate, or Swift sorts it all.
         let terms: [String?] = sortBy.map { $0.sql(on: #""values".value"#, schema: schemas[name]) }
         let isSorted: Bool = !terms.contains(nil)
-        let isExact: Bool = isFiltered && isSorted
         let order: String = (isSorted ? terms.compactMap(\.self) : []).map { $0 + ", " }.joined() + "id"
-        if isExact { arguments += [Int64(limit ?? -1), Int64(offset)] }
+        if isSorted { arguments += [Int64(limit ?? -1), Int64(offset)] }
         var values: [T] = []
-        for columns in try execute(#"SELECT id, value FROM "values" WHERE \#(condition) ORDER BY \#(order)\#(isExact ? " LIMIT ? OFFSET ?" : "")"#, arguments) {
+        for columns in try execute(#"SELECT id, value FROM "values" WHERE \#(condition) ORDER BY \#(order)\#(isSorted ? " LIMIT ? OFFSET ?" : "")"#, arguments) {
             guard let text = columns[0] as? String, let id = Snapshot.ID(text: text), let json = columns[1] as? String else { continue }
             let userInfo: [CodingUserInfoKey: any Sendable] = try referenceInfo(for: id)
             if let value: T = decode(type, from: resolvingAssets(in: Data(json.utf8), type: name), id: id, userInfo: userInfo) { values.append(value) }
         }
-        guard !isExact else { return values }
-        if !isFiltered, let predicate {
-            do { values = try values.filter { try predicate.evaluate($0) } } catch {
-                throw .predicate(error)
-            }
-        }
-        if !isSorted { values = values.sorted(using: sortBy) }
-        return Array(values.dropFirst(offset).prefix(limit ?? .max))
+        guard !isSorted else { return values }
+        return Array(values.sorted(using: sortBy).dropFirst(offset).prefix(limit ?? .max))
     }
 
-    /// How many values of `type` in `zone` `predicate` accepts, as `ModelContext.fetchCount(_:)`.
+    /// How many values of `type` in `zone` `predicate` accepts, as `ModelContext.fetchCount(_:)`, counted by SQLite
+    /// without decoding any.
+    ///
+    /// - Throws: `DatabaseError.unsupportedPredicate` when SQLite cannot run part of `predicate`.
     public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil, in zone: Server.Zone = Server.defaultZone) throws(Error) -> Int where T.ID: Codable & Sendable {
         try count(type, where: predicate, excluding: [], in: zone)
     }
@@ -77,27 +76,17 @@ extension Database {
     /// The count the public `count` returns, leaving out each value whose id is in `excluded`, as a context's drafts.
     func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?, excluding excluded: Set<Snapshot.ID>, in zone: Server.Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
         var arguments: [(any Sendable)?] = []
-        let (condition, isFiltered) = self.condition(of: String(describing: type), where: predicate, excluding: excluded, in: zone, arguments: &arguments)
-        guard isFiltered else {
-            return try fetch(type, where: predicate, sortBy: [], offset: 0, limit: nil, excluding: excluded, in: zone).count
-        }
+        let condition: String = try self.condition(of: String(describing: type), where: predicate, excluding: excluded, in: zone, arguments: &arguments)
         return try execute(#"SELECT count(*) FROM "values" WHERE \#(condition)"#, arguments).first?.first.flatMap { ($0 as? String).flatMap(Int.init) } ?? 0
     }
 
-    /// Whether SQLite runs all of `predicate` itself, so `fetch` reads only the values it returns and `count` reads
-    /// none. Otherwise both decode every value of `T` and run it in Swift. No predicate filters nothing, which it can.
-    func canFilter<T: Decodable>(by predicate: Predicate<T>?) -> Bool {
-        guard let predicate else { return true }
-        var arguments: [(any Sendable)?] = []
-        return JSONFilter(predicate)?.sql(on: #""values".value"#, schema: schemas[String(describing: T.self)], arguments: &arguments) != nil
-    }
-
     /// The SQL condition selecting the stored values of type `name` in `zone`, but not `excluded`, that `predicate`
-    /// accepts, binding its constants onto `arguments`, and whether it holds the whole predicate. Without it, it
-    /// selects every value of the type in the zone, and Swift filters them.
+    /// accepts, binding its constants onto `arguments`.
+    ///
+    /// - Throws: `.unsupportedPredicate` when SQLite cannot run part of `predicate`.
     private func condition<T: Decodable>(
         of name: String, where predicate: Predicate<T>?, excluding excluded: Set<Snapshot.ID>, in zone: Server.Zone, arguments: inout [(any Sendable)?]
-    ) -> (String, isFiltered: Bool) {
+    ) throws(Error) -> String {
         let (zoneCondition, zoneArguments) = Self.condition(for: zone)
         arguments += zoneArguments
         // The type is written out, not bound, so a partial index on one type, such as the references' own, applies.
@@ -106,13 +95,10 @@ extension Database {
             condition += " AND id NOT IN (SELECT value FROM json_each(?))"
             arguments.append(JSONRepresentation.array(excluded.map { .string($0.text) }).storedText)
         }
-        guard let predicate else { return (condition, true) }
-        var filterArguments: [(any Sendable)?] = []
-        guard let filter: String = JSONFilter(predicate)?.sql(on: #""values".value"#, schema: schemas[name], arguments: &filterArguments) else {
-            return (condition, false)
-        }
-        arguments += filterArguments
-        return (condition + " AND (\(filter))", true)
+        guard let predicate else { return condition }
+        let filter = try PredicateSQL(predicate, on: #""values".value"#, schema: schemas[name])
+        arguments += filter.arguments
+        return condition + " AND (\(filter.condition))"
     }
 
     /// What decoding the value `id` needs in `userInfo` to fill its `@Reference` and `@References` properties: every
@@ -184,13 +170,12 @@ extension JSONFilter {
             // A to-one relationship, read as its target's id, such as `note.folder?.id == id`, or as `nil` or not.
             if depth == 0, let first = path.first, let reference = schema?.reference(at: [first]) {
                 guard path.count == 1 else { return nil }
-                return switch (op, constant) {
-                case (.equal, .null): Self.sql(referencesOf: reference, where: .constant(true), arguments: &arguments).map { "NOT \($0)" }
-                case (.notEqual, .null): Self.sql(referencesOf: reference, where: .constant(true), arguments: &arguments)
-                case (.equal, _): Self.sql(referencesOf: reference, where: .comparison([], .equal, constant), arguments: &arguments)
-                case (.notEqual, _): Self.sql(referencesOf: reference, where: .comparison([], .equal, constant), arguments: &arguments).map { "NOT \($0)" }
-                default: nil
-                }
+                let filter: JSONFilter = constant == .null ? .constant(true) : .comparison([], .equal, constant)
+                guard op == .equal || op == .notEqual,
+                      let rows = Relationship.references(through: reference, where: { filter.sql(on: $0, schema: reference.element, depth: 1, arguments: &arguments) })
+                else { return nil }
+                // `== nil` holds no reference, and `!= id` holds none to `id`.
+                return (op == .equal) == (constant == .null) ? "NOT EXISTS (SELECT 1 \(rows))" : "EXISTS (SELECT 1 \(rows))"
             }
             guard let location: String = path.sqlLiteral else { return nil }
             // The SQL value at the path: an element of `json_each` is already one, other JSON is read with `->>`.
@@ -229,7 +214,9 @@ extension JSONFilter {
         case let .contains(path, filter):
             // A to-many relationship, such as `note.tags.contains { $0.id == id }`.
             if depth == 0, let first = path.first, let reference = schema?.reference(at: [first]) {
-                return path.count == 1 ? Self.sql(referencesOf: reference, where: filter, arguments: &arguments) : nil
+                guard path.count == 1 else { return nil }
+                return Relationship.references(through: reference, where: { filter.sql(on: $0, schema: reference.element, depth: 1, arguments: &arguments) })
+                    .map { "EXISTS (SELECT 1 \($0))" }
             }
             guard let location: String = path.sqlLiteral else { return nil }
             let element: String = "e\(depth)"
@@ -263,27 +250,28 @@ extension JSONFilter {
     }
 }
 
-extension JSONFilter {
-    /// An `EXISTS` over the `references` view: whether the stored value holds a reference through `reference` whose
-    /// other end's id `filter` accepts. Either end of a reference may be the holder, as on a property that is its own
-    /// other side.
+extension Relationship {
+    /// The rows of the `references` view, as `l`, that the stored value `"values".id` holds through the relationship
+    /// `reference` and whose other end's id meets `condition`, as `FROM "references" AS l WHERE …`, or `nil` when
+    /// `condition` has no SQL. Either end of a reference may be the holder, as on a property that is its own other
+    /// side, so `condition` is asked once for each, given the SQL that reads the other end's id.
     ///
     /// Each reference stores the holder's end with its keys sorted and the value's id as canonical JSON text in a
     /// string, so that end is rebuilt from the row's id and matched exactly, which the `values_source` and
     /// `values_target` indexes serve. The other end's id reads as `json_each` reads an element: a number or text as
     /// itself, an object as JSON.
-    fileprivate static func sql(referencesOf reference: (type: String, name: String, element: JSONSchema?), where filter: JSONFilter, arguments: inout [(any Sendable)?]) -> String? {
+    static func references<E: Error>(
+        through reference: (type: String, name: String, element: JSONSchema?), where condition: (_ otherID: String) throws(E) -> String?
+    ) throws(E) -> String? {
         // `|| ''` drops the JSON subtype `->` gives, so `json_quote` quotes the id's text rather than passing it on.
         let holder: String = #"json('{"id":' || json_quote(("values".id -> '$.id') || '') || "#
             + ",\"path\":\"\(reference.name)\",\"type\":\"\(reference.type)\"}".sqlLiteral + ")"
         var sides: [String] = []
         for (near, far) in [("source", "target"), ("target", "source")] {
-            guard let condition: String = filter.sql(on: "json_extract(l.\(far) ->> '$.id', '$')", schema: reference.element, depth: 1, arguments: &arguments) else {
-                return nil
-            }
+            guard let condition: String = try condition("json_extract(l.\(far) ->> '$.id', '$')") else { return nil }
             sides.append("(l.\(near) = \(holder) AND \(condition))")
         }
-        return "EXISTS (SELECT 1 FROM \"references\" AS l WHERE \(sides.joined(separator: " OR ")))"
+        return "FROM \"references\" AS l WHERE \(sides.joined(separator: " OR "))"
     }
 }
 
@@ -333,7 +321,7 @@ private extension SortDescriptor where Compared: Decodable {
     }
 }
 
-private extension JSONSchema {
+extension JSONSchema {
     /// The relationship whose storage the top-level key `path` names, such as `_tags`: its holder's type, its name, and
     /// the schema of one target's id. `nil` for any other path.
     func reference(at path: JSONRepresentation.Path) -> (type: String, name: String, element: JSONSchema?)? {
@@ -406,7 +394,7 @@ private extension JSONSchema {
     }
 }
 
-private extension JSONRepresentation.Path {
+extension JSONRepresentation.Path {
     /// The path as a quoted SQLite JSON path, such as `'$.rooms[0].name'`, or `nil` when a key holds `"`, which
     /// SQLite's paths cannot quote. A key of letters, digits and underscores is written bare, as an index's expression
     /// is.

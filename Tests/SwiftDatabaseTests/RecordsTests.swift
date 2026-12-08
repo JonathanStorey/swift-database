@@ -120,11 +120,9 @@ struct RecordsTests {
         #expect(records(in: context, zone: 5).isEmpty, "Logged, and shown as no values.")
     }
 
-    @Test func aPredicateSQLiteCannotRunLoadsAndCountsInOnePass() throws {
+    @Test func aCountedPredicateLoadsAndCountsInSQLite() throws {
         let context = try context(["a", "bb", "c", "dd", "e", "ff"])
         let short = #Predicate<Note> { $0.title.count == 1 }
-        #expect(!context.database.canFilter(by: short), "A computed property runs in Swift.")
-        #expect(context.database.canFilter(by: #Predicate<Note> { $0.title.contains("b") }))
         let first = records(in: context, where: short)
         #expect(first.map(\.title) == ["a", "c"])
         #expect(first.totalCount == 3)
@@ -134,10 +132,24 @@ struct RecordsTests {
         #expect(drafted.totalCount == 4)
     }
 
+    @Test func aPredicateSQLiteCannotRunShowsNothing() throws {
+        let context = try context()
+        let computed = #Predicate<Note> { $0.isShort }
+        #expect(throws: DatabaseError.self) { try context.count(Note.self, where: computed) }
+        let records = records(in: context, where: computed)
+        #expect(records.isEmpty, "Logged, and shown as no values.")
+        #expect(records.totalCount == 0)
+    }
+
     @Test func withoutAContextThereIsNothing() {
         let records = records(in: nil)
         #expect(records.isEmpty)
         #expect(records.totalCount == 0)
         records.insert(Note(id: "1", title: "a"))
     }
+}
+
+private extension Note {
+    /// Computed, so SQLite cannot read it.
+    var isShort: Bool { title.count == 1 }
 }
