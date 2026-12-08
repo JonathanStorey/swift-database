@@ -271,9 +271,10 @@ try context.delete(folder)                             // and its notes, which c
 ```
 
 A view showing one value's references reads them with `@Referenced`, afresh from the context each time, so a tag added
-anywhere shows at once. `$tags` inserts and removes them through the context, and its `remove(atOffsets:)` and
-`move(fromOffsets:toOffset:)` fit `onDelete` and `onMove`. A reference's place is when it was added, so a move adds
-every tag from the first one that moves again, in its new order.
+anywhere shows at once. A list's `$tags` inserts and removes them through the context, and its `remove(atOffsets:)`
+and `move(fromOffsets:toOffset:)` fit `onDelete` and `onMove`. A reference's place is when it was added, so a move adds
+every tag from the first one that moves again, in its new order. A `@Reference` such as `folder` has no operations: the
+context changes it, and the view shows the change at once.
 
 ```swift
 struct NoteDetail: View {

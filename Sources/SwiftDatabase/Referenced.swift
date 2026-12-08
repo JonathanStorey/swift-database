@@ -30,10 +30,11 @@ public import SwiftUI
 /// A `@References` property reads as every value it points at, in the order the references were added, and a
 /// `@Reference` property as the value it points at, or `nil`. A value that was deleted is left out.
 ///
-/// The values are read-only. `$tags` inserts and removes references through the context as drafts, as
-/// `Context.insert(_:into:at:)` and `Context.remove(_:from:at:)` do, so inserting a folder replaces the old one, and a
-/// new note gets its draft with its first reference. A reference's place is when it was added, so `move` adds every
-/// target from the first one that moves again, in its new order.
+/// The values are read-only. A list's `$tags` inserts, removes and moves references through the context as drafts, as
+/// `Context.insert(_:into:at:)` and `Context.remove(_:from:at:)` do, so a new note gets its draft with its first
+/// reference. A reference's place is when it was added, so `move` adds every target from the first one that moves
+/// again, in its new order. A `@Reference` property has no operations: the context changes it, as
+/// `context.insert(folder, into: note, at: \.folder)`, and the view shows the change at once.
 ///
 /// The references are read afresh rather than from the value given, so a reference added anywhere, by this view,
 /// another view or another device, shows at once. They are read from the zone the value was fetched from, or from the
@@ -52,7 +53,7 @@ public struct Referenced<Value>: DynamicProperty {
         read(context)
     }
 
-    /// The property wrapper itself, which inserts, removes and moves references through the context.
+    /// The property wrapper itself, which inserts, removes and moves a list's references through the context.
     public var projectedValue: Self {
         self
     }
@@ -68,8 +69,9 @@ public struct Referenced<Value>: DynamicProperty {
     public init<Root: Codable & Identifiable, Target: Codable & Identifiable>(
         _ root: Root, at keyPath: KeyPath<Root, Reference<Target>?>
     ) where Value == Target?, Root.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-        // The newest, as the property reads it, should two devices each have set it.
-        self.init(root, at: keyPath, reading: \.last, writing: { $0.map { [$0] } ?? [] })
+        // The newest, as the property reads it, should two devices each have set it. Only a list has operations, so
+        // nothing writes through it.
+        self.init(root, at: keyPath, reading: \.last, writing: { _ in [] })
     }
 
     /// The property at `keyPath` of `root`, read as `Value` from its targets, in order, by `reading`, and written by
@@ -99,34 +101,21 @@ public struct Referenced<Value>: DynamicProperty {
     }
 }
 
-extension Referenced {
+// A list's operations. A `@Reference` property has none: its value is read-only, and the context changes it.
+extension Referenced where Value: RangeReplaceableCollection, Value.Element: Identifiable {
     /// Adds a reference to `target` after the others, as `Context.insert(_:into:at:)` does, or leaves it in its place
     /// when it is already there.
-    public func insert<Target>(_ target: Target) throws(DatabaseError) where Value == [Target] {
+    public func insert(_ target: Value.Element) throws(DatabaseError) {
         guard let context else { return }
-        try write(context, [target], true)
-    }
-
-    /// Points the property at `target`, replacing what it pointed at, as `Context.insert(_:into:at:)` does.
-    public func insert<Target>(_ target: Target) throws(DatabaseError) where Value == Target? {
-        guard let context else { return }
-        try write(context, target, true)
+        try write(context, Value([target]), true)
     }
 
     /// Removes the reference to `target`, as `Context.remove(_:from:at:)` does. Both values stay.
-    public func remove<Target>(_ target: Target) throws(DatabaseError) where Value == [Target] {
+    public func remove(_ target: Value.Element) throws(DatabaseError) {
         guard let context else { return }
-        try write(context, [target], false)
+        try write(context, Value([target]), false)
     }
 
-    /// Removes the reference to `target`, so the property points at nothing, as `Context.remove(_:from:at:)` does.
-    public func remove<Target>(_ target: Target) throws(DatabaseError) where Value == Target? {
-        guard let context else { return }
-        try write(context, target, false)
-    }
-}
-
-extension Referenced where Value: RangeReplaceableCollection, Value.Element: Identifiable {
     /// Removes the references to the values at `offsets`, as `remove(_:)` removes each, for `onDelete`.
     public func remove(atOffsets offsets: IndexSet) throws(DatabaseError) {
         guard let context else { return }
