@@ -3,49 +3,52 @@ public import Foundation
 public import SwiftUI
 #endif
 
-/// The values a `@Referenced` list points at, as `FetchedRecords` is for `@Records`: read-only, in the order their
-/// references were added, and able to change those references through the context they came from.
-///
-/// ```swift
-/// @Referenced private var tags: [Tag]
-///
-/// List {
-///     ForEach($tags) { tag in Text(tag.name) }
-///         .onDelete { try? $tags.remove(atOffsets: $0) }
-/// }
-/// Button("Add tag") { $tags.append(Tag(name: "New")) }
-/// ```
-///
-/// Its values are what the context had when the view's body read them, drafts included, leaving out any deleted one.
-/// Each change edits a copy of the list and gives the context the difference, which it makes as drafts, as
-/// `Context.insert(_:into:at:)` and `Context.remove(_:from:at:)` make them, and the next read shows. A value appears
-/// once, since a value holds one reference to each target, and keeps its place: a reference's place is when it was
-/// added, and that one timestamp orders both sides of a many-to-many relationship, so there is no `move`.
-public struct ReferencedRecords<Value: Identifiable>: RandomAccessCollection where Value.ID: Decodable {
-    /// The values, in the order their references were added.
-    let elements: [Value]
-    /// The context the values came from and each change goes to, or `nil` when no `database` modifier put one in the
-    /// environment, as in a preview without one.
-    private let context: (any RecordsContext)?
-    /// The references `elements` were read from, which each change goes to.
-    private let references: References<Value>
+extension References {
+    /// The values a `@Referenced` list points at, its `$`, as ``Records/Collection`` is for `@Records`: read-only, in
+    /// the order their references were added, and able to change those references through the context they came from.
+    /// Where `References<Tag>` holds the tags' ids, its `Collection` holds the tags themselves.
+    ///
+    /// ```swift
+    /// @Referenced private var tags: [Tag]
+    ///
+    /// List {
+    ///     ForEach($tags) { tag in Text(tag.name) }
+    ///         .onDelete { try? $tags.remove(atOffsets: $0) }
+    /// }
+    /// Button("Add tag") { $tags.append(Tag(name: "New")) }
+    /// ```
+    ///
+    /// Its values are what the context had when the view's body read them, drafts included, leaving out any deleted one.
+    /// Each change edits a copy of the list and gives the context the difference, which it makes as drafts, as
+    /// `Context.insert(_:into:at:)` and `Context.remove(_:from:at:)` make them, and the next read shows. A value appears
+    /// once, since a value holds one reference to each target, and keeps its place: a reference's place is when it was
+    /// added, and that one timestamp orders both sides of a many-to-many relationship, so there is no `move`.
+    public struct Collection: RandomAccessCollection {
+        /// The values, in the order their references were added.
+        let elements: [Target]
+        /// The context the values came from and each change goes to, or `nil` when no `database` modifier put one in the
+        /// environment, as in a preview without one.
+        private let context: (any RecordsContext)?
+        /// The references `elements` were read from, which each change goes to.
+        private let references: References<Target>
 
-    /// `elements`, read from `references` through `context`.
-    init(_ elements: [Value], context: (any RecordsContext)?, references: References<Value>) {
-        self.elements = elements
-        self.context = context
-        self.references = references
+        /// `elements`, read from `references` through `context`.
+        init(_ elements: [Target], context: (any RecordsContext)?, references: References<Target>) {
+            self.elements = elements
+            self.context = context
+            self.references = references
+        }
+
+        public var startIndex: Int { elements.startIndex }
+
+        public var endIndex: Int { elements.endIndex }
+
+        public subscript(position: Int) -> Target { elements[position] }
     }
-
-    public var startIndex: Int { elements.startIndex }
-
-    public var endIndex: Int { elements.endIndex }
-
-    public subscript(position: Int) -> Value { elements[position] }
 }
 
 // Codable values only, which the context reads and writes. `ReferencedValue` can only promise `Identifiable`.
-extension ReferencedRecords where Value: Codable, Value.ID: Codable & Sendable {
+extension References.Collection where Target: Codable, Target.ID: Codable & Sendable {
     /// Adds a reference to `value` after the others, as `Context.insert(_:into:at:)` does, and returns `true`, or
     /// returns `false` when it adds nothing: when `value` is already here, where it stays, since a value holds one
     /// reference to each target, as `Set.insert(_:)` reports a member it already has, or when the context refuses it,
@@ -56,29 +59,29 @@ extension ReferencedRecords where Value: Codable, Value.ID: Codable & Sendable {
     /// if !$tags.append(tag) { showAlreadyTagged = true }
     /// ```
     @MainActor @discardableResult
-    public func append(_ value: Value) -> Bool {
+    public func append(_ value: Target) -> Bool {
         guard let context, !contains(where: { $0.id == value.id }) else { return false }
         do { try change(to: elements + [value]) } catch {
-            context.log("@Referenced could not append \(Value.self) \(value.id) to \(references.source?.name ?? "?"): \(error)")
+            context.log("@Referenced could not append \(Target.self) \(value.id) to \(references.source?.name ?? "?"): \(error)")
             return false
         }
         return true
     }
 
     /// Removes the reference to `value`, as `Context.remove(_:from:at:)` does. Both values stay.
-    @MainActor public func remove(_ value: Value) throws(DatabaseError) {
+    @MainActor public func remove(_ value: Target) throws(DatabaseError) {
         try change(to: elements.filter { $0.id != value.id })
     }
 
     /// Removes the references to the values at `offsets`, as `remove(_:)` removes each, for `onDelete`.
     @MainActor public func remove(atOffsets offsets: IndexSet) throws(DatabaseError) {
-        var edited: [Value] = elements
+        var edited: [Target] = elements
         edited.removeSubranges(RangeSet(offsets, within: edited))
         try change(to: edited)
     }
 
     /// Changes the references so that the list reads `edited`, as one difference matching values by id.
-    @MainActor private func change(to edited: [Value]) throws(DatabaseError) {
+    @MainActor private func change(to edited: [Target]) throws(DatabaseError) {
         try context?.apply(edited.difference(from: elements) { $0.id == $1.id }, to: references)
     }
 }
@@ -108,7 +111,7 @@ extension ReferencedRecords where Value: Codable, Value.ID: Codable & Sendable {
 /// ```
 ///
 /// A `@References` property reads as an array of every value it points at, in the order the references were added,
-/// and `$tags` is a ``ReferencedRecords`` that appends and removes them. A `@Reference` property reads as the
+/// and `$tags` is a ``References/Collection`` that appends and removes them. A `@Reference` property reads as the
 /// value it points at, or `nil`, and `$folder` is a `Binding`: setting a value points the property at it, replacing
 /// the old one, and setting `nil` removes the reference. A value that was deleted is left out. Either way a change is
 /// the difference between the old and new value, which the context makes as drafts, as `Context.insert(_:into:at:)`
@@ -137,7 +140,7 @@ where Value.Element: Codable & Identifiable, Value.Element.ID: Codable & Sendabl
         read(targets)
     }
 
-    /// The values the property points at, changed through the context: a ``ReferencedRecords`` for a list, or a
+    /// The values the property points at, changed through the context: a ``References/Collection`` for a list, or a
     /// `Binding` for one.
     public var projectedValue: Value.Projection {
         project(targets, context, references)
@@ -148,7 +151,7 @@ where Value.Element: Codable & Identifiable, Value.Element.ID: Codable & Sendabl
     public init<Target>(_ references: References<Target>) where Value == [Target] {
         self.references = references
         read = { $0 }
-        project = { ReferencedRecords($0, context: $1, references: $2) }
+        project = { References.Collection($0, context: $1, references: $2) }
     }
 
     /// The value a `@Reference` property points at, or `nil`, read and changed through `reference`, as the property
@@ -177,7 +180,7 @@ where Value.Element: Codable & Identifiable, Value.Element.ID: Codable & Sendabl
 }
 
 /// A value a `@Referenced` property reads, changed one element at a time, which names what its `$` gives: an array of
-/// a `@References` property's targets gives a ``ReferencedRecords``, and the optional target of a `@Reference`
+/// a `@References` property's targets gives a ``References/Collection``, and the optional target of a `@Reference`
 /// property a `Binding`.
 public protocol ReferencedValue: DiffableByElement {
     /// What a `@Referenced` property reading this value gives as `$`.
@@ -186,7 +189,7 @@ public protocol ReferencedValue: DiffableByElement {
 
 // Identifiable alone, since a conformance cannot depend on `Sendable`. Only `Referenced`'s initializers make one.
 extension Array: ReferencedValue where Element: Identifiable, Element.ID: Decodable {
-    public typealias Projection = ReferencedRecords<Element>
+    public typealias Projection = References<Element>.Collection
 }
 
 extension Optional: ReferencedValue where Wrapped: Identifiable {

@@ -3,114 +3,6 @@ public import Foundation
 public import SwiftUI
 #endif
 
-/// The values a `@Records` property fetches, as `FetchedResults` is for `@FetchRequest`: read-only, in `sortBy` order,
-/// and able to change them through the context they came from.
-///
-/// ```swift
-/// @Records(where: #Predicate { !$0.isArchived }, sortBy: [SortDescriptor(\.title)], batchSize: 50) private var notes: [Note]
-///
-/// List {
-///     ForEach($notes) { note in
-///         Text(note.title)
-///             .onAppear { if note.id == $notes.last?.id { $notes.loadMore() } }
-///     }
-///     .onDelete { try? $notes.delete(atOffsets: $0) }
-/// }
-/// Button("New") { $notes.insert(Note()) }
-/// ```
-///
-/// Its values are what the context had when the view's body read them, drafts included. Each change goes to the
-/// context as a draft, which the next read shows, wherever `sortBy` puts it.
-///
-/// With a `batchSize`, the values load a batch at a time, for a list that loads more as it scrolls. They are always
-/// the first values in order, so the rows already shown keep their places as `loadMore()` adds a batch, and a value
-/// inserted or deleted elsewhere shifts the rest by one rather than across a batch. Every read fetches them all again
-/// and counts them all, so its cost grows with the batches loaded. The view keeps how many are loaded, so a new
-/// predicate, such as a new search, keeps them: give the view a new identity with `.id(search)` to start again from
-/// one batch.
-public struct FetchedRecords<Value: Codable & Identifiable>: RandomAccessCollection where Value.ID: Codable & Sendable {
-    /// The values loaded, in order.
-    let elements: [Value]
-    /// How many values there are, loaded or not, as `Context.count(_:where:)` counts them, so that `count` below it
-    /// means `loadMore()` shows more. Without a `batchSize`, every value is loaded, so it is `count`.
-    ///
-    /// ```swift
-    /// if $notes.count < $notes.totalCount { ProgressView() }
-    /// ```
-    public let totalCount: Int
-    /// How many batches are loaded, at least 1.
-    private let batches: Int
-    /// The context the values came from and each change goes to, or `nil` when no `database` modifier put one in the
-    /// environment, as in a preview without one.
-    private let context: (any RecordsContext)?
-    /// The zone the values are in, or `nil` for the context's own `zone`.
-    private let zone: (any Sendable)?
-    /// Asks the view to load this many batches.
-    private let load: @MainActor (Int) -> Void
-
-    /// The first `batches` batches of `batchSize` values of `Value` in `zone` that `predicate` accepts, sorted by
-    /// `sortBy`, as `context` has them, or every one of them without a batch size.
-    ///
-    /// A fetch that fails, such as one whose predicate SQLite cannot run, is logged and shows no values, as SwiftData's
-    /// `@Query` does.
-    @MainActor init(
-        where predicate: Predicate<Value>?, sortBy: [SortDescriptor<Value>], batchSize: Int?, zone: (any Sendable)?, batches: Int,
-        context: (any RecordsContext)?, load: @escaping @MainActor (Int) -> Void
-    ) {
-        let batches: Int = Swift.max(batches, 1)
-        self.batches = batches
-        self.context = context
-        self.zone = zone
-        self.load = load
-        // A batch holds at least one value, so a size below 1 reads as 1.
-        var shown: Int = .max
-        if let batchSize { shown = Swift.max(batchSize, 1) * batches }
-        var elements: [Value] = []
-        var total: Int = 0
-        if let context {
-            do {
-                (elements, total) = try context.fetch(Value.self, where: predicate, sortBy: sortBy, limit: shown == .max ? nil : shown, zone: zone)
-            } catch {
-                context.log("@Records could not fetch \(Value.self): \(error)")
-            }
-        }
-        self.elements = elements
-        // Never below what loaded, should another task's save land between the fetch and the count.
-        totalCount = Swift.max(total, elements.count)
-    }
-
-    public var startIndex: Int { elements.startIndex }
-
-    public var endIndex: Int { elements.endIndex }
-
-    public subscript(position: Int) -> Value { elements[position] }
-
-    /// Loads one more batch, or does nothing once every value is loaded, so a last row that appears again loads nothing.
-    @MainActor public func loadMore() {
-        if count < totalCount { load(batches + 1) }
-    }
-
-    /// Drafts `value` in the context, in this list's zone, as `Context.insert(_:)` does. It shows wherever `sortBy`
-    /// puts it, which may be past the values loaded.
-    @MainActor public func insert(_ value: Value) {
-        do { try context?.insert(value, zone: zone) } catch {
-            context?.log("@Records could not insert \(Value.self): \(error)")
-        }
-    }
-
-    /// Deletes `value` from this list's zone, following each delete rule, as `Context.delete(_:)` does.
-    @MainActor public func delete(_ value: Value) throws(DatabaseError) {
-        try context?.delete(Value.self, id: value.id, zone: zone)
-    }
-
-    /// Deletes the values at `offsets`, as `delete(_:)` deletes each, for `onDelete`.
-    @MainActor public func delete(atOffsets offsets: IndexSet) throws(DatabaseError) {
-        for value in offsets.map({ elements[$0] }) {
-            try delete(value)
-        }
-    }
-}
-
 /// A context `@Records` and `@Referenced` read and change without knowing its server: `@Records` gives each zone as
 /// `any Sendable`, `nil` for the context's own `zone` or a zone the context checks is its server's, and `@Referenced`
 /// gives a property's ``References``, which keep the value they belong to and the zone it was fetched from.
@@ -142,7 +34,7 @@ public struct FetchedRecords<Value: Codable & Identifiable>: RandomAccessCollect
 /// init(search: String) { _matches = Records(where: #Predicate { $0.title.contains(search) }) }
 /// ```
 ///
-/// The values are read-only. `$notes` is a ``FetchedRecords`` that inserts, deletes and loads more through the
+/// The values are read-only. `$notes` is a ``Records/Collection`` that inserts, deletes and loads more through the
 /// context. It keeps no copy: the body runs again exactly when a draft, the database or the context's `zone` changes,
 /// which is when a fetch must run anyway. So read `notes` or `$notes` once in a body, since each read fetches.
 ///
@@ -165,9 +57,9 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
     }
 
     /// The values loaded, with what it takes to change them and load more.
-    public var projectedValue: FetchedRecords<Value> {
+    public var projectedValue: Collection {
         let batches: State<Int> = _batches
-        return FetchedRecords(where: predicate, sortBy: sortBy, batchSize: batchSize, zone: zone, batches: batches.wrappedValue, context: context) { batches.wrappedValue = $0 }
+        return Collection(where: predicate, sortBy: sortBy, batchSize: batchSize, zone: zone, batches: batches.wrappedValue, context: context) { batches.wrappedValue = $0 }
     }
 
     /// The values of `Value` in the context's `zone` that `predicate` accepts, sorted by `sortBy`, loaded `batchSize`
@@ -189,6 +81,117 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
         self.batchSize = batchSize
         // Boxed as itself, so a `nil` zone, such as `String?.none`, stays the server's default zone.
         self.zone = .some(zone as any Sendable)
+    }
+}
+
+extension Records {
+    /// The values a `@Records` property fetches, as `FetchedResults` is for `@FetchRequest`, and its `$`: read-only, in
+    /// `sortBy` order, and able to change them through the context they came from.
+    ///
+    /// ```swift
+    /// @Records(where: #Predicate { !$0.isArchived }, sortBy: [SortDescriptor(\.title)], batchSize: 50) private var notes: [Note]
+    ///
+    /// List {
+    ///     ForEach($notes) { note in
+    ///         Text(note.title)
+    ///             .onAppear { if note.id == $notes.last?.id { $notes.loadMore() } }
+    ///     }
+    ///     .onDelete { try? $notes.delete(atOffsets: $0) }
+    /// }
+    /// Button("New") { $notes.insert(Note()) }
+    /// ```
+    ///
+    /// Its values are what the context had when the view's body read them, drafts included. Each change goes to the
+    /// context as a draft, which the next read shows, wherever `sortBy` puts it.
+    ///
+    /// With a `batchSize`, the values load a batch at a time, for a list that loads more as it scrolls. They are always
+    /// the first values in order, so the rows already shown keep their places as `loadMore()` adds a batch, and a value
+    /// inserted or deleted elsewhere shifts the rest by one rather than across a batch. Every read fetches them all
+    /// again and counts them all, so its cost grows with the batches loaded. The view keeps how many are loaded, so a
+    /// new predicate, such as a new search, keeps them: give the view a new identity with `.id(search)` to start again
+    /// from one batch.
+    public struct Collection: RandomAccessCollection {
+        /// The values loaded, in order.
+        let elements: [Value]
+        /// How many values there are, loaded or not, as `Context.count(_:where:)` counts them, so that `count` below it
+        /// means `loadMore()` shows more. Without a `batchSize`, every value is loaded, so it is `count`.
+        ///
+        /// ```swift
+        /// if $notes.count < $notes.totalCount { ProgressView() }
+        /// ```
+        public let totalCount: Int
+        /// How many batches are loaded, at least 1.
+        private let batches: Int
+        /// The context the values came from and each change goes to, or `nil` when no `database` modifier put one in
+        /// the environment, as in a preview without one.
+        private let context: (any RecordsContext)?
+        /// The zone the values are in, or `nil` for the context's own `zone`.
+        private let zone: (any Sendable)?
+        /// Asks the view to load this many batches.
+        private let load: @MainActor (Int) -> Void
+
+        /// The first `batches` batches of `batchSize` values of `Value` in `zone` that `predicate` accepts, sorted by
+        /// `sortBy`, as `context` has them, or every one of them without a batch size.
+        ///
+        /// A fetch that fails, such as one whose predicate SQLite cannot run, is logged and shows no values, as
+        /// SwiftData's `@Query` does.
+        @MainActor init(
+            where predicate: Predicate<Value>?, sortBy: [SortDescriptor<Value>], batchSize: Int?, zone: (any Sendable)?, batches: Int,
+            context: (any RecordsContext)?, load: @escaping @MainActor (Int) -> Void
+        ) {
+            let batches: Int = Swift.max(batches, 1)
+            self.batches = batches
+            self.context = context
+            self.zone = zone
+            self.load = load
+            // A batch holds at least one value, so a size below 1 reads as 1.
+            var shown: Int = .max
+            if let batchSize { shown = Swift.max(batchSize, 1) * batches }
+            var elements: [Value] = []
+            var total: Int = 0
+            if let context {
+                do {
+                    (elements, total) = try context.fetch(Value.self, where: predicate, sortBy: sortBy, limit: shown == .max ? nil : shown, zone: zone)
+                } catch {
+                    context.log("@Records could not fetch \(Value.self): \(error)")
+                }
+            }
+            self.elements = elements
+            // Never below what loaded, should another task's save land between the fetch and the count.
+            totalCount = Swift.max(total, elements.count)
+        }
+
+        public var startIndex: Int { elements.startIndex }
+
+        public var endIndex: Int { elements.endIndex }
+
+        public subscript(position: Int) -> Value { elements[position] }
+
+        /// Loads one more batch, or does nothing once every value is loaded, so a last row that appears again loads
+        /// nothing.
+        @MainActor public func loadMore() {
+            if count < totalCount { load(batches + 1) }
+        }
+
+        /// Drafts `value` in the context, in this list's zone, as `Context.insert(_:)` does. It shows wherever `sortBy`
+        /// puts it, which may be past the values loaded.
+        @MainActor public func insert(_ value: Value) {
+            do { try context?.insert(value, zone: zone) } catch {
+                context?.log("@Records could not insert \(Value.self): \(error)")
+            }
+        }
+
+        /// Deletes `value` from this list's zone, following each delete rule, as `Context.delete(_:)` does.
+        @MainActor public func delete(_ value: Value) throws(DatabaseError) {
+            try context?.delete(Value.self, id: value.id, zone: zone)
+        }
+
+        /// Deletes the values at `offsets`, as `delete(_:)` deletes each, for `onDelete`.
+        @MainActor public func delete(atOffsets offsets: IndexSet) throws(DatabaseError) {
+            for value in offsets.map({ elements[$0] }) {
+                try delete(value)
+            }
+        }
     }
 }
 

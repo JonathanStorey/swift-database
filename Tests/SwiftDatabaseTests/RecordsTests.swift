@@ -1,8 +1,10 @@
+// `Records` is a SwiftUI property wrapper, so its collection is tested where SwiftUI is, in the macOS job.
+#if canImport(SwiftUI)
 import Foundation
 @testable import SwiftDatabase
 import Testing
 
-/// The collection behind `@Records`: the values a context has, loaded a page at a time, changed through the context.
+/// `Records.Collection`, behind `@Records`: the values a context has, loaded a page at a time, changed through the context.
 @MainActor
 struct RecordsTests {
     typealias Folder = ReferenceTests.Folder
@@ -21,8 +23,8 @@ struct RecordsTests {
     func records(
         in context: (any RecordsContext)?, where predicate: Predicate<Note>? = nil, batchSize: Int? = 2, batches: Int = 1,
         zone: (any Sendable)? = nil, loaded: ((Int) -> Void)? = nil
-    ) -> FetchedRecords<Note> {
-        FetchedRecords(where: predicate, sortBy: [SortDescriptor(\.title)], batchSize: batchSize, zone: zone, batches: batches, context: context) { loaded?($0) }
+    ) -> Records<Note>.Collection {
+        Records.Collection(where: predicate, sortBy: [SortDescriptor(\.title)], batchSize: batchSize, zone: zone, batches: batches, context: context) { loaded?($0) }
     }
 
     @Test func eachBatchAddsToTheValuesBefore() throws {
@@ -97,7 +99,7 @@ struct RecordsTests {
         let context = LocalDatabase.Context(try LocalDatabase(for: [ReferenceTests.Note.self, ReferenceTests.Tag.self, Folder.self], file: nil))
         try context.insert(ReferenceTests.Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
         try context.save()
-        let folders = FetchedRecords<Folder>(where: nil, sortBy: [], batchSize: nil, zone: nil, batches: 1, context: context) { _ in }
+        let folders = Records<Folder>.Collection(where: nil, sortBy: [], batchSize: nil, zone: nil, batches: 1, context: context) { _ in }
         try folders.delete(atOffsets: [0])
         #expect(try context.fetch(ReferenceTests.Note.self, id: "n1") == nil, "Its notes cascade.")
     }
@@ -153,3 +155,4 @@ private extension Note {
     /// Computed, so SQLite cannot read it.
     var isShort: Bool { title.count == 1 }
 }
+#endif

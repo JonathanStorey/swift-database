@@ -32,8 +32,8 @@ struct ReferencedTests {
     }
 
     /// The tags of `note` as `$tags` gives them, read and changed through `context`, as `@Referenced` makes them.
-    func records(of note: Note, in context: LocalDatabase.Context?) throws -> ReferencedRecords<Tag> {
-        ReferencedRecords(try context?.fetch(note.tags) ?? [], context: context, references: note.tags)
+    func records(of note: Note, in context: LocalDatabase.Context?) throws -> References<Tag>.Collection {
+        References<Tag>.Collection(try context?.fetch(note.tags) ?? [], context: context, references: note.tags)
     }
 
     @Test func aListsRecordsChangeItsReferencesAsDrafts() throws {
@@ -52,7 +52,7 @@ struct ReferencedTests {
 
     @Test func anAppendTheContextRefusesAddsNothing() throws {
         let (context, note) = try context()
-        let refusing = ReferencedRecords<Tag>([], context: context, references: References(note, at: \Note.id))
+        let refusing = References<Tag>.Collection([], context: context, references: References(note, at: \Note.id))
         #expect(!refusing.append(Tag(id: 4)), "Note.id is no reference, so the context refuses it, which is logged.")
         #expect(try context.fetch(Tag.self, id: 4) == nil, "Nothing is drafted.")
     }
