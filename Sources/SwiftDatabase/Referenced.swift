@@ -26,13 +26,14 @@ public struct ReferencedRecords<Value: Identifiable>: RandomAccessCollection {
     /// The context the values came from and each change goes to, or `nil` when no `database` modifier put one in the
     /// environment, as in a preview without one.
     private let context: (any RecordsContext)?
-    /// Adds the reference to a value, or removes it, through a context.
-    private let change: @MainActor (_ context: any RecordsContext, _ value: Value, _ isAdded: Bool) throws(DatabaseError) -> Void
+    /// Adds the reference to a value, or removes it, through a context, and says whether it added one that was not
+    /// there already.
+    private let change: @MainActor (_ context: any RecordsContext, _ value: Value, _ isAdded: Bool) throws(DatabaseError) -> Bool
 
     /// `elements`, which `change` adds to or removes from through `context`.
     init(
         _ elements: [Value], context: (any RecordsContext)?,
-        change: @escaping @MainActor (_ context: any RecordsContext, _ value: Value, _ isAdded: Bool) throws(DatabaseError) -> Void
+        change: @escaping @MainActor (_ context: any RecordsContext, _ value: Value, _ isAdded: Bool) throws(DatabaseError) -> Bool
     ) {
         self.elements = elements
         self.context = context
@@ -45,18 +46,23 @@ public struct ReferencedRecords<Value: Identifiable>: RandomAccessCollection {
 
     public subscript(position: Int) -> Value { elements[position] }
 
-    /// Adds a reference to `value` after the others, as `Context.insert(_:into:at:)` does, or leaves it in its place
-    /// when it is already here, since a value holds one reference to each target. A value the context has none of is
-    /// inserted with it.
-    @MainActor public func append(_ value: Value) throws(DatabaseError) {
-        guard let context else { return }
-        try change(context, value, true)
+    /// Adds a reference to `value` after the others, as `Context.insert(_:into:at:)` does, and returns `true`, or
+    /// returns `false` when it is already here, where it stays, since a value holds one reference to each target, as
+    /// `Set.insert(_:)` reports a member it already has. A value the context has none of is inserted with it.
+    ///
+    /// ```swift
+    /// if try !$tags.append(tag) { showAlreadyTagged = true }
+    /// ```
+    @MainActor @discardableResult
+    public func append(_ value: Value) throws(DatabaseError) -> Bool {
+        guard let context else { return false }
+        return try change(context, value, true)
     }
 
     /// Removes the reference to `value`, as `Context.remove(_:from:at:)` does. Both values stay.
     @MainActor public func remove(_ value: Value) throws(DatabaseError) {
         guard let context else { return }
-        try change(context, value, false)
+        _ = try change(context, value, false)
     }
 
     /// Removes the references to the values at `offsets`, as `remove(_:)` removes each, for `onDelete`.
@@ -77,8 +83,8 @@ public struct ReferencedRecords<Value: Identifiable>: RandomAccessCollection {
         var moved: [Value] = elements.indices.filter { !source.contains($0) }.map { elements[$0] }
         moved.insert(contentsOf: source.map { elements[$0] }, at: destination - source.count(in: 0..<destination))
         guard let start: Int = moved.indices.first(where: { moved[$0].id != elements[$0].id }) else { return }
-        for value in moved[start...] { try change(context, value, false) }
-        for value in moved[start...] { try change(context, value, true) }
+        for value in moved[start...] { _ = try change(context, value, false) }
+        for value in moved[start...] { _ = try change(context, value, true) }
     }
 }
 
@@ -156,7 +162,7 @@ public struct Referenced<Value: ReferencedValue>: DynamicProperty {
                 guard let context else { return }
                 do {
                     // Inserting replaces what it pointed at, so only `nil` removes.
-                    if let target { try change(context, target, true) } else if let old = targets.last { try change(context, old, false) }
+                    if let target { _ = try change(context, target, true) } else if let old = targets.last { _ = try change(context, old, false) }
                 } catch {
                     context.log("@Referenced could not set \(Root.self).\(keyPath.referenceName ?? "?"): \(error)")
                 }
@@ -170,7 +176,7 @@ public struct Referenced<Value: ReferencedValue>: DynamicProperty {
         _ root: Root, at keyPath: PartialKeyPath<Root>, reading: @escaping ([Target]) -> Value,
         projecting: @escaping @MainActor (
             _ targets: [Target], _ context: (any RecordsContext)?,
-            _ change: @escaping @MainActor (_ context: any RecordsContext, _ target: Target, _ isAdded: Bool) throws(DatabaseError) -> Void
+            _ change: @escaping @MainActor (_ context: any RecordsContext, _ target: Target, _ isAdded: Bool) throws(DatabaseError) -> Bool
         ) -> Value.Projection
     ) where Root.ID: Codable & Sendable, Target.ID: Codable & Sendable {
         // The zone the value was fetched from, which even a `@Reference` holding nothing keeps. A value made in code
@@ -186,11 +192,11 @@ public struct Referenced<Value: ReferencedValue>: DynamicProperty {
         read = { context in reading(fetch(context)) }
         project = { context in
             projecting(fetch(context), context) { context, target, isAdded throws(DatabaseError) in
-                if isAdded {
-                    try context.insert(target, into: root, at: keyPath, zone: zone)
-                } else {
+                guard isAdded else {
                     try context.remove(target, from: root, at: keyPath, zone: zone)
+                    return false
                 }
+                return try context.insert(target, into: root, at: keyPath, zone: zone)
             }
         }
     }

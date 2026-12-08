@@ -127,10 +127,11 @@ public struct FetchedRecords<Value: Codable & Identifiable>: RandomAccessCollect
     func fetch<Root: Codable & Identifiable, Target: Codable & Identifiable>(
         _ type: Target.Type, at keyPath: PartialKeyPath<Root>, of root: Root, zone: JSONRepresentation?
     ) throws(DatabaseError) -> [Target] where Root.ID: Codable & Sendable, Target.ID: Codable & Sendable
-    /// As `Context.insert(_:into:at:)`.
+    /// As `Context.insert(_:into:at:)`, saying whether the reference was not there already.
+    @discardableResult
     func insert<Root: Codable & Identifiable, Target: Codable & Identifiable>(
         _ target: Target, into root: Root, at keyPath: PartialKeyPath<Root>, zone: JSONRepresentation?
-    ) throws(DatabaseError) where Root.ID: Codable & Sendable, Target.ID: Codable & Sendable
+    ) throws(DatabaseError) -> Bool where Root.ID: Codable & Sendable, Target.ID: Codable & Sendable
     /// As `Context.remove(_:from:at:)`.
     func remove<Root: Codable & Identifiable, Target: Codable & Identifiable>(
         _ target: Target, from root: Root, at keyPath: PartialKeyPath<Root>, zone: JSONRepresentation?

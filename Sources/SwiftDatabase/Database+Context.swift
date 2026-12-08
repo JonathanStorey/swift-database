@@ -473,17 +473,19 @@ extension Database {
             return values
         }
 
-        /// Adds `target` to the relationship at `keyPath` of `source` in `zone`, as the public overloads describe.
+        /// Adds `target` to the relationship at `keyPath` of `source` in `zone`, as the public overloads describe, and
+        /// says whether it was not there already.
+        @discardableResult
         private func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, into source: Source, at keyPath: PartialKeyPath<Source>, in zone: Server.Zone
-        ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+        ) throws(Error) -> Bool where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             let sourceID = Snapshot.ID(Source.self, id: source.id, zone: zone)
             let found = try Database.reference(from: sourceID, at: keyPath.referenceName,
                                                to: Snapshot.ID(Target.self, id: target.id, zone: zone), following: relationships)
             if try fetch(Source.self, id: source.id, in: zone) == nil { insert(source, in: zone) }
             if try fetch(Target.self, id: target.id, in: zone) == nil { insert(target, in: zone) }
             // Added already, so it keeps its timestamp and its place.
-            guard try !references(of: sourceID).contains(where: { $0.id == found.reference.id }) else { return }
+            guard try !references(of: sourceID).contains(where: { $0.id == found.reference.id }) else { return false }
             // Each side holding one value lets go of the one it held, such as the note's old folder.
             for end in found.replacing {
                 for old in try references(of: end.value) where old.source == end.path || old.target == end.path {
@@ -491,6 +493,7 @@ extension Database {
                 }
             }
             insert(found.reference, in: zone)
+            return true
         }
 
         /// Removes `target` from the relationship at `keyPath` of `source` in `zone`, as the public overloads describe.
@@ -636,9 +639,10 @@ extension Database.Context: RecordsContext {
         return targets
     }
 
+    @discardableResult
     func insert<Root: Codable & Identifiable, Target: Codable & Identifiable>(
         _ target: Target, into root: Root, at keyPath: PartialKeyPath<Root>, zone: JSONRepresentation?
-    ) throws(DatabaseError) where Root.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+    ) throws(DatabaseError) -> Bool where Root.ID: Codable & Sendable, Target.ID: Codable & Sendable {
         try insert(target, into: root, at: keyPath, in: zone.flatMap { try? $0.decode(Server.Zone.self) } ?? self.zone)
     }
 
