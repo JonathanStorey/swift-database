@@ -43,7 +43,7 @@ extension Connection {
     /// The `SWIFT` collation compares text as Swift's `String` does, so `"é"` written as one scalar equals `"e"` with a
     /// combining accent, as it does in a `Predicate`. No index uses it. Each `JSONFilter.StringMethod` is a function of
     /// its name, such as `contains(value ->> '$.title', 'ab')`, which tests text with the method itself and is `0` for
-    /// anything else.
+    /// anything else, and `character_count` counts text's characters as `String.count` does.
     func configure() throws(DatabaseError) {
         try execute("PRAGMA journal_mode = WAL")
         try execute("PRAGMA synchronous = NORMAL")
@@ -105,6 +105,15 @@ extension Connection {
             }, nil, nil, nil)
             guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
         }
+        // `String.count`, which counts characters, where SQLite's `length()` counts scalars. `NULL` for anything else.
+        let code: Int32 = sqlite3_create_function_v2(handle, "character_count", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, arguments in
+            guard let arguments, sqlite3_value_type(arguments[0]) == SQLITE_TEXT, let bytes = sqlite3_value_text(arguments[0]) else {
+                return sqlite3_result_null(context)
+            }
+            let string: String = String(decoding: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_value_bytes(arguments[0]))), as: UTF8.self)
+            sqlite3_result_int64(context, Int64(string.count))
+        }, nil, nil, nil)
+        guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
         try execute(#"CREATE TABLE IF NOT EXISTS "values" (id TEXT PRIMARY KEY, value TEXT, patch TEXT, tag BLOB, error BLOB) STRICT, WITHOUT ROWID"#)
         try execute(#"CREATE INDEX IF NOT EXISTS values_type ON "values" (id ->> '$.type')"#)
         try execute(#"CREATE INDEX IF NOT EXISTS values_zone ON "values" (id -> '$.zone')"#)

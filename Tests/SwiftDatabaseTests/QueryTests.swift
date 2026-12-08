@@ -11,7 +11,7 @@ private struct Item: Codable, Identifiable {
         case low, high
     }
 
-    struct Place: Codable {
+    struct Place: Codable, Equatable {
         var city: String
         var isOpen: Bool
     }
@@ -342,10 +342,52 @@ struct QueryAgreementTests {
         [SortDescriptor(\.titleLength)],
     ]
 
+    /// What only a predicate's own expressions say: `count` and `isEmpty`, `??`, optional chaining into a method, two
+    /// properties compared, arithmetic, the ternary, `allSatisfy`, ranges, an element test reading the value holding
+    /// the list, a constant list holding `nil`, and a whole struct compared by its JSON.
+    private static let expressions: [Predicate<Item>] = {
+        let subtitles: [String?] = [nil, "A"]
+        let place = Item.Place(city: "Austin", isOpen: true)
+        return [
+            #Predicate { $0.title.isEmpty },
+            #Predicate { !$0.labels.isEmpty },
+            #Predicate { $0.labels.count >= 2 },
+            #Predicate { $0.title.count == 1 },
+            #Predicate { $0.stops.count == 0 },
+            #Predicate { ($0.subtitle ?? "") == "" },
+            #Predicate { ($0.subtitle ?? "A") < "B" },
+            #Predicate { ($0.address?.city ?? "none") == "none" },
+            #Predicate { $0.subtitle?.isEmpty == true },
+            #Predicate { $0.subtitle?.contains("A") == true },
+            #Predicate { $0.title == $0.place.city },
+            #Predicate { $0.title != $0.place.city },
+            #Predicate { $0.rank < $0.labels.count },
+            #Predicate { $0.labels.count * 2 + 1 > 3 },
+            #Predicate { $0.labels.count - $0.stops.count == 0 },
+            #Predicate { $0.score * 2 > 0.5 },
+            #Predicate { -$0.score < 0 },
+            #Predicate { $0.rank / 2 == 1 },
+            #Predicate { $0.rank % 3 == 0 },
+            #Predicate { $0.isPinned ? $0.rank > 0 : $0.title == "A" },
+            #Predicate { ($0.isPinned ? $0.title : $0.place.city) == "Austin" },
+            #Predicate { $0.stops.allSatisfy { $0.isOpen } },
+            #Predicate { $0.labels.allSatisfy { $0 != "A" } },
+            #Predicate { (1...42).contains($0.rank) },
+            #Predicate { (0..<2).contains($0.rank) },
+            #Predicate { ("A"..."a").contains($0.title) },
+            #Predicate { item in item.stops.contains { $0.city == item.title } },
+            #Predicate { $0.labels.contains($0.title) },
+            #Predicate { subtitles.contains($0.subtitle) },
+            #Predicate { $0.title.contains($0.place.city) },
+            #Predicate { $0.place == place },
+            #Predicate { $0.address == place },
+        ]
+    }()
+
     @Test func everyQueryMatchesSwift() throws {
         let database = try LocalDatabase(for: [Item.self], file: nil)
         try database.transaction { $0.insert(FilterSQLTests.items) }
-        let predicates: [Predicate<Item>?] = [nil, #Predicate { $0.titleLength > 1 }] + FilterSQLTests.predicates
+        let predicates: [Predicate<Item>?] = [nil] + FilterSQLTests.predicates + Self.expressions
         for predicate in predicates {
             let filtered: [Item] = try FilterSQLTests.items.filter { try predicate?.evaluate($0) ?? true }
             #expect(try database.count(Item.self, where: predicate, in: nil) == filtered.count)
@@ -353,10 +395,20 @@ struct QueryAgreementTests {
                 for (offset, limit) in [(0, nil), (2, 3)] as [(Int, Int?)] {
                     let expected: [UUID] = Array(filtered.sorted(using: sort).dropFirst(offset).prefix(limit ?? .max)).map(\.id)
                     let found: [UUID] = try database.fetch(Item.self, where: predicate, sortBy: sort, offset: offset, limit: limit, in: nil).map(\.id)
-                    #expect(found == expected, "\(predicate.flatMap(JSONFilter.init).map(String.init(describing:)) ?? "all") sorted by \(sort.map(\.keyPath)) from \(offset)")
+                    #expect(found == expected, "\(predicate.map { String(describing: $0.expression) } ?? "all") sorted by \(sort.map(\.keyPath)) from \(offset)")
                 }
             }
         }
+    }
+
+    @Test func whatSQLiteCannotRunThrowsNamingIt() throws {
+        let database = try LocalDatabase(for: [Item.self], file: nil)
+        try database.transaction { $0.insert(FilterSQLTests.items) }
+        let computed = try #require(#expect(throws: DatabaseError.self) { try database.fetch(Item.self, where: #Predicate { $0.titleLength > 1 }, in: nil) })
+        guard case .unsupportedPredicate(let message) = computed else { Issue.record("\(computed)"); return }
+        #expect(message == "A Predicate<Item> reads a computed Int of Item, which SQLite cannot run.")
+        let subscripted = try #require(#expect(throws: DatabaseError.self) { try database.count(Item.self, where: #Predicate { $0.labels[0] == "A" }, in: nil) })
+        #expect(subscripted.localizedDescription == "A Predicate<Item> uses CollectionIndexSubscript, which SQLite cannot run.")
     }
 
     @Test func aRelationshipPredicateReadsTheReferences() throws {
@@ -375,13 +427,21 @@ struct QueryAgreementTests {
             #Predicate { $0.folder == nil },
             #Predicate { $0.folder != nil },
             #Predicate { $0.related.contains { related in related.id == other } },
+            #Predicate { $0.tags.isEmpty },
+            #Predicate { !$0.related.isEmpty },
+            #Predicate { $0.tags.count >= 2 },
+            #Predicate { $0.tags.count == $0.related.count },
+            #Predicate { $0.tags.allSatisfy { tag in tag.id > one } },
+            #Predicate { $0.folder?.id == first && $0.tags.contains { tag in tag.id == two } },
         ]
         let notes: [Note] = try ["n1", "n2"].compactMap { try database.fetch(Note.self, id: $0) }
         for predicate in predicates {
-            let filter = try #require(JSONFilter(predicate), "Every one runs in SQL.")
             let expected: [String] = try notes.filter { try predicate.evaluate($0) }.map(\.id)
-            #expect(try database.fetch(Note.self, where: predicate, in: nil).map(\.id) == expected, "\(filter)")
+            #expect(try database.fetch(Note.self, where: predicate, in: nil).map(\.id) == expected, "\(predicate.expression)")
+            #expect(try database.count(Note.self, where: predicate, in: nil) == expected.count, "\(predicate.expression)")
         }
+        let firstTag = #Predicate<Note> { $0.tags.first?.id == two }
+        #expect(throws: DatabaseError.self, "A relationship has no order SQL reads.") { try database.fetch(Note.self, where: firstTag, in: nil) }
         let tagged = #Predicate<Tag> { $0.notes.contains { tagged in tagged.id == note } }
         #expect(try database.fetch(Tag.self, where: tagged, in: nil).map(\.id) == [1, 2], "From the answering side.")
     }

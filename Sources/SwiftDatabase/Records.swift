@@ -25,10 +25,9 @@ public import SwiftUI
 /// With a `batchSize`, the values load a batch at a time, for a list that loads more as it scrolls. They are always
 /// the first values in order, so the rows already shown keep their places as `loadMore()` adds a batch, and a value
 /// inserted or deleted elsewhere shifts the rest by one rather than across a batch. Every read fetches them all again
-/// and counts them all, so its cost grows with the batches loaded. A predicate SQLite cannot run, such as one on a
-/// computed property, decodes every value of `Value` to fetch any of them, so that read fetches them all once and
-/// counts what it fetched. The view keeps how many are loaded, so a new predicate, such as a new search, keeps them:
-/// give the view a new identity with `.id(search)` to start again from one batch.
+/// and counts them all, so its cost grows with the batches loaded. The view keeps how many are loaded, so a new
+/// predicate, such as a new search, keeps them: give the view a new identity with `.id(search)` to start again from
+/// one batch.
 public struct FetchedRecords<Value: Codable & Identifiable>: RandomAccessCollection where Value.ID: Codable & Sendable {
     /// The values loaded, in order.
     let elements: [Value]
@@ -52,8 +51,8 @@ public struct FetchedRecords<Value: Codable & Identifiable>: RandomAccessCollect
     /// The first `batches` batches of `batchSize` values of `Value` in `zone` that `predicate` accepts, sorted by
     /// `sortBy`, as `context` has them, or every one of them without a batch size.
     ///
-    /// A fetch that fails, such as one whose predicate throws as it runs in Swift, is logged and shows no values, as
-    /// SwiftData's `@Query` does.
+    /// A fetch that fails, such as one whose predicate SQLite cannot run, is logged and shows no values, as SwiftData's
+    /// `@Query` does.
     @MainActor init(
         where predicate: Predicate<Value>?, sortBy: [SortDescriptor<Value>], batchSize: Int?, zone: (any Sendable)?, batches: Int,
         context: (any RecordsContext)?, load: @escaping @MainActor (Int) -> Void

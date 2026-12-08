@@ -145,8 +145,17 @@ public enum DatabaseError: Error {
     /// pair or two types with one name, or a key path a context cannot reference through, such as one that is not a
     /// `@Reference` or `@References` pointing at the target's type.
     case schema(String)
-    /// `Predicate.evaluate` threw while a predicate ran in Swift, such as one reading past the end of an array.
+    /// `Predicate.evaluate` threw while a predicate ran in Swift on a context's drafts, such as one reading past the end
+    /// of an array.
     case predicate(any Error)
+    /// SQLite cannot run part of a predicate exactly as Swift does, such as a computed property or a method, which the
+    /// message names, as SwiftData's `unsupportedPredicate`. A query never decodes every value to run it in Swift:
+    /// fetch with the parts SQLite runs, then filter in Swift.
+    ///
+    /// ```swift
+    /// let overdue: [Note] = try context.fetch(Note.self, where: #Predicate { !$0.isDone }).filter(\.isOverdue)
+    /// ```
+    case unsupportedPredicate(String)
     /// The server failed, with its error as it threw it, such as a `CKError`, a `URLError` or a `CancellationError`.
     case server(any Error)
     /// Values changed on their way through the server's entities, one line for each change, such as
@@ -163,7 +172,7 @@ extension DatabaseError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .table(let code, let message): "SQLite error \(code): \(message)"
-        case .schema(let message): message
+        case .schema(let message), .unsupportedPredicate(let message): message
         case .predicate(let error), .server(let error): error.localizedDescription
         case .validation(let lines): lines.joined(separator: "\n")
         case .closed: "The database was released."

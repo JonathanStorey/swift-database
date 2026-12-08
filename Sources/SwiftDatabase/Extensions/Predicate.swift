@@ -1,0 +1,570 @@
+import Foundation
+import Versioning
+
+/// A Foundation `Predicate` as an SQLite condition on stored JSON, read expression by expression with each one's Swift
+/// type, so SQLite selects exactly the values `Predicate.evaluate` accepts, or the translation throws.
+///
+/// SQLite runs:
+/// - stored properties of the value or of a list's element, through optional chaining, with a key `fetch` fills when
+///   it is missing read as `fetch` fills it, and constants that encode as JSON.
+/// - `==` and `!=` on any values, text as `String`'s `==` says and anything else by its JSON, except sets, whose JSON
+///   has no order.
+/// - `<`, `<=`, `>`, `>=` and a range's `contains` on numbers, `Date`s and text, which SQLite orders as Swift does.
+/// - `&&`, `||`, `!`, `??` and the ternary.
+/// - `+`, `-`, `*` and `-x` on integers and `Double`s, and `/` and `%` on integers, as Swift computes them wherever Swift
+///   would not trap.
+/// - `count` and `isEmpty` of text, a stored list or set, or a relationship.
+/// - a stored list's `contains(_:)`, `contains(where:)` and `allSatisfy(_:)`, and a constant list's `contains(_:)`.
+/// - `String`'s `contains(_:)`, `starts(with:)` and `localizedStandardContains(_:)`, through SQL functions that call
+///   them, as `Connection.configure()` registers them.
+/// - a relationship compared with `nil`, or by its target's `id`, and its elements tested by their `id`.
+///
+/// Anything else throws `DatabaseError.unsupportedPredicate` naming it, such as a computed property or a method.
+struct PredicateSQL {
+    /// The condition: `1` or `0`, never `NULL`, so `NOT` is always its opposite.
+    private(set) var condition: String = ""
+    /// The constants `condition` binds, in order.
+    private(set) var arguments: [(any Sendable)?] = []
+    /// The predicate's input type, such as `Note`, which each error names.
+    private let input: Any.Type
+    /// Where each variable's value is.
+    fileprivate var scopes: [PredicateExpressions.VariableID: Scope] = [:]
+    /// How many lists' elements are open, naming the next one's `e<depth>`.
+    fileprivate var depth: Int = 0
+
+    /// `predicate` as a condition on the JSON `document` holds, such as the `value` column, whose type's schema is
+    /// `schema`.
+    ///
+    /// - Throws: `.unsupportedPredicate` naming the first part SQLite cannot run as Swift does.
+    init<Input: Decodable>(_ predicate: Predicate<Input>, on document: String, schema: JSONSchema?) throws(DatabaseError) {
+        input = Input.self
+        /// The path of what `keyPath` reads on a value of `root`, opened from the metatype the closure below holds.
+        func path<Root: Decodable>(_ keyPath: AnyKeyPath, on root: Root.Type) -> JSONRepresentation.Path? {
+            (keyPath as? PartialKeyPath<Root>).flatMap { JSONRepresentation.Path(keyPath: $0) }
+        }
+        let root: any Decodable.Type = Input.self
+        scopes[predicate.variable.key] = Scope(path: { path($0, on: root) }, prefix: [], document: document, schema: schema)
+        condition = try condition(of: predicate.expression)
+    }
+}
+
+extension PredicateSQL {
+    /// Where a variable's value is in SQL.
+    fileprivate struct Scope {
+        /// The path in the input's JSON of what a key path from the variable's value reads, or `nil` for a computed one.
+        let path: (AnyKeyPath) -> JSONRepresentation.Path?
+        /// The path of the variable's value in the input's JSON, which each read within it drops, such as `$.stops[0]`
+        /// for an element of `stops`.
+        let prefix: JSONRepresentation.Path
+        /// The SQL holding the variable's value: the row's JSON, or an element `json_each` reads.
+        let document: String
+        /// The schema of the variable's value, for the keys `fetch` fills and the relationships.
+        let schema: JSONSchema?
+    }
+
+    /// A stored value an expression reads: the variable it starts from, and the key path from that variable's value.
+    fileprivate typealias Read = (variable: PredicateExpressions.VariableID, keyPath: AnyKeyPath)
+
+    /// `expression`'s value as SQL, which an operator can take as its operand without parentheses: a value, a call, or
+    /// a parenthesized expression.
+    fileprivate mutating func sql(_ expression: Any) throws(DatabaseError) -> String {
+        guard let expression = expression as? any SQLExpression else { throw unsupported(expression) }
+        return try expression.sql(in: &self)
+    }
+
+    /// The stored value `expression` reads, or `nil` when it reads none, such as a constant or a comparison.
+    fileprivate mutating func read(_ expression: Any) -> Read? {
+        (expression as? any SQLExpression)?.read(in: &self)
+    }
+
+    /// `expression`, a `Bool`, as a condition: `1` or `0`, never `NULL`. A stored `Bool` is true when it holds `true`.
+    fileprivate mutating func condition(of expression: Any) throws(DatabaseError) -> String {
+        if let read = read(expression) { return "(\(try sql(of: read)) IS 1)" }
+        return try sql(expression)
+    }
+
+    /// Where `read`'s value is stored: its variable's scope, and its path within the variable's value.
+    fileprivate func stored(_ read: Read) throws(DatabaseError) -> (scope: Scope, path: JSONRepresentation.Path) {
+        guard let scope = scopes[read.variable], let path = scope.path(read.keyPath), path.starts(with: scope.prefix) else {
+            throw unsupported(because: "reads a computed \(type(of: read.keyPath).valueType) of \(type(of: read.keyPath).rootType)")
+        }
+        return (scope, JSONRepresentation.Path(path.dropFirst(scope.prefix.count)))
+    }
+
+    /// The relationship `read` names, a `@Reference` or `@References` property of the value itself, or `nil` when it
+    /// reads any other value.
+    fileprivate func relationship(_ read: Read) throws(DatabaseError) -> (type: String, name: String, element: JSONSchema?)? {
+        let (scope, path) = try stored(read)
+        guard let first = path.first, let reference = scope.schema?.reference(at: [first]) else { return nil }
+        guard path.count == 1 else { throw unsupported(because: "reads past the id of the relationship \(reference.type).\(reference.name)") }
+        return reference
+    }
+
+    /// The SQL value of the stored value `read`, with a key `fetch` fills when it is missing read as `fetch` fills it.
+    fileprivate func sql(of read: Read) throws(DatabaseError) -> String {
+        if let reference = try relationship(read) {
+            throw unsupported(because: "reads the relationship \(reference.type).\(reference.name) other than by comparing or testing its ids, or counting them")
+        }
+        let (scope, path) = try stored(read)
+        guard let location: String = path.sqlLiteral else { throw unsupported(because: "reads a key holding \"") }
+        let value: String = path.isEmpty ? scope.document : "\(scope.document) ->> \(location)"
+        guard let missing: String = scope.schema?.missingValue(at: path) else { return value }
+        return "COALESCE(\(value), \(missing))"
+    }
+
+    /// `json` as a constant: `NULL`, or a placeholder binding an integer, a number or text, and a list or object as its
+    /// JSON text.
+    fileprivate mutating func bind(_ json: JSONRepresentation) throws(DatabaseError) -> String {
+        switch json {
+        case .null:
+            return "NULL"
+        case .bool(let condition):
+            arguments.append(Int64(condition ? 1 : 0))
+        case .number(let text):
+            // An integer binds exactly, since a `Double` rounds past 2^53.
+            if let integer = Int64(text) { arguments.append(integer) } else if let number = Double(text) { arguments.append(number) } else {
+                throw unsupported(because: "uses the number \(text), which SQLite cannot hold")
+            }
+        case .string(let text):
+            arguments.append(text)
+        case .array, .object:
+            arguments.append(json.storedText)
+            return "json(?)"
+        }
+        return "?"
+    }
+
+    /// Whether `lhs` and `rhs`, both of `type`, are equal, or are not without `isEqual`: text as `String`'s `==` says, a
+    /// relationship by its target's id, and anything else by its JSON.
+    fileprivate mutating func equality(_ lhs: Any, _ rhs: Any, of type: Any.Type, isEqual: Bool) throws(DatabaseError) -> String {
+        for (side, other) in [(lhs, rhs), (rhs, lhs)] {
+            guard let read = read(side), let reference = try relationship(read) else { continue }
+            let isNil: Bool = (other as? any SQLConstant)?.json == .null
+            // Built for each end the holder can be, so `other` binds once for each.
+            guard let rows = try Relationship.references(through: reference, where: { (otherID) throws(DatabaseError) in
+                isNil ? "1" : "\(otherID) IS \(try sql(other))"
+            }) else { throw unsupported(because: "compares the relationship \(reference.type).\(reference.name)") }
+            // `== nil` holds no reference, and `!= id` holds none to `id`.
+            return isEqual == isNil ? "(NOT EXISTS (SELECT 1 \(rows)))" : "EXISTS (SELECT 1 \(rows))"
+        }
+        guard !(Self.unwrapped(type) is any UnorderedCollection.Type) else {
+            throw unsupported(because: "compares \(type) values, whose JSON lists their elements in no set order")
+        }
+        return "(\(try sql(lhs)) \(isEqual ? "IS" : "IS NOT") \(try sql(rhs))\(Self.collation(type)))"
+    }
+
+    /// `lhs` and `rhs`, numbers of `type`, combined by `symbol`: as integers for an integer type, and in floating point
+    /// for a `Double`, so `2.0`, stored as `2`, stays a `Double`.
+    fileprivate mutating func arithmetic(_ lhs: Any, _ symbol: String, _ rhs: Any, of type: Any.Type) throws(DatabaseError) -> String {
+        if type is any BinaryInteger.Type { return "(\(try sql(lhs)) \(symbol) \(try sql(rhs)))" }
+        // Only a `Double`, since SQLite computes in 64 bits, and a `Float` rounds each step to 32.
+        guard type == Double.self, symbol != "/", symbol != "%" else {
+            throw unsupported(because: "does arithmetic on \(type) values, which SQLite cannot do exactly as Swift does")
+        }
+        return "(CAST(\(try sql(lhs)) AS REAL) \(symbol) CAST(\(try sql(rhs)) AS REAL))"
+    }
+
+    /// Whether some element of the stored list `sequence`, of type `list`, or with `all` every one, meets `test`, which
+    /// reads the element as `variable`.
+    fileprivate mutating func elements(
+        of sequence: Any, _ list: Any.Type, as variable: PredicateExpressions.VariableID, meet test: Any, all: Bool
+    ) throws(DatabaseError) -> String {
+        /// The key path to a collection's first element, which every placeholder holds, to find where elements are stored.
+        func firstElement<List: RandomAccessCollection>(of list: List.Type) -> AnyKeyPath { \List.first! }
+        guard let read = read(sequence), let ordered = list as? any RandomAccessCollection.Type,
+              let first = read.keyPath.appending(path: firstElement(of: ordered)) else {
+            throw unsupported(because: "tests the elements of a \(list) that is not a stored list")
+        }
+        let (scope, path) = try stored(read)
+        let prefix: JSONRepresentation.Path = scope.prefix + path + [.index(0)]
+        let parent: (AnyKeyPath) -> JSONRepresentation.Path? = scope.path
+        let elementPath: (AnyKeyPath) -> JSONRepresentation.Path? = { first.appending(path: $0).flatMap(parent) }
+        if let reference = try relationship(read) {
+            guard let rows = try Relationship.references(through: reference, where: { (otherID) throws(DatabaseError) in
+                scopes[variable] = Scope(path: elementPath, prefix: prefix, document: otherID, schema: reference.element)
+                let met: String = try condition(of: test)
+                return all ? "(NOT \(met))" : met
+            }) else { throw unsupported(because: "tests the relationship \(reference.type).\(reference.name)") }
+            return all ? "(NOT EXISTS (SELECT 1 \(rows)))" : "EXISTS (SELECT 1 \(rows))"
+        }
+        let elements: String = try sql(of: read)
+        let alias: String = "e\(depth)"
+        depth += 1
+        defer { depth -= 1 }
+        let schema: JSONSchema? = switch scope.schema?.schema(at: path)?.unwrapped {
+        case .array(let items)?, .set(let items)?: items
+        default: nil
+        }
+        scopes[variable] = Scope(path: elementPath, prefix: prefix, document: "\(alias).value", schema: schema)
+        let met: String = try condition(of: test)
+        return all
+            ? "(NOT EXISTS (SELECT 1 FROM json_each(\(elements)) AS \(alias) WHERE NOT \(met)))"
+            : "EXISTS (SELECT 1 FROM json_each(\(elements)) AS \(alias) WHERE \(met))"
+    }
+
+    /// Throws unless SQLite orders values of `type` as Swift's `<` does: numbers by value, `Date`s by time, and text
+    /// with the `SWIFT` collation.
+    fileprivate func requireOrder(of type: Any.Type) throws(DatabaseError) {
+        let type: Any.Type = Self.unwrapped(type)
+        guard type is any BinaryInteger.Type || type is any BinaryFloatingPoint.Type || type == Date.self || type == String.self else {
+            throw unsupported(because: "orders \(type) values, which SQLite cannot order as their < does")
+        }
+    }
+
+    /// ` COLLATE SWIFT` for text, which then compares as `String` does, and nothing for anything else.
+    fileprivate static func collation(_ type: Any.Type) -> String {
+        unwrapped(type) == String.self ? " COLLATE SWIFT" : ""
+    }
+
+    /// The type an `Optional` of any depth wraps, or `type` itself.
+    fileprivate static func unwrapped(_ type: Any.Type) -> Any.Type {
+        (type as? any OptionalType.Type).map { unwrapped($0.wrappedType) } ?? type
+    }
+
+    /// The error for a predicate that uses `expression`, named by its type, such as `CollectionIndexSubscript`.
+    fileprivate func unsupported(_ expression: Any) -> DatabaseError {
+        unsupported(because: "uses \(String(describing: type(of: expression)).prefix { $0 != "<" })")
+    }
+
+    /// The error for a predicate that does what `reason` says.
+    fileprivate func unsupported(because reason: String) -> DatabaseError {
+        .unsupportedPredicate("A Predicate<\(input)> \(reason), which SQLite cannot run.")
+    }
+}
+
+// MARK: - Expressions
+
+/// A part of a Foundation predicate that SQLite can run.
+private protocol SQLExpression {
+    /// The stored value this reads, or `nil` when it reads none.
+    func read(in query: inout PredicateSQL) -> PredicateSQL.Read?
+    /// This expression's value as SQL, binding its constants onto `query`'s arguments.
+    func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String
+}
+
+extension SQLExpression {
+    func read(in query: inout PredicateSQL) -> PredicateSQL.Read? { nil }
+
+    /// The stored value this reads.
+    func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        guard let read = read(in: &query) else { throw query.unsupported(self) }
+        return try query.sql(of: read)
+    }
+}
+
+/// A constant, whose JSON a list's `contains` and a comparison with `nil` read.
+private protocol SQLConstant {
+    /// The constant as JSON, or `nil` when it does not encode.
+    var json: JSONRepresentation? { get }
+}
+
+/// A type whose `count` and `isEmpty` SQLite reads: text by its characters, a stored list or set by its JSON array, and
+/// a relationship by its references.
+private protocol Counted {
+    static var countKeyPath: AnyKeyPath { get }
+    static var isEmptyKeyPath: AnyKeyPath { get }
+}
+
+extension String: Counted {
+    fileprivate static var countKeyPath: AnyKeyPath { \String.count }
+    fileprivate static var isEmptyKeyPath: AnyKeyPath { \String.isEmpty }
+}
+
+extension Array: Counted {
+    fileprivate static var countKeyPath: AnyKeyPath { \Self.count }
+    fileprivate static var isEmptyKeyPath: AnyKeyPath { \Self.isEmpty }
+}
+
+extension Set: Counted {
+    fileprivate static var countKeyPath: AnyKeyPath { \Self.count }
+    fileprivate static var isEmptyKeyPath: AnyKeyPath { \Self.isEmpty }
+}
+
+extension References: Counted {
+    fileprivate static var countKeyPath: AnyKeyPath { \Self.count }
+    fileprivate static var isEmptyKeyPath: AnyKeyPath { \Self.isEmpty }
+}
+
+/// A collection whose JSON lists its elements in no set order, so two equal ones can differ as text.
+private protocol UnorderedCollection {}
+
+extension Set: UnorderedCollection {}
+
+/// An `Optional`, so the type it wraps can be read from its metatype.
+private protocol OptionalType {
+    static var wrappedType: Any.Type { get }
+}
+
+extension Optional: OptionalType {
+    fileprivate static var wrappedType: Any.Type { Wrapped.self }
+}
+
+/// A range expression, whose bounds a range's `contains` compares with.
+private protocol SQLRange {
+    var lowerBound: Any { get }
+    var upperBound: Any { get }
+    /// Whether the range holds its upper bound, as `a...b` does and `a..<b` does not.
+    var isClosed: Bool { get }
+}
+
+private extension Optional {
+    /// The value `keyPath` reads on the wrapped value, or `nil` when there is none, so a key path chains through an
+    /// optional as `?.` does.
+    subscript(chaining keyPath: PartialKeyPath<Wrapped>) -> Any? {
+        map { $0[keyPath: keyPath] }
+    }
+}
+
+extension PredicateExpressions.Variable: SQLExpression {
+    fileprivate func read(in query: inout PredicateSQL) -> PredicateSQL.Read? {
+        query.scopes[key] == nil ? nil : (key, \Output.self)
+    }
+}
+
+extension PredicateExpressions.KeyPath: SQLExpression {
+    /// Whether this is the `count` or `isEmpty` of a ``Counted`` value, which SQLite counts rather than reads.
+    private var isCounting: Bool {
+        guard let counted = Root.Output.self as? any Counted.Type else { return false }
+        return keyPath as AnyKeyPath == counted.countKeyPath || keyPath as AnyKeyPath == counted.isEmptyKeyPath
+    }
+
+    fileprivate func read(in query: inout PredicateSQL) -> PredicateSQL.Read? {
+        guard !isCounting, let root = query.read(root) else { return nil }
+        return root.keyPath.appending(path: keyPath).map { (root.variable, $0) }
+    }
+
+    /// The stored value this reads, or the `count` or `isEmpty` of one.
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        guard isCounting, let counted = Root.Output.self as? any Counted.Type else {
+            guard let read = read(in: &query) else { throw query.unsupported(because: "reads \(Output.self) from a value that is not stored") }
+            return try query.sql(of: read)
+        }
+        let isEmpty: Bool = keyPath as AnyKeyPath == counted.isEmptyKeyPath
+        guard let root = query.read(root) else { throw query.unsupported(because: "counts a \(Root.Output.self) that is not stored") }
+        if let reference = try query.relationship(root) {
+            let rows: String = Relationship.references(through: reference, where: { _ in "1" }) ?? "WHERE 0"
+            return isEmpty ? "(NOT EXISTS (SELECT 1 \(rows)))" : "(SELECT count(*) \(rows))"
+        }
+        let value: String = try query.sql(of: root)
+        // Characters, as `String.count` counts them, where SQLite's `length()` counts scalars.
+        if Root.Output.self == String.self { return isEmpty ? "(\(value) IS '')" : "character_count(\(value))" }
+        // A list missing from an older version's JSON reads as empty, as `fetch` fills it.
+        let length: String = "COALESCE(json_array_length(\(value)), 0)"
+        return isEmpty ? "(\(length) = 0)" : length
+    }
+}
+
+extension PredicateExpressions.OptionalFlatMap: SQLExpression {
+    /// Gives the transform's variable the wrapped value, read through the same JSON, and returns what `wrapped` reads.
+    private func unwrap(in query: inout PredicateSQL) -> PredicateSQL.Read? {
+        guard let wrapped = query.read(wrapped), let scope = query.scopes[wrapped.variable] else { return nil }
+        let parent: (AnyKeyPath) -> JSONRepresentation.Path? = scope.path
+        query.scopes[variable.key] = PredicateSQL.Scope(
+            path: { ($0 as? PartialKeyPath<Wrapped>).flatMap { wrapped.keyPath.appending(path: \Optional<Wrapped>.[chaining: $0]) }.flatMap(parent) },
+            prefix: scope.prefix, document: scope.document, schema: scope.schema
+        )
+        return wrapped
+    }
+
+    /// Optional chaining to a stored value, such as `$0.address?.city`, which reads `NULL` when `address` is `nil`.
+    fileprivate func read(in query: inout PredicateSQL) -> PredicateSQL.Read? {
+        guard unwrap(in: &query) != nil else { return nil }
+        return query.read(transform)
+    }
+
+    /// Optional chaining to anything else, such as `$0.subtitle?.isEmpty`, `NULL` when the wrapped value is `nil`.
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        if let read = read(in: &query) { return try query.sql(of: read) }
+        guard let wrapped = unwrap(in: &query) else { throw query.unsupported(because: "chains through a \(Wrapped.self)? that is not stored") }
+        return "CASE WHEN \(try query.sql(of: wrapped)) IS NULL THEN NULL ELSE \(try query.sql(transform)) END"
+    }
+}
+
+extension PredicateExpressions.Value: SQLExpression, SQLConstant {
+    fileprivate var json: JSONRepresentation? {
+        if let condition = value as? Bool { return .bool(condition) }
+        // A cast unwraps an optional, so `nil` would fail to cast to `Encodable`.
+        let mirror = Mirror(reflecting: value)
+        if mirror.displayStyle == .optional, mirror.children.isEmpty { return .null }
+        guard let value = value as? any Encodable else { return nil }
+        return try? JSONRepresentation(value)
+    }
+
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        guard let json else { throw query.unsupported(because: "uses a \(Output.self) constant that does not encode as JSON") }
+        return try query.bind(json)
+    }
+}
+
+extension PredicateExpressions.NilLiteral: SQLExpression, SQLConstant {
+    fileprivate var json: JSONRepresentation? { .null }
+
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String { "NULL" }
+}
+
+extension PredicateExpressions.Equal: SQLExpression {
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        try query.equality(lhs, rhs, of: LHS.Output.self, isEqual: true)
+    }
+}
+
+extension PredicateExpressions.NotEqual: SQLExpression {
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        try query.equality(lhs, rhs, of: LHS.Output.self, isEqual: false)
+    }
+}
+
+extension PredicateExpressions.Comparison: SQLExpression {
+    /// Matched by equality rather than a `switch`, so an operator Foundation adds is refused.
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        let symbols: [(PredicateExpressions.ComparisonOperator, String)] = [(.lessThan, "<"), (.lessThanOrEqual, "<="), (.greaterThan, ">"), (.greaterThanOrEqual, ">=")]
+        guard let symbol: String = symbols.first(where: { $0.0 == op })?.1 else { throw query.unsupported(self) }
+        try query.requireOrder(of: LHS.Output.self)
+        // A value missing without a default orders as false, never `NULL`.
+        return "COALESCE(\(try query.sql(lhs)) \(symbol) \(try query.sql(rhs))\(PredicateSQL.collation(LHS.Output.self)), 0)"
+    }
+}
+
+extension PredicateExpressions.Conjunction: SQLExpression {
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        "(\(try query.condition(of: lhs)) AND \(try query.condition(of: rhs)))"
+    }
+}
+
+extension PredicateExpressions.Disjunction: SQLExpression {
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        "(\(try query.condition(of: lhs)) OR \(try query.condition(of: rhs)))"
+    }
+}
+
+extension PredicateExpressions.Negation: SQLExpression {
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        "(NOT \(try query.condition(of: wrapped)))"
+    }
+}
+
+extension PredicateExpressions.NilCoalesce: SQLExpression {
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        let value: String = try query.sql(lhs)
+        let fallback: String = Output.self == Bool.self ? try query.condition(of: rhs) : try query.sql(rhs)
+        return "COALESCE(\(value), \(fallback))"
+    }
+}
+
+extension PredicateExpressions.Conditional: SQLExpression {
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        let test: String = try query.condition(of: test)
+        guard Output.self == Bool.self else {
+            return "CASE WHEN \(test) THEN \(try query.sql(trueBranch)) ELSE \(try query.sql(falseBranch)) END"
+        }
+        return "CASE WHEN \(test) THEN \(try query.condition(of: trueBranch)) ELSE \(try query.condition(of: falseBranch)) END"
+    }
+}
+
+extension PredicateExpressions.Arithmetic: SQLExpression {
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        let symbols: [(PredicateExpressions.ArithmeticOperator, String)] = [(.add, "+"), (.subtract, "-"), (.multiply, "*")]
+        guard let symbol: String = symbols.first(where: { $0.0 == op })?.1 else { throw query.unsupported(self) }
+        return try query.arithmetic(lhs, symbol, rhs, of: Output.self)
+    }
+}
+
+extension PredicateExpressions.IntDivision: SQLExpression {
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        try query.arithmetic(lhs, "/", rhs, of: Output.self)
+    }
+}
+
+extension PredicateExpressions.IntRemainder: SQLExpression {
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        try query.arithmetic(lhs, "%", rhs, of: Output.self)
+    }
+}
+
+extension PredicateExpressions.UnaryMinus: SQLExpression {
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        guard Output.self is any BinaryInteger.Type || Output.self == Double.self else { throw query.unsupported(self) }
+        return "(- \(try query.sql(wrapped)))"
+    }
+}
+
+extension PredicateExpressions.ClosedRange: SQLRange {
+    fileprivate var lowerBound: Any { lower }
+    fileprivate var upperBound: Any { upper }
+    fileprivate var isClosed: Bool { true }
+}
+
+extension PredicateExpressions.Range: SQLRange {
+    fileprivate var lowerBound: Any { lower }
+    fileprivate var upperBound: Any { upper }
+    fileprivate var isClosed: Bool { false }
+}
+
+extension PredicateExpressions.RangeExpressionContains: SQLExpression {
+    /// A range written in the predicate, such as `(1...5).contains($0.rank)`.
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        guard let range = range as? any SQLRange else { throw query.unsupported(because: "tests a range it does not write out, such as a captured one") }
+        try query.requireOrder(of: Element.Output.self)
+        let collation: String = PredicateSQL.collation(Element.Output.self)
+        let lower: String = "\(try query.sql(element)) >= \(try query.sql(range.lowerBound))\(collation)"
+        let upper: String = "\(try query.sql(element)) \(range.isClosed ? "<=" : "<") \(try query.sql(range.upperBound))\(collation)"
+        return "COALESCE(\(lower) AND \(upper), 0)"
+    }
+}
+
+extension PredicateExpressions.SequenceContains: SQLExpression {
+    /// A constant list holding a value, such as `ids.contains($0.id)`, as one `IN` whatever its length, or a stored list
+    /// holding one, such as `$0.labels.contains("A")`.
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        let collation: String = PredicateSQL.collation(RHS.Output.self)
+        if case .array(let constants)? = (sequence as? any SQLConstant)?.json {
+            // `IN` never matches `NULL`, so a list holding `nil` tests for it on its own.
+            let isNil: String = constants.contains(.null) ? "\(try query.sql(element)) IS NULL OR " : ""
+            let value: String = try query.sql(element)
+            return "(\(isNil)COALESCE(\(value)\(collation) IN (SELECT value FROM json_each(\(try query.bind(.array(constants))))), 0))"
+        }
+        guard let list = query.read(sequence) else { throw query.unsupported(because: "looks in a \(LHS.Output.self) that is neither stored nor constant") }
+        if let reference = try query.relationship(list) {
+            throw query.unsupported(because: "looks for a value in the relationship \(reference.type).\(reference.name), rather than testing ids with contains(where:)")
+        }
+        let elements: String = try query.sql(of: list)
+        let alias: String = "e\(query.depth)"
+        return "EXISTS (SELECT 1 FROM json_each(\(elements)) AS \(alias) WHERE \(alias).value IS \(try query.sql(element))\(collation))"
+    }
+}
+
+extension PredicateExpressions.SequenceContainsWhere: SQLExpression {
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        try query.elements(of: sequence, LHS.Output.self, as: variable.key, meet: test, all: false)
+    }
+}
+
+extension PredicateExpressions.SequenceAllSatisfy: SQLExpression {
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        try query.elements(of: sequence, LHS.Output.self, as: variable.key, meet: test, all: true)
+    }
+}
+
+extension PredicateExpressions.CollectionContainsCollection: SQLExpression {
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        guard Base.Output.self == String.self, Other.Output.self == String.self else { throw query.unsupported(self) }
+        return "\(JSONFilter.StringMethod.contains.rawValue)(\(try query.sql(base)), \(try query.sql(other)))"
+    }
+}
+
+extension PredicateExpressions.SequenceStartsWith: SQLExpression {
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        guard Base.Output.self == String.self, Prefix.Output.self == String.self else { throw query.unsupported(self) }
+        return "\(JSONFilter.StringMethod.startsWith.rawValue)(\(try query.sql(base)), \(try query.sql(prefix)))"
+    }
+}
+
+#if canImport(Darwin)
+// Only Apple's Foundation has the expression, so only there can a predicate call the method.
+extension PredicateExpressions.StringLocalizedStandardContains: SQLExpression {
+    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        guard Root.Output.self == String.self, Other.Output.self == String.self else { throw query.unsupported(self) }
+        return "\(JSONFilter.StringMethod.localizedStandardContains.rawValue)(\(try query.sql(root)), \(try query.sql(other)))"
+    }
+}
+#endif
