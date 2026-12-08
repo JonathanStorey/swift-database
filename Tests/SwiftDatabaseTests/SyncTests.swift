@@ -10,7 +10,7 @@ private final class PagedServer: SyncableServer {
     typealias Identifier = Database<PagedServer>.Snapshot.ID
     typealias Token = Int
     typealias Snapshot = Database<PagedServer>.Snapshot
-    struct Failure: Error {}
+    struct Failure: Error, Codable, Hashable {}
 
     let pages: [[Snapshot]]
     /// Identifiers each page removes, by page index.
@@ -56,7 +56,7 @@ private final class PagedServer: SyncableServer {
 private final class AccountServer: SyncableServer {
     typealias Zone = String?
     typealias Token = String
-    struct Failure: Error {}
+    struct Failure: Error, Codable, Hashable {}
 
     let current = Mutex<String?>(nil)
     let failing = Mutex(false)

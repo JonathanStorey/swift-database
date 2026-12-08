@@ -8,7 +8,7 @@ import Testing
 private final class StartingServer: SyncableServer {
     typealias Zone = String?
     typealias Token = Int
-    struct Failure: Error {}
+    struct Failure: Error, Codable, Hashable {}
 
     let starts = Mutex(0)
     let fetches = Mutex(0)

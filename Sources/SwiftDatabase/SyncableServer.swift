@@ -22,6 +22,14 @@ public protocol SyncableServer: Sendable {
     /// as one per zone or per database, so it survives relaunch, and deletes them all with `deleteAll()`. `Never`,
     /// the default, means a server that never syncs, such as `Local`.
     associatedtype Token: Codable & Sendable = Never
+    /// Why the server refused a value until the app changes it, such as a record too large, as `Result` names its
+    /// error `Failure`.
+    ///
+    /// The server saves one with `save(failure:for:)`, the database stores it encoded in the value's row until any
+    /// other write to the row, such as the app saving the value again, and the app reads it with
+    /// `Context.failure(of:)`, and may throw it. `Never`, the default, means a server that refuses nothing, such as
+    /// `Local`.
+    associatedtype Failure: Error & Codable & Hashable = Never
     /// How the server describes a registered type, such as a record layout it works out once.
     ///
     /// `JSONSchema`, the default, is the type's schema as the database records it.

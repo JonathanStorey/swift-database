@@ -201,9 +201,9 @@ extension Database {
         public let json: Data?
         /// Opaque bytes from the server, such as an eTag or sync metadata, or `nil` when there are none.
         public let tag: Data?
-        /// Opaque bytes the server saved about its last refusal of this value, or `nil` when there is none. Any write
-        /// but the server's next `save(error:for:)` clears it.
-        public let error: Data?
+        /// Why the server last refused this value, as it saved it with `save(failure:for:)`, or `nil` when it has not
+        /// or it can no longer be decoded. Any other write to the row clears it.
+        public let failure: Server.Failure?
         /// The patch that takes `json` back to the last synced value, or `nil` when there is nothing to send, or the
         /// snapshot was built by a server. Its paths name what changed: a value never synced patches back to nothing,
         /// so a patch at the root names every key.
@@ -212,11 +212,11 @@ extension Database {
         /// A snapshot a server builds from what it fetched, such as in `decode(_:using:)`, to hand to a session's
         /// `merge(snapshot:)` or `rebase(snapshot:)`: `json` is `nil` for a removal, and `tag` is the service's version
         /// of the value.
-        public init(id: ID, json: Data?, tag: Data?, error: Data? = nil) {
+        public init(id: ID, json: Data?, tag: Data?, failure: Server.Failure? = nil) {
             self.id = id
             self.json = json
             self.tag = tag
-            self.error = error
+            self.failure = failure
         }
     }
 

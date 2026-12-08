@@ -250,7 +250,7 @@ private struct FoldingServer: SyncableServer {
 private struct FailingServer: SyncableServer {
     typealias Zone = String?
 
-    struct Failure: Error {}
+    struct Failure: Error, Codable, Hashable {}
 
     func decode(_ entities: [Database<FailingServer>.Snapshot], using schemas: [String: JSONSchema]) throws -> [Database<FailingServer>.Snapshot] {
         throw Failure()

@@ -79,6 +79,7 @@ public struct Local: SyncableServer {
 |---|---|---|
 | `associatedtype Zone` | `DefaultZone` | The server groups values it shares or removes together. |
 | `associatedtype Token` | `Never` | The server syncs at all. `Never` means it never does. |
+| `associatedtype Failure` | `Never` | The server refuses a value until the app changes it. `Error & Codable & Hashable`, as `Result` names its error `Failure`, so the server can throw the same type. |
 | `associatedtype Schema` | `JSONSchema` | The server works out a record layout once per type. |
 | `associatedtype Entity` | `Snapshot` | The server keeps values in its own form, such as a `CKRecord`. |
 | `static var defaultZone: Zone` | `nil` where `Zone` is `ExpressibleByNilLiteral` | `Zone` is not optional. |
@@ -107,7 +108,9 @@ A server reads and writes `Database.Snapshot`s. A snapshot is one stored value o
 - **`patch: JSONDifference?`** is read-only. On a pending snapshot, its paths name every key that changed since the last
   sync, so a server can upload changed fields only. A value that never synced patches back to nothing, so its patch
   names every key.
-- **`error: Data?`** is the server's own note about a refusal, saved with `save(error:for:)`.
+- **`failure: Failure?`** is why the server last refused the value, saved with `save(failure:for:)` and stored as JSON.
+  The app reads it with `context.failure(of:)`. One that no longer decodes, such as after the server changed its
+  `Failure` type, reads as `nil`.
 
 The server builds the `Snapshot.ID` of everything it fetches with `Snapshot.ID(type:id:zone:)`. The type name must be the one the
 app registered, which is a key of `session.schemas`.
@@ -187,7 +190,7 @@ returns each snapshot `rebase(snapshot:)` could not apply, such as one whose JSO
 | `delete(zone:)` | deleted | | | removed a zone |
 | `rebaseAll()` | kept | from nothing | none | lost everything, such as after the user reset their data |
 | `deleteAll()` | deleted, with every token | | | is no longer this user's, such as after signing out |
-| `save(error:for:)` | | | | refused a change the app's next edit may fix, kept in the `error` column |
+| `save(failure:for:)` | | | | refused a change the app's next edit may fix, kept until the row's next write |
 | `save(token:for:)` | | | | finished a page, kept under a key |
 
 `merge(snapshot:)` with a snapshot that has no JSON is `delete(id:)`, for a server whose pages list removals among the
@@ -202,7 +205,7 @@ changes. A rebase onto nothing drops a pending removal, since there is nothing l
 - **An upload conflicted:** nothing. It stays pending, the next fetch merges the service's version, and the next sync
   sends it again.
 - **An upload was refused for good:** `revert(id:)`. **Refused until the app changes it,** such as a record too large:
-  `save(error:for:)`, and skip it while `error` is set.
+  `save(failure:for:)`, and skip it while `failure` is set. The app shows why with `context.failure(of:)`.
 - **The service lost a value, a zone or everything:** `rebase(id:)`, `rebase(zone:)` or `rebaseAll()`, so the app's
   values are sent again as new.
 - **The service removed a zone:** `delete(zone:)`. **The user signed out or switched accounts:** `deleteAll()`.
@@ -369,8 +372,8 @@ slices them as its service needs.
 - **Leave out a conflict.** It stays pending, the next fetch merges the server's value with its new tag, and the next
   sync sends it again. `sync()` fetches before it sends for exactly this reason.
 - **Refused for good** means `revert(id:)`, which puts back the last synced value, or deletes a value that never
-  synced. A refusal that the app's next edit might fix, such as a record too large, is `save(error:for:)` instead, so
-  the server can skip that value until the app saves it again.
+  synced. A refusal that the app's next edit might fix, such as a record too large, is `save(failure:for:)` instead,
+  so the server can skip that value until the app saves it again, and the app can show why.
 - **The server lost a value** means `rebase(id:)`. The value is sent again as new.
 - `transaction` returns each snapshot it could not rebase. Those stay pending: send them again only after they change.
 

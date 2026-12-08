@@ -231,6 +231,28 @@ extension Database {
             try fetch(T.self, id: value.id)
         }
 
+        /// Why the server last refused `value` in this context's `zone`, such as a record too large, as it saved it, or
+        /// `nil` when it has not, as `Result.failure` holds why a call failed.
+        ///
+        /// It belongs to the saved value: a draft keeps it, and the next save clears it, since the server reads the
+        /// value afresh. A view reading it refreshes when the server saves or clears one. Throw it where a failure
+        /// should stop the work:
+        ///
+        /// ```swift
+        /// if let failure = try context.failure(of: note) { throw failure }
+        /// ```
+        public func failure<T: Codable & Identifiable>(of value: T) throws(Error) -> Server.Failure? where T.ID: Codable & Sendable {
+            try failure(of: value, in: zone)
+        }
+
+        /// Why the server last refused `value` in `zone`, as `failure(of:)` reads it in this context's `zone`.
+        public func failure<T: Codable & Identifiable>(of value: T, in zone: Server.Zone) throws(Error) -> Server.Failure?
+        where T.ID: Codable & Sendable {
+            let identifier = Snapshot.ID(T.self, id: value.id, zone: zone)
+            observe(.value(identifier))
+            return try database.fetch(id: identifier)?.failure
+        }
+
         /// Syncs the database, then returns once this context shows everything the sync brought in, as
         /// `.refreshable` wants.
         ///

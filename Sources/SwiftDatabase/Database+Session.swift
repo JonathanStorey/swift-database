@@ -1,4 +1,4 @@
-public import Foundation
+import Foundation
 public import Versioning
 
 extension Database {
@@ -220,8 +220,17 @@ extension Database {
                 case .deleteAll:
                     try delete(where: "1", [], in: connection, changing: &ids)
                     try connection.execute("DELETE FROM sync")
-                case .error(let error, let id):
-                    try connection.update(id.text, error: error)
+                case .failure(let failure, let id):
+                    var data: Data? = nil
+                    if let failure {
+                        guard let encoded: Data = try? JSONEncoder().encode(failure) else {
+                            log("failure cannot be encoded, not saved", for: id)
+                            continue
+                        }
+                        data = encoded
+                    }
+                    // A change, so a view reading the value's failure hears it, only where the row held another.
+                    if try connection.update(id.text, failure: data) { ids.insert(id) }
                 case .token(let token, let key):
                     guard let token else {
                         try connection.execute("DELETE FROM sync WHERE name = ?", [tokenName(key)])
@@ -322,7 +331,13 @@ extension Database {
                 return nil
             }
             let json: Data? = (columns[1] as? String).map { resolvingAssets(in: Data($0.utf8), type: id.type) }
-            var row = Snapshot(id: id, json: json, tag: columns[2] as? Data, error: columns[3] as? Data)
+            let failure: Server.Failure? = (columns[3] as? Data).flatMap { data in
+                do { return try JSONDecoder().decode(Server.Failure.self, from: data) } catch {
+                    log("unreadable failure, read as none: \(error)", for: id)
+                    return nil
+                }
+            }
+            var row = Snapshot(id: id, json: json, tag: columns[2] as? Data, failure: failure)
             row.patch = (columns[4] as? String).flatMap(JSONDifference.init(text:))
             return row
         }
@@ -501,14 +516,14 @@ extension Database.Session {
             operations.append(.deleteAll)
         }
 
-        /// Saves `error` in the row for `id`, or clears it when `error` is `nil`, leaving every other column as it is,
-        /// such as after the server refused the row for a reason that retrying will not fix. Nothing is saved when
+        /// Saves `failure` in the row for `id`, or clears it when `failure` is `nil`, leaving every other column as it
+        /// is, such as after the server refused the row for a reason that retrying will not fix. Nothing is saved when
         /// there is no row.
         ///
-        /// The bytes are the server's own, such as an error code. Any other write to the row clears them, such as the
-        /// app saving the value again, so a server can skip a row with an error until it changes.
-        public mutating func save(error: Data?, for id: Database.Snapshot.ID) {
-            operations.append(.error(error, id: id))
+        /// Any other write to the row clears it, such as the app saving the value again, so a server can skip a row
+        /// with a failure until it changes. A view reading it with `Context.failure(of:)` refreshes.
+        public mutating func save(failure: Server.Failure?, for id: Database.Snapshot.ID) {
+            operations.append(.failure(failure, id: id))
         }
 
         /// Saves `token` under `key`, or deletes it when `token` is `nil`. A server with one token leaves out `key`.
@@ -529,7 +544,7 @@ extension Database.Session {
         case deleteZone(Server.Zone)
         case rebaseAll
         case deleteAll
-        case error(Data?, id: Database.Snapshot.ID)
+        case failure(Server.Failure?, id: Database.Snapshot.ID)
         case token(Server.Token?, key: String)
     }
 }
