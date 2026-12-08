@@ -84,6 +84,14 @@ extension Database {
         return try execute(#"SELECT count(*) FROM "values" WHERE \#(condition)"#, arguments).first?.first.flatMap { ($0 as? String).flatMap(Int.init) } ?? 0
     }
 
+    /// Whether SQLite runs all of `predicate` itself, so `fetch` reads only the values it returns and `count` reads
+    /// none. Otherwise both decode every value of `T` and run it in Swift. No predicate filters nothing, which it can.
+    func canFilter<T: Decodable>(by predicate: Predicate<T>?) -> Bool {
+        guard let predicate else { return true }
+        var arguments: [(any Sendable)?] = []
+        return JSONFilter(predicate)?.sql(on: #""values".value"#, schema: schemas[String(describing: T.self)], arguments: &arguments) != nil
+    }
+
     /// The SQL condition selecting the stored values of type `name` in `zone`, but not `excluded`, that `predicate`
     /// accepts, binding its constants onto `arguments`, and whether it holds the whole predicate. Without it, it
     /// selects every value of the type in the zone, and Swift filters them.
@@ -166,7 +174,8 @@ extension JSONFilter {
     /// The condition is never `NULL`, so `NOT` is always its opposite: `nil` compares with `IS` and `IS NOT`, as in
     /// Swift, and an ordering of a missing value is false. A missing key that `fetch` fills, a non-optional `Bool`,
     /// number or `String` in `schema`, reads as `false`, `0` or `""`. Text compares with the `SWIFT` collation, so
-    /// canonically equivalent strings are equal, as `String`'s `==` says.
+    /// canonically equivalent strings are equal, as `String`'s `==` says, and a `String` method runs as the SQL
+    /// function `Connection.configure()` names after it, which calls the method itself.
     ///
     /// `contains` reads each element through `json_each`, as `e0`, then `e1` inside it, named by `depth`.
     func sql(on document: String, schema: JSONSchema?, depth: Int = 0, arguments: inout [(any Sendable)?]) -> String? {
@@ -230,6 +239,14 @@ extension JSONFilter {
             }
             guard let condition: String = filter.sql(on: "\(element).value", schema: elementSchema, depth: depth + 1, arguments: &arguments) else { return nil }
             return "EXISTS (SELECT 1 FROM json_each(\(document), \(location)) AS \(element) WHERE \(condition))"
+        case let .string(path, method, text):
+            guard let location: String = path.sqlLiteral else { return nil }
+            var value: String = path.isEmpty ? document : "\(document) ->> \(location)"
+            if let missing: String = schema?.missingValue(at: path) {
+                value = "COALESCE(\(value), \(missing))"
+            }
+            arguments.append(text)
+            return "\(method.rawValue)(\(value), ?)"
         case let .and(lhs, rhs):
             guard let lhs: String = lhs.sql(on: document, schema: schema, depth: depth, arguments: &arguments),
                   let rhs: String = rhs.sql(on: document, schema: schema, depth: depth, arguments: &arguments) else { return nil }

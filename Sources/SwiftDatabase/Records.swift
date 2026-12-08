@@ -25,9 +25,10 @@ public import SwiftUI
 /// With a `batchSize`, the values load a batch at a time, for a list that loads more as it scrolls. They are always
 /// the first values in order, so the rows already shown keep their places as `loadMore()` adds a batch, and a value
 /// inserted or deleted elsewhere shifts the rest by one rather than across a batch. Every read fetches them all again
-/// and counts them all, so its cost grows with the batches loaded. The view keeps how many are loaded, so a new
-/// predicate, such as a new search, keeps them: give the view a new identity with `.id(search)` to start again from
-/// one batch.
+/// and counts them all, so its cost grows with the batches loaded. A predicate SQLite cannot run, such as one on a
+/// computed property, decodes every value of `Value` to fetch any of them, so that read fetches them all once and
+/// counts what it fetched. The view keeps how many are loaded, so a new predicate, such as a new search, keeps them:
+/// give the view a new identity with `.id(search)` to start again from one batch.
 public struct FetchedRecords<Value: Codable & Identifiable>: RandomAccessCollection where Value.ID: Codable & Sendable {
     /// The values loaded, in order.
     let elements: [Value]
@@ -69,9 +70,7 @@ public struct FetchedRecords<Value: Codable & Identifiable>: RandomAccessCollect
         var total: Int = 0
         if let context {
             do {
-                elements = try context.fetch(Value.self, where: predicate, sortBy: sortBy, offset: 0, limit: shown == .max ? nil : shown, zone: zone)
-                // Every value is loaded when fewer came back than were asked for, so only a full window needs counting.
-                total = elements.count < shown ? elements.count : try context.count(Value.self, where: predicate, zone: zone)
+                (elements, total) = try context.fetch(Value.self, where: predicate, sortBy: sortBy, limit: shown == .max ? nil : shown, zone: zone)
             } catch {
                 context.log("@Records could not fetch \(Value.self): \(error)")
             }
@@ -116,10 +115,11 @@ public struct FetchedRecords<Value: Codable & Identifiable>: RandomAccessCollect
 /// A context `@Records` reads and changes without knowing its server, so each zone comes as `any Sendable`: `nil` for
 /// the context's own `zone`, or a zone the context checks is its server's.
 @MainActor protocol RecordsContext: AnyObject, Sendable {
+    /// The first `limit` values of `type` in `zone` that `predicate` accepts, sorted by `sortBy`, and how many it
+    /// accepts in all, as `fetch` and `count` give them.
     func fetch<T: Codable & Identifiable>(
-        _ type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], offset: Int, limit: Int?, zone: (any Sendable)?
-    ) throws(DatabaseError) -> [T] where T.ID: Codable & Sendable
-    func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?, zone: (any Sendable)?) throws(DatabaseError) -> Int where T.ID: Codable & Sendable
+        _ type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], limit: Int?, zone: (any Sendable)?
+    ) throws(DatabaseError) -> (values: [T], count: Int) where T.ID: Codable & Sendable
     func insert<T: Codable & Identifiable>(_ value: T, zone: (any Sendable)?) throws(DatabaseError) where T.ID: Codable & Sendable
     func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, zone: (any Sendable)?) throws(DatabaseError) where T.ID: Codable & Sendable
     func log(_ text: String)

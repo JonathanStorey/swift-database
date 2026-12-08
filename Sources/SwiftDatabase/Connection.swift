@@ -41,7 +41,9 @@ extension Connection {
     /// columns.
     ///
     /// The `SWIFT` collation compares text as Swift's `String` does, so `"é"` written as one scalar equals `"e"` with a
-    /// combining accent, as it does in a `Predicate`. No index uses it.
+    /// combining accent, as it does in a `Predicate`. No index uses it. Each `JSONFilter.StringMethod` is a function of
+    /// its name, such as `contains(value ->> '$.title', 'ab')`, which tests text with the method itself and is `0` for
+    /// anything else.
     func configure() throws(DatabaseError) {
         try execute("PRAGMA journal_mode = WAL")
         try execute("PRAGMA synchronous = NORMAL")
@@ -75,6 +77,32 @@ extension Connection {
                 case .orderedDescending: 1
                 }
             }, nil)
+            guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
+        }
+        // Each function tests text with the `String` method it is named after, so SQL filters exactly as a `Predicate`
+        // does. The context pointer numbers them from 1, as the collations'.
+        for (index, method) in JSONFilter.StringMethod.allCases.enumerated() {
+            let code: Int32 = sqlite3_create_function_v2(handle, method.rawValue, 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, UnsafeMutableRawPointer(bitPattern: index + 1), { context, _, arguments in
+                guard let arguments, sqlite3_value_type(arguments[0]) == SQLITE_TEXT, sqlite3_value_type(arguments[1]) == SQLITE_TEXT,
+                      let stringBytes = sqlite3_value_text(arguments[0]), let otherBytes = sqlite3_value_text(arguments[1]) else {
+                    return sqlite3_result_int(context, 0)
+                }
+                let string: String = String(decoding: UnsafeBufferPointer(start: stringBytes, count: Int(sqlite3_value_bytes(arguments[0]))), as: UTF8.self)
+                let other: String = String(decoding: UnsafeBufferPointer(start: otherBytes, count: Int(sqlite3_value_bytes(arguments[1]))), as: UTF8.self)
+                var result: Bool = false
+                switch JSONFilter.StringMethod.allCases[Int(bitPattern: sqlite3_user_data(context)) - 1] {
+                case .contains:
+                    // The expression a predicate builds, since it calls `Collection.contains(_:)`, which Foundation's
+                    // `StringProtocol.contains(_:)` would shadow here, and the two differ on the empty string.
+                    let expression = PredicateExpressions.CollectionContainsCollection(base: PredicateExpressions.Value(string), other: PredicateExpressions.Value(other))
+                    result = (try? expression.evaluate(PredicateBindings())) ?? false
+                case .startsWith:
+                    result = string.starts(with: other)
+                case .localizedStandardContains:
+                    result = string.localizedStandardContains(other)
+                }
+                sqlite3_result_int(context, result ? 1 : 0)
+            }, nil, nil, nil)
             guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
         }
         try execute(#"CREATE TABLE IF NOT EXISTS "values" (id TEXT PRIMARY KEY, value TEXT, patch TEXT, tag BLOB, error BLOB) STRICT, WITHOUT ROWID"#)

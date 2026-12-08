@@ -116,8 +116,22 @@ struct RecordsTests {
 
     @Test func aZoneOfAnotherTypeIsRefused() throws {
         let context = try context()
-        #expect(throws: DatabaseError.self) { try context.count(Note.self, where: nil, zone: 5) }
+        #expect(throws: DatabaseError.self) { try context.fetch(Note.self, where: nil, sortBy: [], limit: nil, zone: 5) }
         #expect(records(in: context, zone: 5).isEmpty, "Logged, and shown as no values.")
+    }
+
+    @Test func aPredicateSQLiteCannotRunLoadsAndCountsInOnePass() throws {
+        let context = try context(["a", "bb", "c", "dd", "e", "ff"])
+        let short = #Predicate<Note> { $0.title.count == 1 }
+        #expect(!context.database.canFilter(by: short), "A computed property runs in Swift.")
+        #expect(context.database.canFilter(by: #Predicate<Note> { $0.title.contains("b") }))
+        let first = records(in: context, where: short)
+        #expect(first.map(\.title) == ["a", "c"])
+        #expect(first.totalCount == 3)
+        context.insert(Note(id: "7", title: "b"))
+        let drafted = records(in: context, where: short, batches: 2)
+        #expect(drafted.map(\.title) == ["a", "b", "c", "e"], "A draft sorts in.")
+        #expect(drafted.totalCount == 4)
     }
 
     @Test func withoutAContextThereIsNothing() {

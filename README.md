@@ -294,10 +294,15 @@ let tagged: Int = try database.count(Note.self, where: #Predicate { $0.tags.cont
 
 A query returns exactly what Swift would: every value of the type decoded, then `filter`, `sorted(using:)`,
 `dropFirst(offset)` and `prefix(limit)`. SQLite is only a faster way to that answer. A predicate becomes a `JSONFilter`
-and then a `WHERE` clause, each descriptor's key path an `ORDER BY` term, and text compares through collations that call
-Swift itself, so `"é"` and `"e\u{301}"` are equal and `SortDescriptor(\.title)` sorts as Finder does. Whatever SQLite
-cannot express, such as a computed property, runs in Swift. Linux's Foundation has no localized comparators, so there a
-sort by one always runs in Swift.
+and then a `WHERE` clause, each descriptor's key path an `ORDER BY` term, and text compares through collations and
+functions that call Swift itself, so `"é"` and `"e\u{301}"` are equal, `localizedStandardContains(_:)` matches as it
+does in Swift, and `SortDescriptor(\.title)` sorts as Finder does.
+
+SQLite runs a predicate made of stored properties compared with constants, `&&`, `||`, `!`, `contains` on a list or
+with a condition on its elements, and `String`'s `contains(_:)`, `starts(with:)` and `localizedStandardContains(_:)`
+with a constant. A predicate with anything else, such as a computed property, `count`, `isEmpty` or `??`, runs whole in
+Swift, which decodes every value of the type. Linux's Foundation has no localized comparators and no
+`localizedStandardContains(_:)` in a predicate, so there a sort by one always runs in Swift.
 
 ## The database
 
