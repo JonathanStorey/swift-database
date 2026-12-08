@@ -47,6 +47,24 @@ extension Database {
         public var autosave: AutosaveStrategy? {
             didSet { autosaveTask?.cancel() }
         }
+        #if canImport(Darwin)
+        /// Where this context records each change so it can be undone, as `ModelContext.undoManager`, or `nil` to record
+        /// none. Usually the window's, from `@Environment(\.undoManager)`.
+        ///
+        /// ```swift
+        /// .onChange(of: undoManager, initial: true) { context.undoManager = undoManager }
+        /// ```
+        ///
+        /// The manager groups the changes of one event, such as a button's action, so one undo takes back a whole
+        /// `delete` with everything its rules reached. Undoing puts back what each change replaced, merged onto whatever
+        /// changed since, such as a key another device saved, so it takes back only this context's change. Undo after
+        /// `save()` is a change of its own, which the next save writes, as in Core Data, and `rollback()` forgets every
+        /// change it could undo. A value `@DataStorage` stores saves at once and is never undone, as `@AppStorage`'s
+        /// isn't. Setting another manager forgets what the old one held for this context.
+        public var undoManager: UndoManager? {
+            didSet { if oldValue !== undoManager { oldValue?.removeAllActions(withTarget: self) } }
+        }
+        #endif
         /// Each `@Reference` and `@References` property paired with its other side, keyed by path, such as
         /// `"Note.tags"`.
         let relationships: [String: Relationship.Pairing]
@@ -115,9 +133,13 @@ extension Database {
             }
         }
 
-        deinit {
+        isolated deinit {
             transactions.finish()
             for deactivation in deactivations { NotificationCenter.default.removeObserver(deactivation) }
+            #if canImport(Darwin)
+            // The manager holds this context unowned, so it must forget it.
+            undoManager?.removeAllActions(withTarget: self)
+            #endif
         }
 
         /// Opens or replaces the draft of `value` in `zone`, which `save()` writes as `Batch.insert` does. Its
@@ -175,6 +197,42 @@ extension Database {
         @discardableResult
         public func delete<T: Codable & Identifiable>(_ value: T) throws(Error) -> T? where T.ID: Codable & Sendable {
             try delete(T.self, id: value.id)
+        }
+
+        /// Deletes each value of `type` in `zone` that `predicate` accepts, or every one for `nil`, as this context has
+        /// them, each as `delete(_:id:)` deletes one, following its rules, and returns them as they were, as
+        /// `ModelContext.delete(model:where:)`.
+        ///
+        /// ```swift
+        /// try context.delete(Note.self, where: #Predicate { $0.isArchived })
+        /// ```
+        @discardableResult
+        public func delete<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil) throws(Error) -> [T] where T.ID: Codable & Sendable {
+            let values: [T] = try fetch(type, where: predicate, sortBy: [], offset: 0, limit: nil, observing: zone)
+            for value in values {
+                try delete(type, id: value.id, in: zone)
+            }
+            return values
+        }
+
+        /// Deletes every value in `zone`, of every type, with every reference, as `Batch.delete(zone:)` does, as drafts
+        /// like any other change: reads of `zone` are empty until `save()` deletes them, and `rollback()` brings them
+        /// back. A value another device adds to `zone` before the save stays.
+        ///
+        /// ```swift
+        /// try context.delete(zone: sharedZone)
+        /// try context.save()
+        /// ```
+        public func delete(zone: Server.Zone) throws(Error) {
+            let (condition, arguments) = Database.condition(for: zone)
+            // Each saved value opens its draft from this one read, rather than a read each.
+            for row in try database.rows(where: "value IS NOT NULL AND " + condition, arguments) where drafts[row.id] == nil {
+                drafts[row.id] = Draft(base: row.json.flatMap(JSONRepresentation.init(data:)))
+            }
+            // Values inserted here and never saved go too.
+            for (identifier, draft) in drafts where identifier.zone == zone && draft.ours != nil {
+                write(nil, to: identifier)
+            }
         }
 
         /// The draft of the value of `type` with `id` in `zone`, or else its saved value, decoded as `Database.fetch`
@@ -566,6 +624,9 @@ extension Database {
             drafts = [:]
             for (id, draft) in dropped { changed(id, from: draft.ours, to: draft.base) }
             notify(.drafts)
+            #if canImport(Darwin)
+            undoManager?.removeAllActions(withTarget: self)
+            #endif
         }
 
         /// Saves every draft for `autosave`, logging a failure and keeping the drafts, so the next autosave tries again.
@@ -729,6 +790,19 @@ extension Database {
             let old: JSONRepresentation? = draft.ours
             draft.ours = json
             changed(identifier, from: old, to: json)
+            #if canImport(Darwin)
+            guard old != json, let undoManager else { return }
+            // Undoing writes `old` back, merged onto whatever the value holds by then, so a key changed since, such as
+            // by another device, keeps that change. Writing it registers the redo, as the manager is undoing.
+            undoManager.registerUndo(withTarget: self) { context in
+                let now: JSONRepresentation? = context.draft(for: identifier).ours
+                var restored: JSONRepresentation? = old
+                if now != json, let old, let now {
+                    restored = context.database.merging(old, from: json, onto: now, type: identifier.type) ?? old
+                }
+                context.write(restored, to: identifier)
+            }
+            #endif
         }
 
         /// Tells each view that read what changing the value `identifier` from `old` to `new` changed: the value, each

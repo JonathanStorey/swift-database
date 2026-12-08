@@ -73,8 +73,8 @@ draft is lost to the app switcher.
 
 ## Coming from SwiftData
 
-`insert`, `delete`, `save`, `rollback`, `hasChanges`, `mainContext`, `@Transient` and the delete rules `.nullify` and
-`.cascade` mean what they mean in SwiftData. These differ:
+`insert`, `delete`, `save`, `rollback`, `hasChanges`, `undoManager`, `mainContext`, `@Transient` and the delete rules
+`.nullify` and `.cascade` mean what they mean in SwiftData. These differ:
 
 | SwiftData | SwiftDatabase |
 |---|---|
@@ -85,6 +85,8 @@ draft is lost to the app switcher.
 | `@AppStorage("key")` beside the store | `@DataStorage("key")`, stored and synced with everything else |
 | `context.fetch(FetchDescriptor(predicate:sortBy:))` | `context.fetch(Note.self, where:sortBy:offset:limit:)` |
 | `context.fetchCount(_:)` | `context.count(_:where:)` |
+| `context.delete(model:where:)` | `context.delete(Note.self, where:)`, or `context.delete(zone:)` for a whole zone |
+| `.modelContainer(for:isUndoEnabled: true)` | `context.undoManager = undoManager`, from `@Environment(\.undoManager)` |
 | `note.title = "New"` on a model | `note.title = "New"`, then `context.insert(note)` |
 | `isAutosaveEnabled` | `context.autosave`: `.whenInactive` for `mainContext`, `nil` for a context you make, or `.whenIdle(for:)` |
 | `@Relationship(deleteRule:inverse:)` | `@Reference` or `@References(deleteRule:)`, answered with `from:` |
@@ -346,6 +348,16 @@ struct TagRow: View {
 }
 ```
 
+`delete(_:where:)` deletes each value a predicate accepts, or every value of a type, each by its rules, as SwiftData's
+`delete(model:where:)` does, and `delete(zone:)` deletes everything in a zone, as `Batch.delete(zone:)` does. Both are
+drafts like any other change, so reads leave the values out until `save()`, and `rollback()` brings them back. A value
+another device adds to the zone before the save stays.
+
+```swift
+try context.delete(Note.self, where: #Predicate { $0.isArchived })
+try context.delete(zone: sharedZone)
+```
+
 `delete` finds everything its rules reach before changing anything, against the context's drafts. A context follows
 its database: a draft nobody edited takes what another device saved, an edit is merged onto it as `save()` would merge
 it, and a drafted reference to a value deleted elsewhere is dropped. Its queries lay its drafts over the database's
@@ -366,6 +378,29 @@ refreshes when the server saves or clears one. A `LocalDatabase` refuses nothing
 ```swift
 if let failure = try context.failure(of: note) { throw failure }
 ```
+
+### Undo
+
+On Apple platforms, a context records each change with its `undoManager`, as `ModelContext` does, usually the
+window's, which the Edit menu and shake to undo already drive:
+
+```swift
+struct NoteList: View {
+    @Environment(\.undoManager) private var undoManager
+    @Environment(LocalDatabase.Context.self) private var context
+
+    var body: some View {
+        List { … }
+            .onChange(of: undoManager, initial: true) { context.undoManager = undoManager }
+    }
+}
+```
+
+The manager groups the changes of one event, such as a button's action, so one undo takes back a whole `delete` with
+everything its rules reached, or a whole `delete(zone:)`. Undoing puts back what each change replaced, merged onto
+whatever changed since, so a key another device saved in the meantime keeps that change. Undo after `save()` is a
+change of its own, which the next save writes, as in Core Data, and `rollback()` forgets everything the context could
+undo. A value `@DataStorage` stores saves at once and is never undone, as `@AppStorage`'s isn't.
 
 ### Stored values
 

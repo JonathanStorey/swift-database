@@ -573,6 +573,73 @@ struct ContextDeleteRuleTests {
         #expect(try references.savedReferences(in: context) == 0)
     }
 
+    @Test func deletingWhatAPredicateAcceptsFollowsEachValuesRules() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
+        try context.insert(Note(id: "n2"), into: Folder(id: "f2"), at: \.notes)
+        try context.insert(Note(id: "n3"), into: Folder(id: "f3"), at: \.notes)
+        try context.save()
+        context.insert(Folder(id: "f4"))
+        let deleted: [Folder] = try context.delete(Folder.self, where: #Predicate { $0.id != "f2" })
+        #expect(deleted.map(\.id) == ["f1", "f3", "f4"], "A value drafted here is deleted too.")
+        #expect(try context.fetch(Folder.self).map(\.id) == ["f2"])
+        #expect(try context.fetch(Note.self).map(\.id) == ["n2"], "Each folder's notes cascade.")
+        #expect(try context.database.count(Folder.self) == 3, "Nothing is written before save.")
+        try context.save()
+        #expect(try context.database.fetch(Folder.self).map(\.id) == ["f2"])
+        #expect(try references.savedReferences(in: context) == 1)
+    }
+
+    @Test func deletingATypeWithoutAPredicateDeletesEveryOne() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.insert(Tag(id: 2), into: Note(id: "n1"), at: \.tags)
+        try context.save()
+        #expect(try context.delete(Tag.self).map(\.id) == [1, 2])
+        #expect(try context.count(Tag.self) == 0)
+        #expect(try context.fetch(Note.self, id: "n1")?.tags.isEmpty == true, "Their references go with them.")
+        context.rollback()
+        #expect(try context.fetch(Note.self, id: "n1").map { $0.tags.ids } == [1, 2])
+    }
+
+    @Test func deletingAZoneEmptiesItUntilRollbackOrSave() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        context.zone = "work"
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        context.zone = nil
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.save()
+        context.zone = "work"
+        try context.insert(Folder(id: "f1"), into: Note(id: "n2"), at: \.folder)
+        context.zone = nil
+        context.insert(Folder(id: "f9"))
+
+        try context.delete(zone: "work")
+        #expect(try context.fetch(Note.self, in: "work").isEmpty)
+        #expect(try context.fetch(Tag.self, in: "work").isEmpty)
+        #expect(try context.fetch(Folder.self, in: "work").isEmpty, "A value inserted there and never saved goes too.")
+        #expect(try context.fetch(Note.self, id: "n1")?.tags.ids == [1], "Another zone keeps its values and references.")
+        #expect(try context.fetch(Folder.self).map(\.id) == ["f9"], "And its drafts.")
+
+        context.rollback()
+        #expect(try context.fetch(Tag.self, in: "work").map(\.id) == [1], "What was saved there is back.")
+        #expect(try context.fetch(Folder.self, in: "work").isEmpty, "A draft rollback drops stays dropped.")
+
+        try context.delete(zone: "work")
+        try context.save()
+        #expect(try context.database.fetch(Note.self, in: "work").isEmpty)
+        #expect(try context.database.fetch(Tag.self, in: "work").isEmpty)
+        #expect(try context.database.text(#"SELECT count(*) FROM "values" WHERE id -> '$.zone' = json('"work"') AND value IS NOT NULL"#) == [["0"]])
+        #expect(try references.savedReferences(in: context) == 1, "The default zone's reference stays.")
+        #expect(!context.hasChanges)
+    }
+
+    @Test func deletingAnEmptyZoneChangesNothing() throws {
+        let context = try context(for: [Note.self, Tag.self, Folder.self])
+        try context.delete(zone: "nowhere")
+        #expect(!context.hasChanges)
+    }
+
     @Test func rollbackRestoresWhatADeleteReached() throws {
         let context = try context(for: [Note.self, Tag.self, Folder.self])
         try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
