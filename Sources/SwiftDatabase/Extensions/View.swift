@@ -3,8 +3,9 @@ import CSQLite
 public import SwiftUI
 
 extension View {
-    /// Opens a database for `types` that syncs with `server`, once, and puts its `mainContext` in the environment, as
-    /// `modelContainer(for:inMemory:isAutosaveEnabled:isUndoEnabled:onSetup:)` does for SwiftData.
+    /// Opens a database for `types` that syncs with `server`, once, and puts its `mainContext` in the environment, for
+    /// the views and their `@Records` properties, as `modelContainer(for:inMemory:isAutosaveEnabled:isUndoEnabled:onSetup:)`
+    /// does for SwiftData.
     ///
     /// The database opens the first time any `database(for:)` asks for it, in `Database.defaultFile`, or in memory
     /// when `inMemory`, and `server` is made only then, with its `mainContext` saving as `autosave` says: by default
@@ -31,7 +32,7 @@ extension View {
         autosave: Database<Server>.Context.AutosaveStrategy? = .whenInactive,
         onSetup: @escaping (Result<Database<Server>, DatabaseError>) -> Void = { _ in }
     ) -> some View {
-        environment(openedDatabase(for: types, server: server, inMemory: inMemory, autosave: autosave, onSetup: onSetup).mainContext)
+        database(openedDatabase(for: types, server: server, inMemory: inMemory, autosave: autosave, onSetup: onSetup).mainContext)
     }
 
     /// Opens a `LocalDatabase` for `types`, once, and puts its `mainContext` in the environment, as
@@ -48,7 +49,19 @@ extension View {
     /// Puts `database.mainContext` in the environment, for a database the app opened itself, such as one it also syncs
     /// from a background task, as `modelContainer(_:)` does for SwiftData.
     public func database<Server: SyncableServer>(_ database: Database<Server>) -> some View {
-        environment(database.mainContext)
+        self.database(database.mainContext)
+    }
+
+    /// Puts `context` in the environment in place of the `mainContext`, for views working apart from it, such as in
+    /// another zone, and for the `@Records` properties of those views.
+    ///
+    /// ```swift
+    /// @State private var shared = AppDatabase.Context(database, zone: sharedZone)
+    ///
+    /// NoteList().database(shared)
+    /// ```
+    public func database<Server: SyncableServer>(_ context: Database<Server>.Context) -> some View {
+        environment(context).environment(\.recordsContext, context)
     }
 }
 
@@ -67,7 +80,8 @@ extension Scene {
         autosave: Database<Server>.Context.AutosaveStrategy? = .whenInactive,
         onSetup: @escaping (Result<Database<Server>, DatabaseError>) -> Void = { _ in }
     ) -> some Scene {
-        environment(openedDatabase(for: types, server: server, inMemory: inMemory, autosave: autosave, onSetup: onSetup).mainContext)
+        let context: Database<Server>.Context = openedDatabase(for: types, server: server, inMemory: inMemory, autosave: autosave, onSetup: onSetup).mainContext
+        return environment(context).environment(\.recordsContext, context)
     }
 
     /// Opens a `LocalDatabase` for `types`, once, and puts its `mainContext` in the environment of every window.
@@ -87,7 +101,7 @@ extension Scene {
 
     /// Puts `database.mainContext` in the environment of every window, for a database the app opened itself.
     public func database<Server: SyncableServer>(_ database: Database<Server>) -> some Scene {
-        environment(database.mainContext)
+        environment(database.mainContext).environment(\.recordsContext, database.mainContext)
     }
 }
 

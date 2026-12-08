@@ -125,7 +125,12 @@ extension Database {
         ///
         /// - Precondition: `value` encodes as a JSON object.
         public func insert<T: Codable & Identifiable>(_ value: T) where T.ID: Codable & Sendable {
-            draft(of: T.self, id: value.id).ours = Snapshot(value, zone: zone).json.flatMap(JSONRepresentation.init(data:))
+            insert(value, in: zone)
+        }
+
+        /// Opens or replaces the draft of `value` in `zone`, as `insert(_:)` does in this context's `zone`.
+        func insert<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone) where T.ID: Codable & Sendable {
+            draft(of: T.self, id: value.id, in: zone).ours = Snapshot(value, zone: zone).json.flatMap(JSONRepresentation.init(data:))
         }
 
         /// Deletes the value of `type` with `id` from `zone` with every reference touching it, follows each delete rule,
@@ -141,11 +146,17 @@ extension Database {
         /// ```
         @discardableResult
         public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID) throws(Error) -> T? where T.ID: Codable & Sendable {
-            let value: T? = try fetch(type, id: id)
+            try delete(type, id: id, in: zone)
+        }
+
+        /// Deletes the value of `type` with `id` from `zone`, as `delete(_:id:)` does in this context's `zone`.
+        @discardableResult
+        func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) throws(Error) -> T? where T.ID: Codable & Sendable {
+            let value: T? = try fetch(type, id: id, in: zone)
             let deletion = try Database.deletion(of: Snapshot.ID(type, id: id, zone: zone), following: relationships) { (id) throws(Error) in
                 try references(of: id)
             }
-            draft(of: type, id: id).ours = nil
+            draft(of: type, id: id, in: zone).ours = nil
             for other in deletion.values.dropFirst() {
                 draft(for: other).ours = nil
             }
@@ -287,7 +298,7 @@ extension Database {
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             let found = try Database.reference(from: Snapshot.ID(Source.self, id: source.id, zone: zone), at: keyPath.referenceName,
                                                to: Snapshot.ID(Target.self, id: target.id, zone: zone), following: relationships)
-            draft(of: Relationship.Reference.self, id: found.reference.id).ours = nil
+            draft(of: Relationship.Reference.self, id: found.reference.id, in: zone).ours = nil
         }
 
         /// Removes `target` from the `@Reference` property at `keyPath` of `source`. Both values stay.
@@ -296,7 +307,7 @@ extension Database {
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             let found = try Database.reference(from: Snapshot.ID(Source.self, id: source.id, zone: zone), at: keyPath.referenceName,
                                                to: Snapshot.ID(Target.self, id: target.id, zone: zone), following: relationships)
-            draft(of: Relationship.Reference.self, id: found.reference.id).ours = nil
+            draft(of: Relationship.Reference.self, id: found.reference.id, in: zone).ours = nil
         }
 
         /// The values of `type` in `zone` that `predicate` accepts, sorted by `sortBy`, past the first `offset`, and at
@@ -312,7 +323,20 @@ extension Database {
         public func fetch<T: Codable & Identifiable>(
             _ type: T.Type, where predicate: Predicate<T>? = nil, sortBy: [SortDescriptor<T>] = [], offset: Int = 0, limit: Int? = nil
         ) throws(Error) -> [T] where T.ID: Codable & Sendable {
-            let drafted: Set<Snapshot.ID> = draftedIDs(of: String(describing: type))
+            try fetch(type, where: predicate, sortBy: sortBy, offset: offset, limit: limit, in: zone)
+        }
+
+        /// The values of `type` in `zone` that `predicate` accepts, as this context has them, as
+        /// `fetch(_:where:sortBy:offset:limit:)` reads them in this context's `zone`, so a view can show another zone
+        /// without moving the context, whose drafts in every zone stay until it saves.
+        ///
+        /// ```swift
+        /// let shared: [Note] = try context.fetch(Note.self, sortBy: [SortDescriptor(\.title)], in: sharedZone)
+        /// ```
+        public func fetch<T: Codable & Identifiable>(
+            _ type: T.Type, where predicate: Predicate<T>? = nil, sortBy: [SortDescriptor<T>] = [], offset: Int = 0, limit: Int? = nil, in zone: Server.Zone
+        ) throws(Error) -> [T] where T.ID: Codable & Sendable {
+            let drafted: Set<Snapshot.ID> = draftedIDs(of: String(describing: type), in: zone)
             var values: [T] = try database.fetch(type, where: predicate, sortBy: sortBy, offset: 0, limit: limit.map { $0 + offset }, excluding: drafted, in: zone)
             guard !drafted.isEmpty else { return Array(values.dropFirst(offset)) }
             values += try draftedValues(of: type, at: drafted, where: predicate)
@@ -330,7 +354,13 @@ extension Database {
         /// let archived: Int = try context.count(Note.self, where: #Predicate { $0.isArchived })
         /// ```
         public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil) throws(Error) -> Int where T.ID: Codable & Sendable {
-            let drafted: Set<Snapshot.ID> = draftedIDs(of: String(describing: type))
+            try count(type, where: predicate, in: zone)
+        }
+
+        /// How many values of `type` in `zone` `predicate` accepts, as `count(_:where:)` counts them in this context's
+        /// `zone`.
+        public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil, in zone: Server.Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
+            let drafted: Set<Snapshot.ID> = draftedIDs(of: String(describing: type), in: zone)
             return try database.count(type, where: predicate, excluding: drafted, in: zone) + draftedValues(of: type, at: drafted, where: predicate).count
         }
 
@@ -417,7 +447,7 @@ extension Database {
         /// The ids of each value of type `name` in `zone` that this context drafted, or whose references it drafted, so
         /// a query reads it here rather than in the database. Reading them observes the drafts and the database's
         /// revision.
-        private func draftedIDs(of name: String) -> Set<Snapshot.ID> {
+        private func draftedIDs(of name: String, in zone: Server.Zone) -> Set<Snapshot.ID> {
             _ = revision
             let referenceType: String = String(describing: Relationship.Reference.self)
             var ids: Set<Snapshot.ID> = []
@@ -437,7 +467,7 @@ extension Database {
         private func draftedValues<T: Codable & Identifiable>(of type: T.Type, at ids: Set<Snapshot.ID>, where predicate: Predicate<T>?) throws(Error) -> [T] where T.ID: Codable & Sendable {
             var values: [T] = []
             for id in ids {
-                guard let key: T.ID = try? id.id.decode(T.ID.self), let value: T = try fetch(type, id: key) else { continue }
+                guard let key: T.ID = try? id.id.decode(T.ID.self), let value: T = try fetch(type, id: key, in: id.zone) else { continue }
                 do {
                     if try predicate?.evaluate(value) ?? true { values.append(value) }
                 } catch {
@@ -461,7 +491,7 @@ extension Database {
             // Each side holding one value lets go of the one it held, such as the note's old folder.
             for end in found.replacing {
                 for old in try references(of: end.value) where old.source == end.path || old.target == end.path {
-                    draft(of: Relationship.Reference.self, id: old.id).ours = nil
+                    draft(of: Relationship.Reference.self, id: old.id, in: zone).ours = nil
                 }
             }
             insert(found.reference)
@@ -483,7 +513,7 @@ extension Database {
 
         /// The draft of the value of `type` with `id` in `zone`, opened from its saved value as `type` decodes and
         /// encodes it, so a value inserted unchanged equals its base.
-        private func draft<T: Codable & Identifiable>(of type: T.Type, id: T.ID) -> Draft where T.ID: Codable & Sendable {
+        private func draft<T: Codable & Identifiable>(of type: T.Type, id: T.ID, in zone: Server.Zone) -> Draft where T.ID: Codable & Sendable {
             let identifier = Snapshot.ID(type, id: id, zone: zone)
             return draft(for: identifier) { saved in
                 database.decode(type, from: saved, id: identifier, userInfo: [:]).flatMap { Snapshot($0, zone: zone).json.flatMap(JSONRepresentation.init(data:)) }
@@ -555,5 +585,41 @@ extension Database {
             context = made
             return made
         }
+    }
+}
+
+// In the class's own file, since `RecordsContext` is `Sendable`.
+extension Database.Context: RecordsContext {
+    func fetch<T: Codable & Identifiable>(
+        _ type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], offset: Int, limit: Int?, zone: (any Sendable)?
+    ) throws(DatabaseError) -> [T] where T.ID: Codable & Sendable {
+        try fetch(type, where: predicate, sortBy: sortBy, offset: offset, limit: limit, in: self.zone(zone))
+    }
+
+    func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?, zone: (any Sendable)?) throws(DatabaseError) -> Int where T.ID: Codable & Sendable {
+        try count(type, where: predicate, in: self.zone(zone))
+    }
+
+    func insert<T: Codable & Identifiable>(_ value: T, zone: (any Sendable)?) throws(DatabaseError) where T.ID: Codable & Sendable {
+        insert(value, in: try self.zone(zone))
+    }
+
+    func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, zone: (any Sendable)?) throws(DatabaseError) where T.ID: Codable & Sendable {
+        try delete(type, id: id, in: self.zone(zone))
+    }
+
+    func log(_ text: String) {
+        database.log(text)
+    }
+
+    /// `given` as this context's server names its zones, or this context's own `zone` for `nil`.
+    ///
+    /// - Throws: `.schema` when `given` is a zone of another type, since `@Records` cannot know the server.
+    private func zone(_ given: (any Sendable)?) throws(DatabaseError) -> Server.Zone {
+        guard let given else { return zone }
+        guard let typed = given as? Server.Zone else {
+            throw .schema("@Records asked for the zone \(given), a \(type(of: given)), but \(Server.self) names its zones as \(Server.Zone.self).")
+        }
+        return typed
     }
 }
