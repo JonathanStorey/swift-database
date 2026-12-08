@@ -82,6 +82,7 @@ draft is lost to the app switcher.
 | `.modelContainer(for: [Note.self])` | `.database(for: [Note.self])` |
 | `@Environment(\.modelContext)` | `@Environment(LocalDatabase.Context.self)`, or your server's database type |
 | `@Query(filter:sort:)` | `@Records(where:sortBy:batchSize:)` |
+| `#Index<Note>([\.title])` | `extension Note: Indexed { static var indexes: [[PartialKeyPath<Note>]] { [[\.title]] } }` |
 | `@AppStorage("key")` beside the store | `@DataStorage("key")`, stored and synced with everything else |
 | `context.fetch(FetchDescriptor(predicate:sortBy:))` | `context.fetch(Note.self, where:sortBy:offset:limit:)` |
 | `context.fetchCount(_:)` | `context.count(_:where:)` |
@@ -481,6 +482,34 @@ let overdue: [Note] = try context.fetch(Note.self, where: #Predicate { !$0.isDon
 
 A sort SQLite cannot express runs in Swift on the values the predicate accepts. Linux's Foundation has no localized
 comparators and no `localizedStandardContains(_:)` in a predicate, so there a sort by one always runs in Swift.
+
+### Indexes
+
+Without an index, a query reads every value of its type, even for 20 of them. An `Indexed` type names the properties
+the database keeps its values in order by, as SwiftData's `#Index` does:
+
+```swift
+extension Note: Indexed {
+    static var indexes: [[PartialKeyPath<Note>]] { [[\.created], [\.isArchived, \.title]] }
+}
+```
+
+An index serves a query whose predicate compares its first properties with `==`, and may compare the next with `<`,
+`>` or a range, each joined with `&&` at the predicate's top, and whose sort is by the properties after those. So
+`[\.isArchived, \.title]` serves `@Records(where: #Predicate { !$0.isArchived }, sortBy: [SortDescriptor(\.title)])`,
+which then reads one batch rather than every note, and `[\.created]` serves a sort by `created` either way. A `Bool`
+read alone or with `!` counts as `==`. A sort in reverse still keeps values that sort the same in id order, so SQLite
+sorts only those.
+
+Text is kept in the order `SortDescriptor(\.title)` sorts it, Finder's on Apple platforms, so an index serves that sort
+but not `==` on the text, which compares as `String`'s `==` does. On Linux, where that sort runs in Swift, text is kept
+in `String`'s order, so an index serves `==` instead.
+
+Indexes live in the database's file alone and never sync, so adding or removing one changes only how fast queries run.
+As the database opens, it builds each new index, rebuilds one whose properties changed, drops one no type names any
+more, and refreshes SQLite's statistics where they are stale, so SQLite picks the index that serves a query. Every
+index holding text is rebuilt when the system or its language changes how text sorts, at once while the app runs, and
+otherwise as the database opens.
 
 ## The database
 

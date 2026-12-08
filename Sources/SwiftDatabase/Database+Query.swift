@@ -84,7 +84,7 @@ extension Database {
     /// accepts, binding its constants onto `arguments`.
     ///
     /// - Throws: `.unsupportedPredicate` when SQLite cannot run part of `predicate`.
-    private func condition<T: Decodable>(
+    func condition<T: Decodable>(
         of name: String, where predicate: Predicate<T>?, excluding excluded: Set<Snapshot.ID>, in zone: Server.Zone, arguments: inout [(any Sendable)?]
     ) throws(Error) -> String {
         let (zoneCondition, zoneArguments) = Self.condition(for: zone)
@@ -293,7 +293,7 @@ extension Relationship {
     }
 }
 
-private extension SortDescriptor where Compared: Decodable {
+extension SortDescriptor where Compared: Decodable {
     /// This descriptor as an `ORDER BY` term on the JSON `document`, or `nil` when SQL cannot sort exactly as it does,
     /// such as by a computed property, or by a value whose Swift order is not its stored order, such as an enum, a
     /// `UUID` or a `Decimal`.

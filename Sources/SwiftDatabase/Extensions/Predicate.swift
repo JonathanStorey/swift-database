@@ -22,7 +22,9 @@ import Versioning
 ///
 /// Anything else throws `DatabaseError.unsupportedPredicate` naming it, such as a computed property or a method.
 struct PredicateSQL {
-    /// The condition: `1` or `0`, never `NULL`, so `NOT` is always its opposite.
+    /// The condition, for a `WHERE`: true for exactly the values the predicate accepts. Each term ANDed at its top is
+    /// written so an index can serve it, and may be `NULL` where a `WHERE` reads false, while everything below keeps
+    /// to `1` or `0`, so `NOT` is always its opposite.
     private(set) var condition: String = ""
     /// The constants `condition` binds, in order.
     private(set) var arguments: [(any Sendable)?] = []
@@ -48,7 +50,7 @@ struct PredicateSQL {
         }
         let root: any Decodable.Type = Input.self
         scopes[predicate.variable.key] = Scope(path: { path($0, on: root) }, prefix: [], document: document, schema: schema)
-        condition = try condition(of: predicate.expression)
+        condition = try terms(of: predicate.expression)
     }
 }
 
@@ -79,6 +81,14 @@ extension PredicateSQL {
     /// The stored value `expression` reads, or `nil` when it reads none, such as a constant or a comparison.
     fileprivate mutating func read(_ expression: Any) -> Read? {
         (expression as? any SQLExpression)?.read(in: &self)
+    }
+
+    /// `expression`, the predicate or a side of an `&&` at its top, as terms SQLite can serve from an index: each
+    /// comparison bare, since SQLite uses an index only for a term ANDed at the top of a `WHERE`, where `NULL` reads as
+    /// false, as `COALESCE(…, 0)` would make it.
+    fileprivate mutating func terms(of expression: Any) throws(DatabaseError) -> String {
+        if let term = expression as? any SQLTerm { return try term.term(in: &self) }
+        return try condition(of: expression)
     }
 
     /// `expression`, a `Bool`, as a condition: `1` or `0`, never `NULL`. A stored `Bool` is true when it holds `true`.
@@ -242,6 +252,12 @@ extension PredicateSQL {
 // MARK: - Expressions
 
 /// A part of a Foundation predicate that SQLite can run.
+/// An expression with another form for the top of a `WHERE`, where an index can serve it.
+private protocol SQLTerm {
+    /// This expression as a term ANDed at the top of a `WHERE`, which may be `NULL` where it is false.
+    func term(in query: inout PredicateSQL) throws(DatabaseError) -> String
+}
+
 private protocol SQLExpression {
     /// The stored value this reads, or `nil` when it reads none.
     func read(in query: inout PredicateSQL) -> PredicateSQL.Read?
@@ -426,20 +442,29 @@ extension PredicateExpressions.NotEqual: SQLExpression {
     }
 }
 
-extension PredicateExpressions.Comparison: SQLExpression {
-    /// Matched by equality rather than a `switch`, so an operator Foundation adds is refused.
+extension PredicateExpressions.Comparison: SQLExpression, SQLTerm {
+    /// A value missing without a default orders as false, never `NULL`.
     fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        "COALESCE(\(try term(in: &query)), 0)"
+    }
+
+    /// Matched by equality rather than a `switch`, so an operator Foundation adds is refused.
+    fileprivate func term(in query: inout PredicateSQL) throws(DatabaseError) -> String {
         let symbols: [(PredicateExpressions.ComparisonOperator, String)] = [(.lessThan, "<"), (.lessThanOrEqual, "<="), (.greaterThan, ">"), (.greaterThanOrEqual, ">=")]
         guard let symbol: String = symbols.first(where: { $0.0 == op })?.1 else { throw query.unsupported(self) }
         try query.requireOrder(of: LHS.Output.self)
-        // A value missing without a default orders as false, never `NULL`.
-        return "COALESCE(\(try query.sql(lhs)) \(symbol) \(try query.sql(rhs))\(PredicateSQL.collation(LHS.Output.self)), 0)"
+        return "(\(try query.sql(lhs)) \(symbol) \(try query.sql(rhs))\(PredicateSQL.collation(LHS.Output.self)))"
     }
 }
 
-extension PredicateExpressions.Conjunction: SQLExpression {
+extension PredicateExpressions.Conjunction: SQLExpression, SQLTerm {
     fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
         "(\(try query.condition(of: lhs)) AND \(try query.condition(of: rhs)))"
+    }
+
+    /// Both sides at the top too.
+    fileprivate func term(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        "(\(try query.terms(of: lhs)) AND \(try query.terms(of: rhs)))"
     }
 }
 
@@ -449,9 +474,18 @@ extension PredicateExpressions.Disjunction: SQLExpression {
     }
 }
 
-extension PredicateExpressions.Negation: SQLExpression {
+extension PredicateExpressions.Negation: SQLExpression, SQLTerm {
     fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
         "(NOT \(try query.condition(of: wrapped)))"
+    }
+
+    /// A stored `Bool` read with a value for a missing key, so never `NULL`, as `IS 0`, which an index serves as `NOT`
+    /// cannot be.
+    fileprivate func term(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        guard let read = query.read(wrapped) else { return try sql(in: &query) }
+        let (scope, path) = try query.stored(read)
+        guard scope.schema?.missingValue(at: path) != nil else { return try sql(in: &query) }
+        return "(\(try query.sql(of: read)) IS 0)"
     }
 }
 
@@ -512,15 +546,20 @@ extension PredicateExpressions.Range: SQLRange {
     fileprivate var isClosed: Bool { false }
 }
 
-extension PredicateExpressions.RangeExpressionContains: SQLExpression {
-    /// A range written in the predicate, such as `(1...5).contains($0.rank)`.
+extension PredicateExpressions.RangeExpressionContains: SQLExpression, SQLTerm {
+    /// A range written in the predicate, such as `(1...5).contains($0.rank)`, which a missing value is outside.
     fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        "COALESCE(\(try term(in: &query)), 0)"
+    }
+
+    /// Both bounds bare, so an index serves the range.
+    fileprivate func term(in query: inout PredicateSQL) throws(DatabaseError) -> String {
         guard let range = range as? any SQLRange else { throw query.unsupported(because: "tests a range it does not write out, such as a captured one") }
         try query.requireOrder(of: Element.Output.self)
         let collation: String = PredicateSQL.collation(Element.Output.self)
         let lower: String = "\(try query.sql(element)) >= \(try query.sql(range.lowerBound))\(collation)"
         let upper: String = "\(try query.sql(element)) \(range.isClosed ? "<=" : "<") \(try query.sql(range.upperBound))\(collation)"
-        return "COALESCE(\(lower) AND \(upper), 0)"
+        return "(\(lower) AND \(upper))"
     }
 }
 
