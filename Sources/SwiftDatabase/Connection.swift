@@ -251,9 +251,10 @@ extension Connection {
             """#, [key, tag])
     }
 
-    /// Stores `error` in an existing row, changing nothing else.
-    func update(_ key: String, error: Data?) throws(DatabaseError) {
-        try execute(#"UPDATE "values" SET error = ? WHERE id = ?"#, [error, key])
+    /// Stores `failure` in an existing row, changing nothing else, and returns whether the row held another.
+    func update(_ key: String, failure: Data?) throws(DatabaseError) -> Bool {
+        // The column kept its first name, `error`, so files written before keep working.
+        !(try execute(#"UPDATE "values" SET error = ? WHERE id = ? AND error IS NOT ? RETURNING id"#, [failure, key, failure])).isEmpty
     }
 
     /// Stores `tag`, `value` and `patch`, clearing any error.

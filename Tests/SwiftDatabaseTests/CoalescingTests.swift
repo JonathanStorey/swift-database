@@ -9,7 +9,7 @@ private final class SlowServer: SyncableServer {
     typealias Zone = String?
     typealias Token = Int
     typealias Snapshot = Database<SlowServer>.Snapshot
-    struct Failure: Error {}
+    struct Failure: Error, Codable, Hashable {}
 
     let fails: Bool
     /// Whether the first fetch has started and is waiting.

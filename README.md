@@ -358,6 +358,14 @@ List(notes) { … }
     .refreshable { try? await context.refresh() }
 ```
 
+`failure(of:)` reads why the server last refused a value until the app changes it, such as a record too large, as the
+server's own `Failure` type, which is an `Error`. A draft keeps it, the next save clears it, and a view reading it
+refreshes when the server saves or clears one. A `LocalDatabase` refuses nothing, so its `Failure` is `Never`.
+
+```swift
+if let failure = try context.failure(of: note) { throw failure }
+```
+
 ## Queries
 
 `fetch(_:where:sortBy:offset:limit:in:)` and `count(_:where:in:)` take Foundation's own `Predicate` and
@@ -578,7 +586,7 @@ references, and writes only through `transaction { batch in }`, which applies ev
 transaction. Each operation is named for the columns of a stored row: `value` (the current JSON), `patch` (the
 difference back to the base, the last synced JSON) and `tag` (the server's version of that base). They are
 `merge(snapshot:)`, `rebase(snapshot:)` and `revert(id:)`, then `rebase` and `delete` by `id:`, by `zone:` or `All()`,
-then `save(error:for:)` and `save(token:for:)`. [The session](SyncableServer.md#the-session) in the guide shows what
+then `save(failure:for:)` and `save(token:for:)`. [The session](SyncableServer.md#the-session) in the guide shows what
 each one writes and when a server calls it. A page and its token go in one transaction, so a sync that stops partway
 resumes where it left off.
 

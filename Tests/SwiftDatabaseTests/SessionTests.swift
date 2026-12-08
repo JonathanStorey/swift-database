@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 @testable import SwiftDatabase
 import Synchronization
 import Testing
@@ -8,6 +9,11 @@ import Versioning
 struct KeyedServer: SyncableServer {
     typealias Zone = String?
     typealias Token = Int
+
+    /// Why the server refused a value.
+    struct Failure: Error, Codable, Hashable {
+        var code: Int
+    }
 
     func fetchChanges(into session: Database<KeyedServer>.Session) async throws {}
     func sendChanges(from session: Database<KeyedServer>.Session) async throws {}
@@ -160,21 +166,72 @@ struct SessionTests {
         #expect(try session.token() == 1)
     }
 
-    @Test func anErrorIsKeptUntilAnotherWrite() throws {
+    @Test func aFailureIsKeptUntilAnotherWrite() throws {
+        let tooLarge = KeyedServer.Failure(code: 7)
         try session.transaction { $0.merge(snapshot: row("1", "A", tag: 1)) }
         try database.transaction { $0.insert(Note(id: "1", title: "B")) }
         try session.transaction { batch in
-            batch.save(error: Data([7]), for: id("1"))
-            batch.save(error: Data([7]), for: id("9"))
+            batch.save(failure: tooLarge, for: id("1"))
+            batch.save(failure: tooLarge, for: id("9"))
         }
-        #expect(try session.pending().map(\.error) == [Data([7])])
+        #expect(try session.pending().map(\.failure) == [tooLarge])
         #expect(try session.fetch(id: id("9")) == nil)
         #expect(try database.fetch(Note.self, id: "1") == Note(id: "1", title: "B"))
         try database.transaction { $0.insert(Note(id: "1", title: "C")) }
-        #expect(try session.fetch(id: id("1"))?.error == nil)
-        try session.transaction { $0.save(error: Data([7]), for: id("1")) }
+        #expect(try session.fetch(id: id("1"))?.failure == nil)
+        try session.transaction { $0.save(failure: tooLarge, for: id("1")) }
         try session.transaction { $0.merge(snapshot: row("1", "D", tag: 2)) }
-        #expect(try session.fetch(id: id("1"))?.error == nil)
+        #expect(try session.fetch(id: id("1"))?.failure == nil)
+    }
+
+    @Test func savingAFailureNamesTheValueOnlyWhenItChanges() throws {
+        try session.transaction { $0.merge(snapshot: row("1", "A", tag: 1)) }
+        let named = Mutex<[Set<Database<KeyedServer>.Snapshot.ID>]>([])
+        let observer = database.observe { transaction in named.withLock { $0.append(transaction.ids) } }
+        try session.transaction { $0.save(failure: KeyedServer.Failure(code: 7), for: id("1")) }
+        try session.transaction { $0.save(failure: KeyedServer.Failure(code: 7), for: id("1")) }
+        try session.transaction { $0.save(failure: KeyedServer.Failure(code: 8), for: id("1")) }
+        try session.transaction { $0.save(failure: nil, for: id("1")) }
+        try session.transaction { $0.save(failure: nil, for: id("9")) }
+        database.waitForObservers()
+        let ids: [Set<Database<KeyedServer>.Snapshot.ID>] = named.withLock { $0 }.filter { !$0.isEmpty }
+        #expect(ids == [[id("1")], [id("1")], [id("1")]], "Saved, changed and cleared. The same one again, or none where none was, is no change.")
+        _ = observer
+    }
+
+    @Test func aFailureAnotherVersionCannotReadIsNone() throws {
+        try session.transaction { $0.merge(snapshot: row("1", "A", tag: 1)) }
+        try database.execute(#"UPDATE "values" SET error = ? WHERE id = ?"#, [Data("not json".utf8), id("1").text])
+        let stored = try #require(try session.fetch(id: id("1")))
+        #expect(stored.failure == nil)
+        #expect(stored.json != nil, "The value itself still reads.")
+    }
+
+    @MainActor @Test func aContextReadsAFailureAndHearsItChange() async throws {
+        let note = Note(id: "1", title: "A")
+        try database.transaction { $0.insert(note) }
+        let context = Database<KeyedServer>.Context(database)
+        #expect(try context.failure(of: note) == nil)
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = try? context.failure(of: note)
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        try session.transaction { $0.save(failure: KeyedServer.Failure(code: 7), for: id("1")) }
+        database.waitForObservers()
+        for _ in 0..<10_000 where !changed.withLock({ $0 }) { await Task.yield() }
+        let didChange: Bool = changed.withLock { $0 }
+        #expect(didChange)
+        #expect(try context.failure(of: note) == KeyedServer.Failure(code: 7))
+        #expect(try context.failure(of: note, in: "work") == nil, "Another zone's value.")
+        #expect(throws: KeyedServer.Failure(code: 7)) {
+            if let failure = try context.failure(of: note) { throw failure }
+        }
+        context.insert(Note(id: "1", title: "B"))
+        #expect(try context.failure(of: note) == KeyedServer.Failure(code: 7), "A draft keeps it.")
+        try context.save()
+        #expect(try context.failure(of: note) == nil, "Saving clears it.")
     }
 
     @Test func deleteAllDeletesEveryRowAndToken() throws {
