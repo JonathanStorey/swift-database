@@ -105,7 +105,7 @@ extension ReferencedRecords where Value: Codable, Value.ID: Codable & Sendable {
 ///
 ///     init(note: Note) {
 ///         _tags = Referenced(note.tags)
-///         _folder = Referenced(note, at: \.folder)
+///         _folder = Referenced(note.folder)
 ///     }
 ///
 ///     var body: some View {
@@ -127,8 +127,8 @@ extension ReferencedRecords where Value: Codable, Value.ID: Codable & Sendable {
 /// and `Context.remove(_:from:at:)` make them, so a new note, or one deleted elsewhere, gets its draft with its first
 /// new reference.
 ///
-/// A list needs only the property's ``References``, which carry the value they belong to, so a view can be handed
-/// `note.tags` alone. The references are read afresh rather than from the list given, so a reference added anywhere,
+/// Either needs only the property, ``References`` or ``Reference``, which carries the value it belongs to, so a view
+/// can be handed `note.tags` or `note.folder` alone. The references are read afresh rather than from the list given, so a reference added anywhere,
 /// by this view, another view or another device, shows at once. They are read from the zone the value was fetched from, or from the
 /// context's `zone` for a value made in code. Like `@Records`, each read fetches, so read `tags` or `$tags` once in a
 /// body, and without a `database` modifier there are no values and changes go nowhere.
@@ -162,10 +162,10 @@ where Value.Element: Codable & Identifiable, Value.Element.ID: Codable & Sendabl
         project = { ReferencedRecords($0, context: $1, references: $2) }
     }
 
-    /// The value the `@Reference` property at `keyPath` of `root` points at, or `nil`.
-    public init<Root: Codable & Identifiable & Sendable, Target>(_ root: Root, at keyPath: KeyPath<Root, Reference<Target>?>)
-    where Value == Target?, Root.ID: Codable & Sendable {
-        references = References(root, at: keyPath)
+    /// The value a `@Reference` property points at, or `nil`, read and changed through `reference`, as the property
+    /// gives it, such as `note.folder`.
+    public init<Target>(_ reference: Reference<Target>) where Value == Target? {
+        references = reference.references
         // The newest, as the property reads it, should two devices each have set it.
         read = \.last
         project = { targets, context, references in

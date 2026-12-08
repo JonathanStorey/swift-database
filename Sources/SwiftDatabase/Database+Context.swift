@@ -181,18 +181,18 @@ extension Database {
             try fetch(type, id: id, in: zone)
         }
 
-        /// The value `reference` points at, as this context has it, or `nil` when `reference` is `nil` or its target
-        /// was deleted.
+        /// The value `reference` points at, as this context has it now, or `nil` when it holds none or its target was
+        /// deleted.
         ///
-        /// It is read from the zone of the value holding `reference`, since references never cross zones, whatever
-        /// `zone` is now, or from `zone` for a reference that was not fetched.
+        /// It is read afresh, as `fetch(_:)` reads a list, so a folder set anywhere since `reference` was read shows.
+        /// `nil` itself, read from no property, points at nothing.
         ///
         /// ```swift
         /// let folder: Folder? = try context.fetch(note.folder)
         /// ```
-        public func fetch<T: Codable & Identifiable>(_ reference: Reference<T>?) throws(Error) -> T? where T.ID: Codable & Sendable {
-            guard let reference else { return nil }
-            return try fetch(T.self, id: reference.id, in: reference.zone.flatMap { try? $0.decode(Server.Zone.self) } ?? zone)
+        public func fetch<T: Codable & Identifiable>(_ reference: Reference<T>) throws(Error) -> T? where T.ID: Codable & Sendable {
+            guard reference.references.source != nil else { return nil }
+            return try fetch(reference.references).last
         }
 
         /// The values `references` point at, as this context has them now, in the order they were added, leaving out any
@@ -212,13 +212,9 @@ extension Database {
             let id: Snapshot.ID = try id(of: references)
             guard let source: Relationship.Reference.Path = references.source else { return [] }
             // Every reference naming the property at one end, in the order they were added, as decoding fills it.
-            var found: [Reference<T>] = []
-            for reference in try self.references(of: id) {
-                if let one = try? Reference<T>(reference, holder: source) { found.append(one) }
-            }
             var values: [T] = []
-            for reference in found.sorted() {
-                if let value: T = try fetch(T.self, id: reference.id, in: id.zone) { values.append(value) }
+            for targetID in References<T>(try self.references(of: id), from: source, zone: nil) {
+                if let value: T = try fetch(T.self, id: targetID, in: id.zone) { values.append(value) }
             }
             return values
         }
@@ -299,7 +295,7 @@ extension Database {
 
         /// Sets the `@Reference` property at `keyPath` of `source` to `target`, replacing what it held.
         public func insert<Source: Codable & Identifiable & Sendable, Target: Codable & Identifiable>(
-            _ target: Target, into source: Source, at keyPath: KeyPath<Source, Reference<Target>?>
+            _ target: Target, into source: Source, at keyPath: KeyPath<Source, Reference<Target>>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             try insert(target, into: References(source, at: keyPath))
         }
@@ -318,7 +314,7 @@ extension Database {
 
         /// Removes `target` from the `@Reference` property at `keyPath` of `source`. Both values stay.
         public func remove<Source: Codable & Identifiable & Sendable, Target: Codable & Identifiable>(
-            _ target: Target, from source: Source, at keyPath: KeyPath<Source, Reference<Target>?>
+            _ target: Target, from source: Source, at keyPath: KeyPath<Source, Reference<Target>>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             try remove(target, from: References(source, at: keyPath))
         }

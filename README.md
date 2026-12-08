@@ -107,8 +107,8 @@ types as it opens, as a `ModelContainer` does.
 answers it with `from:`. A two-sided reference is a relationship, and the two shapes decide its kind: one-to-one,
 one-to-many or many-to-many. A one-sided reference's target knows nothing of it. The macro keeps each reference in
 private storage with a default value, so the memberwise initializer still works and leaves the references out. A type
-holding `@References` is `Sendable`, as a struct of `Sendable` values is without saying so, since its references carry a
-copy of it.
+holding either is `Sendable`, as a struct of `Sendable` values is without saying so, since its references carry a copy
+of it.
 
 ```swift
 struct Folder: Codable, Identifiable {
@@ -121,10 +121,24 @@ struct Note: Codable, Identifiable {
     var id: UUID
     var title: String
     var isArchived: Bool
-    @Reference(from: \Folder.notes) var folder: Reference<Folder>?   // answers Folder.notes: one-to-many
-    @References var tags: References<Tag>                            // one-sided
+    @Reference(from: \Folder.notes) var folder: Reference<Folder>   // answers Folder.notes: one-to-many
+    @References var tags: References<Tag>                           // one-sided
 }
 ```
+
+A `Reference` holds its target's id or none, and `References` its targets' ids, in the order they were added:
+
+```swift
+note.folder.id             // Folder.ID?, nil when the note is in no folder
+note.folder == nil         // true when it is in none
+Array(note.tags)           // [Tag.ID]
+note.tags.contains(tagID)  // whether the note has that tag
+```
+
+`nil` is the empty `Reference`, as it is the empty `Optional`. Two places keep their own `nil`. Through optional
+chaining, `try context.fetch(Note.self, id: id)?.folder == nil` asks whether the note is missing, so ask
+`?.folder.isEmpty == true` instead. In a `Predicate`, whose `nil` is always an `Optional`, test `$0.folder.isEmpty` or
+`$0.folder.id == nil`.
 
 Each reference is stored as a value of its own, of type `Reference`, which syncs and merges like any other, so a
 property is read-only and never in its holder's JSON. Every fetch fills it from the saved references, in the order they
@@ -279,7 +293,8 @@ was fetched from, since references never cross zones.
 A view showing one value's references reads them with `@Referenced`, afresh from the context each time, so a tag added
 anywhere shows at once. A `@References` property carries all it takes to read and change it on its own, the value
 holding it included, so `Referenced(note.tags)` needs nothing else and a view can be handed `note.tags` alone. A
-`@Reference` holding nothing carries nothing, so it is named by its holder and key path instead. A list reads as an array, and `$tags` is a `ReferencedRecords` collection, as `$notes` is for
+`@Reference` does the same, even holding nothing, so `Referenced(note.folder)` needs nothing else either. A list reads
+as an array, and `$tags` is a `ReferencedRecords` collection, as `$notes` is for
 `@Records`, whose `append`, `remove(atOffsets:)` and `move(fromOffsets:toOffset:)` go through the context and fit
 `onDelete` and `onMove`. A `@Reference` reads as an optional, and `$folder` is a `Binding` with no operations:
 setting a folder replaces the old one, and `nil` removes it. Either way a change is the difference between the old
@@ -294,7 +309,7 @@ struct NoteDetail: View {
 
     init(note: Note) {
         _tags = Referenced(note.tags)
-        _folder = Referenced(note, at: \.folder)
+        _folder = Referenced(note.folder)
     }
 
     var body: some View {
@@ -328,7 +343,7 @@ List(notes) { … }
 
 ```swift
 let pinned: [Note] = try database.fetch(Note.self, where: #Predicate { $0.isPinned }, sortBy: [SortDescriptor(\.title)], limit: 20)
-let tagged: Int = try database.count(Note.self, where: #Predicate { $0.tags.contains { $0.id == tagID } })
+let tagged: Int = try database.count(Note.self, where: #Predicate { $0.tags.contains(tagID) })
 ```
 
 A query returns exactly what Swift would: every value of the type decoded, then `filter`, `sorted(using:)`,
@@ -341,10 +356,10 @@ does.
 SQLite runs:
 
 - stored properties, also through optional chaining and inside a list's elements, compared with constants or with
-  each other, and relationships by their targets' ids.
+  each other, and relationships by their targets' ids, such as `$0.folder.id == id` and `$0.folder.isEmpty`.
 - `&&`, `||`, `!`, `??` and the ternary, and arithmetic on integers and `Double`s.
 - `count` and `isEmpty` of text, lists, sets and relationships.
-- a list's `contains(_:)`, `contains(where:)` and `allSatisfy(_:)`, and a range's `contains(_:)`.
+- a list's or a relationship's `contains(_:)`, `contains(where:)` and `allSatisfy(_:)`, and a range's `contains(_:)`.
 - `String`'s `contains(_:)`, `starts(with:)` and `localizedStandardContains(_:)`.
 
 Anything else, such as a computed property, throws `unsupportedPredicate` naming it, as SwiftData does, rather than

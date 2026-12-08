@@ -167,7 +167,7 @@ extension JSONFilter {
     func sql(on document: String, schema: JSONSchema?, depth: Int = 0, arguments: inout [(any Sendable)?]) -> String? {
         switch self {
         case let .comparison(path, op, constant):
-            // A to-one relationship, read as its target's id, such as `note.folder?.id == id`, or as `nil` or not.
+            // A to-one relationship, read as its target's id, such as `note.folder.id == id`, or as `nil` or not.
             if depth == 0, let first = path.first, let reference = schema?.reference(at: [first]) {
                 guard path.count == 1 else { return nil }
                 let filter: JSONFilter = constant == .null ? .constant(true) : .comparison([], .equal, constant)
@@ -212,7 +212,7 @@ extension JSONFilter {
             }
             return isOrdering ? "COALESCE(\(value) \(comparison) ?\(collation), 0)" : "\(value) \(comparison) ?\(collation)"
         case let .contains(path, filter):
-            // A to-many relationship, such as `note.tags.contains { $0.id == id }`.
+            // A to-many relationship, such as `note.tags.contains { $0 == id }`.
             if depth == 0, let first = path.first, let reference = schema?.reference(at: [first]) {
                 guard path.count == 1 else { return nil }
                 return Relationship.references(through: reference, where: { filter.sql(on: $0, schema: reference.element, depth: 1, arguments: &arguments) })

@@ -28,7 +28,7 @@ struct ReferencedTests {
 
     /// The id of the folder `note` is in as `context` has it now, read as `@Referenced` reads it.
     func folder(of note: Note, in context: LocalDatabase.Context) throws -> String? {
-        try context.fetch(References<Folder>(note, at: \Note.folder)).last?.id
+        try context.fetch(note.folder)?.id
     }
 
     /// The tags of `note` as `$tags` gives them, read and changed through `context`, as `@Referenced` makes them.
@@ -55,7 +55,7 @@ struct ReferencedTests {
         try records.remove(Tag(id: 1))
         #expect(try tags(of: note, in: context) == [2, 3, 4])
         #expect(try context.fetch(Tag.self, id: 4) != nil, "A new tag is inserted with its reference.")
-        #expect(try context.database.fetch(Note.self, id: "n1")?.tags.map(\.id) == [1, 2, 3], "Nothing is saved until the context saves.")
+        #expect(try context.database.fetch(Note.self, id: "n1").map { Array($0.tags) } == [1, 2, 3], "Nothing is saved until the context saves.")
         try self.records(of: note, in: context).remove(atOffsets: [0, 2])
         #expect(try tags(of: note, in: context) == [3])
     }
@@ -94,7 +94,7 @@ struct ReferencedTests {
         #expect(try tags(of: note, in: context) == [1, 2, 3])
         try context.insert(Tag(id: 4), into: note, at: \.tags)
         try context.remove(Tag(id: 2), from: note, at: \.tags)
-        #expect(note.tags.map(\.id) == [1, 2, 3], "The value given keeps what it was fetched with.")
+        #expect(Array(note.tags) == [1, 2, 3], "The value given keeps what it was fetched with.")
         #expect(try tags(of: note, in: context) == [1, 3, 4], "The references are read afresh, drafts included.")
         _ = try context.delete(Tag.self, id: 3)
         #expect(try tags(of: note, in: context) == [1, 4], "A deleted target is left out.")
@@ -113,7 +113,7 @@ struct ReferencedTests {
 
     @Test func oneIsSetReplacedAndClearedByItsDifference() throws {
         let (context, note) = try context()
-        let reference = References<Folder>(note, at: \Note.folder)
+        let reference: References<Folder> = note.folder.references
         #expect(try folder(of: note, in: context) == "f1")
         let f1: Folder? = Folder(id: "f1")
         let f2: Folder? = Folder(id: "f2")
@@ -135,7 +135,7 @@ struct ReferencedTests {
         #expect(try context.fetch(Note.self, id: "n1") != nil, "The note comes back as the view was given it.")
         #expect(try tags(of: note, in: context) == [4], "Its old references went with it.")
         try context.save()
-        #expect(try context.database.fetch(Note.self, id: "n1")?.tags.map(\.id) == [4])
+        #expect(try context.database.fetch(Note.self, id: "n1").map { Array($0.tags) } == [4])
     }
 
     @Test func aFetchedValueKeepsItsZoneEvenWithoutReferences() throws {
@@ -145,7 +145,7 @@ struct ReferencedTests {
         try context.save()
         let note = try #require(try context.fetch(Note.self, id: "w1"))
         context.zone = nil
-        let zone: JSONRepresentation? = References<Folder>(note, at: \Note.folder).zone
+        let zone: JSONRepresentation? = note.folder.references.zone
         #expect(zone != nil, "A @Reference holding nothing still knows its zone.")
         #expect(note.tags.zone == zone)
         #expect(try tags(of: Note(id: "w1"), in: context) == [], "A note made in code is in the context's own zone, which has no such note.")
@@ -174,9 +174,19 @@ struct ReferencedTests {
         let (context, note) = try context()
         #expect(throws: DatabaseError.self) { try context.fetch(References<Tag>(note, at: \Note.id)) }
         #expect(throws: DatabaseError.self) { try context.fetch(References<Folder>(note, at: \Note.tags)) }
+        #expect(try context.fetch(nil as Reference<Folder>) == nil, "nil points at nothing.")
         #expect(throws: DatabaseError.self) {
             try context.apply([Tag(id: 4)].difference(from: []) { $0.id == $1.id }, to: References(note, at: \Note.id))
         }
+    }
+
+    @Test func aReferenceReadsAfreshOnItsOwn() throws {
+        let (context, _) = try context()
+        let folder: Reference<Folder> = Note(id: "n1").folder
+        #expect(folder == nil, "A note made in code holds no reference.")
+        #expect(try context.fetch(folder)?.id == "f1", "It reads the reference of the note with its id.")
+        try context.insert(Folder(id: "f2"), into: Note(id: "n1"), at: \.folder)
+        #expect(try context.fetch(folder)?.id == "f2", "Read afresh each time, drafts included.")
     }
 
     @Test func aPropertysReferencesReadAfreshOnTheirOwn() throws {

@@ -40,7 +40,7 @@ struct ValidationTests {
         var id: Int
         var name: String
         @References(from: \Specimen.badges) var specimens: References<Specimen>
-        @Reference var replacement: Reference<Badge>?
+        @Reference var replacement: Reference<Badge>
     }
 
     let types: [any Codable.Type] = [Specimen.self, Badge.self]

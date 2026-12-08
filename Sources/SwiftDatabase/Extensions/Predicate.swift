@@ -17,7 +17,8 @@ import Versioning
 /// - a stored list's `contains(_:)`, `contains(where:)` and `allSatisfy(_:)`, and a constant list's `contains(_:)`.
 /// - `String`'s `contains(_:)`, `starts(with:)` and `localizedStandardContains(_:)`, through SQL functions that call
 ///   them, as `Connection.configure()` registers them.
-/// - a relationship compared with `nil`, or by its target's `id`, and its elements tested by their `id`.
+/// - a `@Reference`'s `id` compared with an id or `nil`, and its `isEmpty`, and a `@References` list's `contains(_:)`,
+///   `contains(where:)` and `allSatisfy(_:)` on its ids, `count` and `isEmpty`.
 ///
 /// Anything else throws `DatabaseError.unsupportedPredicate` naming it, such as a computed property or a method.
 struct PredicateSQL {
@@ -259,29 +260,34 @@ private protocol SQLConstant {
 }
 
 /// A type whose `count` and `isEmpty` SQLite reads: text by its characters, a stored list or set by its JSON array, and
-/// a relationship by its references.
+/// a relationship by its references. A `@Reference` has only `isEmpty`.
 private protocol Counted {
-    static var countKeyPath: AnyKeyPath { get }
+    static var countKeyPath: AnyKeyPath? { get }
     static var isEmptyKeyPath: AnyKeyPath { get }
 }
 
 extension String: Counted {
-    fileprivate static var countKeyPath: AnyKeyPath { \String.count }
+    fileprivate static var countKeyPath: AnyKeyPath? { \String.count }
     fileprivate static var isEmptyKeyPath: AnyKeyPath { \String.isEmpty }
 }
 
 extension Array: Counted {
-    fileprivate static var countKeyPath: AnyKeyPath { \Self.count }
+    fileprivate static var countKeyPath: AnyKeyPath? { \Self.count }
     fileprivate static var isEmptyKeyPath: AnyKeyPath { \Self.isEmpty }
 }
 
 extension Set: Counted {
-    fileprivate static var countKeyPath: AnyKeyPath { \Self.count }
+    fileprivate static var countKeyPath: AnyKeyPath? { \Self.count }
     fileprivate static var isEmptyKeyPath: AnyKeyPath { \Self.isEmpty }
 }
 
 extension References: Counted {
-    fileprivate static var countKeyPath: AnyKeyPath { \Self.count }
+    fileprivate static var countKeyPath: AnyKeyPath? { \Self.count }
+    fileprivate static var isEmptyKeyPath: AnyKeyPath { \Self.isEmpty }
+}
+
+extension Reference: Counted {
+    fileprivate static var countKeyPath: AnyKeyPath? { nil }
     fileprivate static var isEmptyKeyPath: AnyKeyPath { \Self.isEmpty }
 }
 
@@ -524,8 +530,12 @@ extension PredicateExpressions.SequenceContains: SQLExpression {
             return "(\(isNil)COALESCE(\(value)\(collation) IN (SELECT value FROM json_each(\(try query.bind(.array(constants))))), 0))"
         }
         guard let list = query.read(sequence) else { throw query.unsupported(because: "looks in a \(LHS.Output.self) that is neither stored nor constant") }
+        // A relationship's elements are its targets' ids, held by its references.
         if let reference = try query.relationship(list) {
-            throw query.unsupported(because: "looks for a value in the relationship \(reference.type).\(reference.name), rather than testing ids with contains(where:)")
+            guard let rows = try Relationship.references(through: reference, where: { (otherID) throws(DatabaseError) in
+                "\(otherID) IS \(try query.sql(element))"
+            }) else { throw query.unsupported(because: "looks in the relationship \(reference.type).\(reference.name)") }
+            return "EXISTS (SELECT 1 \(rows))"
         }
         let elements: String = try query.sql(of: list)
         let alias: String = "e\(query.depth)"
