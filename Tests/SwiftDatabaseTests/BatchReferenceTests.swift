@@ -26,15 +26,15 @@ struct BatchReferenceTests {
             batch.insert(Note(id: "n1"), into: Tag(id: 1), at: \.notes)
         }
         #expect(try savedReferences(in: database) == 1)
-        #expect(try database.fetch(Note.self, id: "n1")?.tags.map(\.id) == [1])
-        #expect(try database.fetch(Tag.self, id: 1)?.notes.map(\.id) == ["n1"])
+        #expect(try database.fetch(Note.self, id: "n1").map { $0.tags.ids } == [1])
+        #expect(try database.fetch(Tag.self, id: 1).map { $0.notes.ids } == ["n1"])
     }
 
     @Test func addingANoteToAnotherFolderMovesIt() throws {
         let database = try database()
         try database.transaction { $0.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes) }
         try database.transaction { $0.insert(Note(id: "n1"), into: Folder(id: "f2"), at: \.notes) }
-        #expect(try database.fetch(Note.self, id: "n1")?.folder?.id == "f2")
+        #expect(try database.fetch(Note.self, id: "n1")?.folder.id == "f2")
         #expect(try database.fetch(Folder.self, id: "f1")?.notes.isEmpty == true)
         try database.transaction { $0.insert(Folder(id: "f3"), into: Note(id: "n1"), at: \.folder) }
         #expect(try database.fetch(Folder.self, id: "f2")?.notes.isEmpty == true, "Setting the note's own side moves it too.")
@@ -48,7 +48,7 @@ struct BatchReferenceTests {
             batch.insert(Tag(id: 2), into: Note(id: "n1"), at: \.tags)
         }
         try database.transaction { $0.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags) }
-        #expect(try database.fetch(Note.self, id: "n1")?.tags.map(\.id) == [1, 2])
+        #expect(try database.fetch(Note.self, id: "n1").map { $0.tags.ids } == [1, 2])
     }
 
     @Test func removingAndAddingAgainMovesAReferenceToTheEnd() throws {
@@ -60,7 +60,7 @@ struct BatchReferenceTests {
             batch.remove(Tag(id: 1), from: Note(id: "n1"), at: \.tags)
             batch.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
         }
-        #expect(try database.fetch(Note.self, id: "n1")?.tags.map(\.id) == [2, 3, 1])
+        #expect(try database.fetch(Note.self, id: "n1").map { $0.tags.ids } == [2, 3, 1])
     }
 
     @Test func removeKeepsBothValues() throws {

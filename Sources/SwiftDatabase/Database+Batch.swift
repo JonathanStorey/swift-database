@@ -96,7 +96,7 @@ extension Database {
         /// Sets the `@Reference` property at `keyPath` of `source` in `zone` to `target`, replacing what it held, as
         /// `insert(_:into:at:in:)` adds to a `@References` property.
         public mutating func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, into source: Source, at keyPath: KeyPath<Source, Reference<Target>?>, in zone: Server.Zone = Server.defaultZone
+            _ target: Target, into source: Source, at keyPath: KeyPath<Source, Reference<Target>>, in zone: Server.Zone = Server.defaultZone
         ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             changes.append(.reference(source: Snapshot(source, zone: zone), target: Snapshot(target, zone: zone), name: keyPath.referenceName, isAdded: true))
         }
@@ -116,7 +116,7 @@ extension Database {
 
         /// Removes `target` from the `@Reference` property at `keyPath` of `source` in `zone`. Both values stay.
         public mutating func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, from source: Source, at keyPath: KeyPath<Source, Reference<Target>?>, in zone: Server.Zone = Server.defaultZone
+            _ target: Target, from source: Source, at keyPath: KeyPath<Source, Reference<Target>>, in zone: Server.Zone = Server.defaultZone
         ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             changes.append(.reference(source: Snapshot(removing: Source.self, id: source.id, zone: zone), target: Snapshot(removing: Target.self, id: target.id, zone: zone),
                                       name: keyPath.referenceName, isAdded: false))
@@ -149,17 +149,17 @@ extension Database {
         return decode(type, from: resolvingAssets(in: Data(text.utf8), type: identifier.type), id: identifier, userInfo: userInfo)
     }
 
-    /// The value `reference` points at, or `nil` when `reference` is `nil` or its target was deleted.
+    /// The value `reference` points at, or `nil` when it is empty or its target was deleted.
     ///
     /// It is read from the zone of the value holding `reference`, since references never cross zones, or from
-    /// `Server.defaultZone` for a reference that was not fetched.
+    /// `Server.defaultZone` for a value made in code.
     ///
     /// ```swift
     /// let folder: Folder? = try database.fetch(note.folder)
     /// ```
-    public func fetch<T: Codable & Identifiable>(_ reference: Reference<T>?) throws(Error) -> T? where T.ID: Codable & Sendable {
-        guard let reference else { return nil }
-        return try fetch(T.self, id: reference.id, in: reference.zone.flatMap { try? $0.decode(Server.Zone.self) } ?? Server.defaultZone)
+    public func fetch<T: Codable & Identifiable>(_ reference: Reference<T>) throws(Error) -> T? where T.ID: Codable & Sendable {
+        guard let id: T.ID = reference.id else { return nil }
+        return try fetch(T.self, id: id, in: reference.references.zone.flatMap { try? $0.decode(Server.Zone.self) } ?? Server.defaultZone)
     }
 
     /// The values `references` point at, in their order, leaving out any deleted one, read from the zone of the value
@@ -171,8 +171,8 @@ extension Database {
     public func fetch<T: Codable & Identifiable>(_ references: References<T>) throws(Error) -> [T] where T.ID: Codable & Sendable {
         let zone: Server.Zone = references.zone.flatMap { try? $0.decode(Server.Zone.self) } ?? Server.defaultZone
         var values: [T] = []
-        for reference in references {
-            if let value: T = try fetch(T.self, id: reference.id, in: zone) { values.append(value) }
+        for id in references.ids {
+            if let value: T = try fetch(T.self, id: id, in: zone) { values.append(value) }
         }
         return values
     }

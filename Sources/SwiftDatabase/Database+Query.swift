@@ -111,33 +111,51 @@ extension Database {
     /// Every saved reference touching the value `id`, through any of its `@Reference` and `@References` properties or
     /// as the target of a one-sided reference.
     func references(of id: Snapshot.ID) throws(Error) -> [Relationship.Reference] {
-        try connection.withLock { (connection) throws(Error) in try references(of: id, in: connection) }
+        try references(of: [id])
+    }
+
+    /// Every saved reference touching any of `ids`, as `references(of:)` reads one value's.
+    func references(of ids: [Snapshot.ID]) throws(Error) -> [Relationship.Reference] {
+        try connection.withLock { (connection) throws(Error) in try references(of: ids, in: connection) }
     }
 
     /// Every saved reference touching the value `id`, as `references(of:)` reads them, through `connection`, such as
     /// inside a write.
-    ///
-    /// Each end that can hold the value is matched exactly, which the `values_source` and `values_target` indexes
-    /// serve: one for each of its properties, such as `{"id":"\"n1\"","path":"tags","type":"Note"}`, and one without
-    /// a property for the target of a one-sided reference.
     func references(of id: Snapshot.ID, in connection: borrowing Connection) throws(Error) -> [Relationship.Reference] {
-        var filter: JSONFilter = .comparison(["target"], .equal, JSONRepresentation(identifier: Relationship.Reference.Path(type: id.type, path: nil, id: id.id)))
-        for name in schemas[id.type]?.referenceNames ?? [] {
-            let end = JSONRepresentation(identifier: Relationship.Reference.Path(type: id.type, path: name, id: id.id))
-            filter = .or(filter, .or(.comparison(["source"], .equal, end), .comparison(["target"], .equal, end)))
-        }
-        let (zoneCondition, zoneArguments) = Self.condition(for: id.zone)
-        var arguments: [(any Sendable)?] = zoneArguments
-        guard let condition: String = filter.sql(on: #""values".value"#, schema: nil, arguments: &arguments) else { return [] }
-        // The type is written out, not bound, so the partial indexes on the references apply.
-        let sql: String = #"SELECT id, value FROM "values" WHERE id ->> '$.type' = 'Reference' AND \#(zoneCondition) AND value IS NOT NULL AND \#(condition)"#
+        try references(of: [id], in: connection)
+    }
+
+    /// Every saved reference touching any of `ids`, as `references(of:)` reads them, through `connection`: one
+    /// statement for each zone, however many values there are.
+    ///
+    /// Each end that can hold a value is matched exactly, which the `values_source` and `values_target` indexes serve:
+    /// one for each of its properties, such as `{"id":"\"n1\"","path":"tags","type":"Note"}`, and one without a
+    /// property for the target of a one-sided reference. The ends go in as one JSON list, which each index is searched
+    /// for once.
+    func references(of ids: [Snapshot.ID], in connection: borrowing Connection) throws(Error) -> [Relationship.Reference] {
         var references: [Relationship.Reference] = []
-        for columns in try connection.execute(sql, arguments) {
-            guard let text = columns[1] as? String, let reference = try? JSONDecoder().decode(Relationship.Reference.self, from: Data(text.utf8)) else {
-                log("\(columns[0] as? String ?? "?") unreadable reference, left out")
-                continue
+        for (zone, ids) in Dictionary(grouping: ids, by: \.zone) {
+            // As canonical JSON, the text the stored ends are compared as.
+            var ends: [JSONRepresentation] = []
+            for id in ids {
+                ends.append(JSONRepresentation(identifier: Relationship.Reference.Path(type: id.type, path: nil, id: id.id)))
+                for name in schemas[id.type]?.referenceNames ?? [] {
+                    ends.append(JSONRepresentation(identifier: Relationship.Reference.Path(type: id.type, path: name, id: id.id)))
+                }
             }
-            references.append(reference)
+            let list: String = JSONRepresentation.array(ends).text
+            let (zoneCondition, zoneArguments) = Self.condition(for: zone)
+            // The type is written out, not bound, so the partial indexes on the references apply. Each side of the
+            // union searches one of them, and the union drops a reference holding two of the ends.
+            let select: String = #"SELECT id, value FROM "values" WHERE id ->> '$.type' = 'Reference' AND \#(zoneCondition) AND value IS NOT NULL"#
+            let sql: String = "\(select) AND value -> '$.source' IN (SELECT value FROM json_each(?)) UNION \(select) AND value -> '$.target' IN (SELECT value FROM json_each(?))"
+            for columns in try connection.execute(sql, zoneArguments + [list] + zoneArguments + [list]) {
+                guard let text = columns[1] as? String, let reference = try? JSONDecoder().decode(Relationship.Reference.self, from: Data(text.utf8)) else {
+                    log("\(columns[0] as? String ?? "?") unreadable reference, left out")
+                    continue
+                }
+                references.append(reference)
+            }
         }
         return references
     }
@@ -167,7 +185,7 @@ extension JSONFilter {
     func sql(on document: String, schema: JSONSchema?, depth: Int = 0, arguments: inout [(any Sendable)?]) -> String? {
         switch self {
         case let .comparison(path, op, constant):
-            // A to-one relationship, read as its target's id, such as `note.folder?.id == id`, or as `nil` or not.
+            // A to-one relationship, read as its target's id, such as `note.folder.id == id`, or as `nil` or not.
             if depth == 0, let first = path.first, let reference = schema?.reference(at: [first]) {
                 guard path.count == 1 else { return nil }
                 let filter: JSONFilter = constant == .null ? .constant(true) : .comparison([], .equal, constant)
@@ -212,7 +230,7 @@ extension JSONFilter {
             }
             return isOrdering ? "COALESCE(\(value) \(comparison) ?\(collation), 0)" : "\(value) \(comparison) ?\(collation)"
         case let .contains(path, filter):
-            // A to-many relationship, such as `note.tags.contains { $0.id == id }`.
+            // A to-many relationship, such as `note.tags.contains { $0 == id }`.
             if depth == 0, let first = path.first, let reference = schema?.reference(at: [first]) {
                 guard path.count == 1 else { return nil }
                 return Relationship.references(through: reference, where: { filter.sql(on: $0, schema: reference.element, depth: 1, arguments: &arguments) })

@@ -90,6 +90,8 @@ draft is lost to the app switcher.
 | `.deny` | check `folder.notes.isEmpty` before deleting, or `.deleteOrphans` for targets others may share |
 | `note.folder = folder` | `try context.insert(note, into: folder, at: \.notes)` |
 | `note.folder?.name` | `try context.fetch(note.folder)?.name` |
+| `ForEach(note.tags)` in a view | `@Referenced var tags: [Tag]`, set to `Referenced(note.tags)` |
+| `@Bindable var note` in a row | `ForEach($notes) { $note in … }`, each edit a draft |
 | `@Attribute(.externalStorage)` | `@Asset` |
 | `@ModelActor` | the `Sendable` database, from any task |
 | `ModelContext.didSave` | `database.observe(_:)` |
@@ -105,7 +107,9 @@ types as it opens, as a `ModelContainer` does.
 `@Reference` holds one reference and `@References` many. A reference is one-sided unless a property on its target
 answers it with `from:`. A two-sided reference is a relationship, and the two shapes decide its kind: one-to-one,
 one-to-many or many-to-many. A one-sided reference's target knows nothing of it. The macro keeps each reference in
-private storage with a default value, so the memberwise initializer still works and leaves the references out.
+private storage with a default value, so the memberwise initializer still works and leaves the references out. A type
+holding either is `Sendable`, as a struct of `Sendable` values is without saying so, since its references carry a copy
+of it.
 
 ```swift
 struct Folder: Codable, Identifiable {
@@ -118,10 +122,26 @@ struct Note: Codable, Identifiable {
     var id: UUID
     var title: String
     var isArchived: Bool
-    @Reference(from: \Folder.notes) var folder: Reference<Folder>?   // answers Folder.notes: one-to-many
-    @References var tags: References<Tag>                            // one-sided
+    @Reference(from: \Folder.notes) var folder: Reference<Folder>   // answers Folder.notes: one-to-many
+    @References var tags: References<Tag>                           // one-sided
 }
 ```
+
+A `Reference` holds its target's id or none. `References` is a list of one `Reference` to each target, in the order
+they were added, so a view can hand a row one tag's reference, as below:
+
+```swift
+note.folder.id                          // Folder.ID?, nil when the note is in no folder
+note.folder == nil                      // true when it is in none
+note.tags.map(\.id)                     // [Tag.ID?], each one set
+note.tags.contains { $0.id == tagID }   // whether the note has that tag
+ForEach(note.tags) { TagRow(tag: $0) }  // each row given a Reference<Tag>
+```
+
+`nil` is the empty `Reference`, as it is the empty `Optional`. Two places keep their own `nil`. Through optional
+chaining, `try context.fetch(Note.self, id: id)?.folder == nil` asks whether the note is missing, so ask
+`?.folder.isEmpty == true` instead. In a `Predicate`, whose `nil` is always an `Optional`, test `$0.folder.isEmpty` or
+`$0.folder.id == nil`.
 
 Each reference is stored as a value of its own, of type `Reference`, which syncs and merges like any other, so a
 property is read-only and never in its holder's JSON. Every fetch fills it from the saved references, in the order they
@@ -217,6 +237,12 @@ A `Database.Context` is where the app edits, as `ModelContext` is in SwiftData. 
 each change is a draft that every view reading it sees at once, until `save()` writes every draft in one transaction or
 `rollback()` drops them. Background work keeps using the `Sendable` database.
 
+A view refreshes only for what it read, as `NSFetchedResultsController` tells an insert or delete apart from an update.
+A view showing one note hears only that note. A list hears notes coming and going, an edit to a property its predicate
+or sort reads, and an edit to a note it shows, and a property's references are heard apart from every other value's.
+So editing a note in a sheet refreshes the sheet and that note's row, not every list behind it. `hasChanges` hears
+every draft and save, and a transaction the database commits refreshes each value it names and each list of its types.
+
 Views share the database's `mainContext`, made on first use, as `ModelContainer.mainContext` is. A context works in one
 zone, its `zone`, which starts as the server's `defaultZone` and which the app sets, such as when a view moves to a
 shared zone. Its drafts in every zone stay until `save()` or `rollback()`. `Context(database, zone: "work")` makes
@@ -269,6 +295,56 @@ try context.remove(tag, from: note, at: \.tags)        // both values stay
 try context.delete(folder)                             // and its notes, which cascade, and every reference of each
 ```
 
+A value either side names that the context has none of, being new or deleted here or elsewhere, is inserted as given,
+so adding a tag to a note another device deleted brings the note back. A reference is written in the zone its value
+was fetched from, since references never cross zones.
+
+A view showing one value's references reads them with `@Referenced`, live from the context, so a tag added anywhere
+shows at once. A `@References` property carries all it takes to read and change it on its own, the value
+holding it included, so `Referenced(note.tags)` needs nothing else and a view can be handed `note.tags` alone. A
+`@Reference` does the same, even holding nothing, so `Referenced(note.folder)` needs nothing else either. A list reads
+as an array, and `$tags` is a `References<Tag>.Collection` of the tags themselves, as `$notes` is a
+`Records<Note>.Collection`, whose `append` and `remove(atOffsets:)` go through the context and fit `onDelete`. A
+`@Reference` reads as an optional, and `$folder` is a `Binding` with no operations: setting a folder replaces the old one, and `nil` removes it. Either way a change is the difference between the old
+value and the new, as Versioning's `DiffableByElement` measures it, and the context applies it as drafts. A
+reference's place is when it was added, which one timestamp orders on both sides of a many-to-many relationship, so a
+list has no `move`, and each tag it gains is added last. Each read takes three statements however many tags there
+are.
+
+`ForEach($tags) { $tag in … }` and `ForEach($notes) { $note in … }` hand each row a `Binding` that edits its value as a
+draft, so typing in one row refreshes that row alone. A row given one element of `note.tags` reads it with
+`Referenced(tag)`, whose `Binding` edits that tag, points the reference at another tag when set to one, and removes it
+when set to `nil`. `@Records` and `@Referenced` keep what they read and, when only a value they show changed, read that
+value again rather than the list.
+
+```swift
+struct NoteDetail: View {
+    @Referenced private var tags: [Tag]
+    @Referenced private var folder: Folder?
+
+    init(note: Note) {
+        _tags = Referenced(note.tags)
+        _folder = Referenced(note.folder)
+    }
+
+    var body: some View {
+        List {
+            ForEach($tags) { $tag in TextField("Name", text: $tag.name) }
+                .onDelete { try? $tags.remove(atOffsets: $0) }
+        }
+        Picker("Folder", selection: $folder) { … }
+    }
+}
+
+struct TagRow: View {
+    @Referenced private var tag: Tag?
+
+    init(tag: Reference<Tag>) { _tag = Referenced(tag) }
+
+    var body: some View { Text(tag?.name ?? "") }
+}
+```
+
 `delete` finds everything its rules reach before changing anything, against the context's drafts. A context follows
 its database: a draft nobody edited takes what another device saved, an edit is merged onto it as `save()` would merge
 it, and a drafted reference to a value deleted elsewhere is dropped. Its queries lay its drafts over the database's
@@ -289,7 +365,7 @@ List(notes) { … }
 
 ```swift
 let pinned: [Note] = try database.fetch(Note.self, where: #Predicate { $0.isPinned }, sortBy: [SortDescriptor(\.title)], limit: 20)
-let tagged: Int = try database.count(Note.self, where: #Predicate { $0.tags.contains { $0.id == tagID } })
+let tagged: Int = try database.count(Note.self, where: #Predicate { note in note.tags.contains { tag in tag.id == tagID } })
 ```
 
 A query returns exactly what Swift would: every value of the type decoded, then `filter`, `sorted(using:)`,
@@ -302,10 +378,11 @@ does.
 SQLite runs:
 
 - stored properties, also through optional chaining and inside a list's elements, compared with constants or with
-  each other, and relationships by their targets' ids.
+  each other, and relationships by their targets' ids, such as `$0.folder.id == id` and `$0.folder.isEmpty`.
 - `&&`, `||`, `!`, `??` and the ternary, and arithmetic on integers and `Double`s.
 - `count` and `isEmpty` of text, lists, sets and relationships.
-- a list's `contains(_:)`, `contains(where:)` and `allSatisfy(_:)`, and a range's `contains(_:)`.
+- a list's `contains(_:)`, a list's or a relationship's `contains(where:)` and `allSatisfy(_:)`, and a range's
+  `contains(_:)`.
 - `String`'s `contains(_:)`, `starts(with:)` and `localizedStandardContains(_:)`.
 
 Anything else, such as a computed property, throws `unsupportedPredicate` naming it, as SwiftData does, rather than

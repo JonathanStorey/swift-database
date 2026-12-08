@@ -411,7 +411,7 @@ struct Folder: Codable, Identifiable {
 
 struct Note: Codable, Identifiable {
     var id: String
-    @Reference(from: \Folder.notes) var folder: Reference<Folder>?   // answers Folder.notes: a one-to-many relationship
+    @Reference(from: \Folder.notes) var folder: Reference<Folder>    // answers Folder.notes: a one-to-many relationship
     @References var tags: References<Tag>                            // answered by Tag.notes: a many-to-many relationship
     @References var related: References<Note>                        // answered by nothing: one-sided
 }
@@ -463,12 +463,12 @@ in its `schema(for:)`. Each reference property appears under its name with an un
 which is never a key in the JSON:
 
 ```json
-"_folder":  {"type": "string", "x-reference": "Note.folder: Reference<Folder>?", "x-source": "notes"},
+"_folder":  {"type": "string", "x-reference": "Note.folder: Reference<Folder>", "x-source": "notes"},
 "_tags":    {"type": "array", "items": {"type": "integer"}, "x-reference": "Note.tags: References<Tag>"},
 "_related": {"type": "array", "items": {"type": "string"}, "x-reference": "Note.related: References<Note>"}
 ```
 
-- **`x-reference`** is the property as Swift declares it: `Reference<T>?` holds one, and `References<T>` holds many.
+- **`x-reference`** is the property as Swift declares it: `Reference<T>` holds one, and `References<T>` holds many.
 - **`x-source`** is on the side with `from:`, naming the property it answers, or `"self"`.
 - **`x-delete-rule`** is on the source side when it is `cascade` or `deleteOrphans`, and absent for `nullify`.
 

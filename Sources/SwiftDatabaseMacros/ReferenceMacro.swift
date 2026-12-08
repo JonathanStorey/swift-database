@@ -4,7 +4,7 @@ public import SwiftSyntax
 import SwiftSyntaxBuilder
 public import SwiftSyntaxMacros
 
-/// `@Reference` and `@References`: turn `var folder: Reference<Folder>?` or `var tags: References<Tag>` into a
+/// `@Reference` and `@References`: turn `var folder: Reference<Folder>` or `var tags: References<Tag>` into a
 /// read-only property backed by a private stored `_tags`, whose type carries the reference so it survives decoding and
 /// reaches the schema.
 ///
@@ -12,7 +12,7 @@ public import SwiftSyntaxMacros
 /// @References(to: Note.self, deleteRule: .cascade) var notes: References<Note>
 ///
 /// // inside `struct Folder`, expands to
-/// var notes: References<Note> { get { _notes.references } }
+/// var notes: References<Note> { get { _notes.references(of: self) } }
 /// private var _notes = _RelationshipStorage<_Relationship_notes>()
 /// private enum _Relationship_notes: _RelationshipDescription {
 ///     typealias Holder = Folder
@@ -39,9 +39,8 @@ extension ReferenceMacro: AccessorMacro {
         guard let property: (name: String, target: String, isMany: Bool) = try? declaration.relationshipProperty(node) else {
             return []
         }
-        // A `@Reference` reads its newest reference, so when two devices each set it, the later one shows until the
-        // database deletes the other.
-        return [property.isMany ? "get { _\(raw: property.name).references }" : "get { _\(raw: property.name).references.last }"]
+        // Either carries its holder, so it reads and changes on its own.
+        return [property.isMany ? "get { _\(raw: property.name).references(of: self) }" : "get { _\(raw: property.name).reference(of: self) }"]
     }
 }
 
@@ -56,7 +55,7 @@ extension ReferenceMacro: PeerMacro {
         let property: (name: String, target: String, isMany: Bool) = try declaration.relationshipProperty(node)
         let marker: String = "_Relationship_" + property.name
         if attribute == "@Reference" && property.isMany {
-            throw MacroExpansionErrorMessage("@Reference holds one value, as Reference<\(property.target)>?. Use @References for many.")
+            throw MacroExpansionErrorMessage("@Reference holds one value, as Reference<\(property.target)>. Use @References for many.")
         }
         if attribute == "@References" && !property.isMany {
             throw MacroExpansionErrorMessage("@References holds many values, as References<\(property.target)>. Use @Reference for one.")
@@ -120,9 +119,9 @@ private extension DeclSyntaxProtocol {
     /// The property `attribute`, such as `@References`, is attached to: its name, its target's type as written, and
     /// whether it holds many.
     ///
-    /// - Throws: Unless it is one `var` with a type of `References<Target>` or `Reference<Target>?`, no initializer and
+    /// - Throws: Unless it is one `var` with a type of `References<Target>` or `Reference<Target>`, no initializer and
     ///   no accessors. A missing type, or a type naming the target another way, such as `Photo?`, `[Photo]`,
-    ///   `Photo.ID?` or `[Reference<Photo>]`, is refused with a Fix-It writing the right type in its place.
+    ///   `Photo.ID?`, `Reference<Photo>?` or `[Reference<Photo>]`, is refused with a Fix-It writing the right type in its place.
     func relationshipProperty(_ attribute: AttributeSyntax) throws -> (name: String, target: String, isMany: Bool) {
         let macro: String = "@" + (attribute.attributeName.trimmedDescription.split(separator: ".").last ?? "")
         guard let variable = self.as(VariableDeclSyntax.self), variable.bindingSpecifier.tokenKind == .keyword(.var),
@@ -152,11 +151,8 @@ private extension DeclSyntaxProtocol {
         }
 
         let type: TypeSyntax? = binding.typeAnnotation?.type
-        if let type, let found = target(of: type), found.isMany {
-            return (name, found.target, true)
-        }
-        if let wrapped = type?.as(OptionalTypeSyntax.self)?.wrappedType, let found = target(of: wrapped), !found.isMany {
-            return (name, found.target, false)
+        if let type, let found = target(of: type) {
+            return (name, found.target, found.isMany)
         }
 
         // The type does not fit. The target is the one the arguments name, as `to: Photo.self` or
@@ -187,12 +183,12 @@ private extension DeclSyntaxProtocol {
         }
         let written: String? = element.map { target(of: $0)?.target ?? $0.trimmedDescription }
         guard let target = named ?? written else {
-            let shapes: String = macro == "@Reference" ? "Reference<Target>?" : "References<Target>"
+            let shapes: String = macro == "@Reference" ? "Reference<Target>" : "References<Target>"
             throw MacroExpansionErrorMessage("\(macro)'s property needs its type, \(shapes), where Target is the type it points at.")
         }
 
         // The type to offer: the one the attribute holds.
-        let offer: String = macro == "@Reference" ? "Reference<\(target)>?" : "References<\(target)>"
+        let offer: String = macro == "@Reference" ? "Reference<\(target)>" : "References<\(target)>"
         let fixIt: FixIt = {
             let annotation = TypeAnnotationSyntax(colon: .colonToken(trailingTrivia: .space), type: TypeSyntax(stringLiteral: offer))
             if let type {

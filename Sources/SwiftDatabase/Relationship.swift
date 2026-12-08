@@ -2,7 +2,7 @@ import CSQLite
 public import Versioning
 
 /// Makes a property a read-only reference to one value, each reference held by a reference row of its own rather than
-/// inside the holder's JSON, such as `@Reference var cover: Reference<Photo>?`.
+/// inside the holder's JSON, such as `@Reference var cover: Reference<Photo>`.
 ///
 /// ```swift
 /// struct Folder: Codable, Identifiable {
@@ -12,7 +12,7 @@ public import Versioning
 ///
 /// struct Note: Codable, Identifiable {
 ///     var id: String
-///     @Reference(from: \Folder.notes) var folder: Reference<Folder>?
+///     @Reference(from: \Folder.notes) var folder: Reference<Folder>
 ///     @References var tags: References<Tag>
 ///     @References var related: References<Note>
 /// }
@@ -22,12 +22,14 @@ public import Versioning
 ///     @References(from: \Note.tags) var notes: References<Note>
 /// }
 ///
-/// note.tags.map(\.id)  // [Tag.ID], in the order they were added
-/// note.folder?.id      // Folder.ID
+/// note.tags.map(\.id)   // [Tag.ID?], in the order they were added
+/// note.tags[0]          // Reference<Tag> to the first tag added
+/// note.folder.id        // Folder.ID?
+/// note.folder == nil    // whether the note is in no folder
 /// ```
 ///
-/// The property is `Reference<Target>?` for `@Reference` or `References<Target>` for `@References`, and has no
-/// initial value: it is empty until it is filled from its references.
+/// The property is `Reference<Target>` for `@Reference` or `References<Target>` for `@References`, and has no initial
+/// value: it is empty until it is filled from its references.
 ///
 /// A reference that another property answers with `from:`, as `Note.folder` answers `Folder.notes`, is a relationship
 /// between the two, and their two shapes decide its kind: many answered by one is one-to-many, one by one is
@@ -39,7 +41,7 @@ public import Versioning
 /// hold too, such as a tag, takes `.deleteOrphans`, which any reference can have.
 ///
 /// The macro stores the property privately as `_cover`, whose type carries the reference, so it survives decoding and
-/// the holder's schema records it under `_cover`, such as `{"x-reference": "Album.cover: Reference<Photo>?"}`, with
+/// the holder's schema records it under `_cover`, such as `{"x-reference": "Album.cover: Reference<Photo>"}`, with
 /// `x-delete-rule` when it is not `nullify`. It is never encoded, so the holder's JSON and a server never see it.
 @attached(accessor)
 @attached(peer, names: prefixed(_), prefixed(_Relationship_))
@@ -47,21 +49,21 @@ public macro Reference(deleteRule: Relationship.DeleteRule = .nullify) =
     #externalMacro(module: "SwiftDatabaseMacros", type: "ReferenceMacro")
 
 /// A ``Reference(deleteRule:)`` naming the type it points at, which must be the type in the property's `Reference`,
-/// such as `@Reference(to: Photo.self) var cover: Reference<Photo>?`.
+/// such as `@Reference(to: Photo.self) var cover: Reference<Photo>`.
 @attached(accessor)
 @attached(peer, names: prefixed(_), prefixed(_Relationship_))
 public macro Reference<Target: Identifiable & Codable>(to: Target.Type, deleteRule: Relationship.DeleteRule = .nullify) =
     #externalMacro(module: "SwiftDatabaseMacros", type: "ReferenceMacro")
 
 /// Makes a property the other side of a reference on its target, such as
-/// `@Reference(from: \Folder.notes) var folder: Reference<Folder>?`.
+/// `@Reference(from: \Folder.notes) var folder: Reference<Folder>`.
 ///
 /// `inverse` is a property on the type this property points at, which must point back at this property's type and
 /// have no `from:` of its own. On a type pointing at itself, `\Contact.self` makes the property its own other side, so
 /// that its references read the same from either end.
 ///
 /// The schema records it as `x-source`, the other property's name, such as `{"x-reference": "Note.folder:
-/// Reference<Folder>?", "x-source": "notes"}`, or `"self"`.
+/// Reference<Folder>", "x-source": "notes"}`, or `"self"`.
 @attached(accessor)
 @attached(peer, names: prefixed(_), prefixed(_Relationship_))
 public macro Reference<Root>(from inverse: PartialKeyPath<Root>) =
@@ -153,7 +155,7 @@ public protocol _RelationshipDescription {
 
 /// The stored side of a `@Reference` or `@References` property: its references, in the order they
 /// were added.
-public struct _RelationshipStorage<Description: _RelationshipDescription>: Hashable, Sendable {
+public struct _RelationshipStorage<Description: _RelationshipDescription>: Hashable {
     /// The references, in the order they were added.
     public let references: References<Description.Target>
 
@@ -162,9 +164,23 @@ public struct _RelationshipStorage<Description: _RelationshipDescription>: Hasha
         references = References()
     }
 
-    /// `references` of `source` in `zone`, in the order they were added.
-    init(_ references: [Reference<Description.Target>], source: Relationship.Reference.Path? = nil, zone: JSONRepresentation? = nil) {
-        self.references = References(references, source: source, zone: zone)
+    /// `references`, as decoding fills them.
+    init(_ references: References<Description.Target>) {
+        self.references = references
+    }
+}
+
+extension _RelationshipStorage: Sendable where Description.Target.ID: Sendable {}
+
+extension _RelationshipStorage where Description.Holder: Encodable & Identifiable & Sendable, Description.Holder.ID: Encodable {
+    /// The references, held by `holder`, so they read and change on their own, as a `@References` property gives them.
+    public func references(of holder: Description.Holder) -> References<Description.Target> {
+        references.held(by: holder, at: Description.name)
+    }
+
+    /// The newest reference, held by `holder`, so it reads and changes on its own, as a `@Reference` property gives it.
+    public func reference(of holder: Description.Holder) -> Reference<Description.Target> {
+        Reference(references(of: holder))
     }
 }
 
@@ -183,22 +199,11 @@ extension _RelationshipStorage: Codable {
             let ids: [Description.Target.ID] = Description.isMany
                 ? (try? container?.decode([Description.Target.ID].self)) ?? []
                 : (try? container?.decode(Description.Target.ID.self)).map { [$0] } ?? []
-            let holder = Relationship.Reference.Path(type: holderType, path: Description.name, id: .null)
-            self.init(ids.compactMap { (id: Description.Target.ID) -> Reference<Description.Target>? in
-                guard let encodable = id as? any Encodable, let json = try? JSONRepresentation(encodable) else { return nil }
-                let target = Relationship.Reference.Path(type: String(describing: Description.Target.self), path: nil, id: json)
-                return try? Reference<Description.Target>(Relationship.Reference(source: holder, target: target), holder: holder)
-            })
+            self.init(References(ids))
             return
         }
         let holder = Relationship.Reference.Path(type: holderType, path: Description.name, id: id)
-        let zone: JSONRepresentation? = decoder.userInfo[.zone] as? JSONRepresentation
-        // A reference of this property names the holder at one end. One whose other id is not a `Target.ID` is left
-        // out.
-        self.init(references.compactMap { (reference: Relationship.Reference) -> Reference<Description.Target>? in
-            guard reference.source == holder || reference.target == holder else { return nil }
-            return try? Reference<Description.Target>(reference, holder: holder, zone: zone)
-        }, source: holder, zone: zone)
+        self.init(References(references, from: holder, zone: decoder.userInfo[.zone] as? JSONRepresentation))
     }
 
     /// Writes `null`. A keyed container leaves the property out instead.
@@ -209,14 +214,14 @@ extension _RelationshipStorage: Codable {
 }
 
 /// The holder's schema records the property as `x-reference`, as Swift declares it, such as
-/// `"Note.tags: References<Tag>"` or `"Note.folder: Reference<Folder>?"`, then `x-source` on an answering side and
+/// `"Note.tags: References<Tag>"` or `"Note.folder: Reference<Folder>"`, then `x-source` on an answering side and
 /// `x-delete-rule` when it is not `nullify`.
 extension _RelationshipStorage: JSONAnnotatable {
     public static var annotations: Set<JSONAnnotation> {
         let target: String = String(describing: Description.Target.self)
         let property: String = "\(String(describing: Description.Holder.self)).\(Description.name)"
         var annotations: Set<JSONAnnotation> = [
-            .keyword("reference", values: ["\(property): \(Description.isMany ? "References<\(target)>" : "Reference<\(target)>?")"]),
+            .keyword("reference", values: ["\(property): \(Description.isMany ? "References<\(target)>" : "Reference<\(target)>")"]),
         ]
         if let source = Description.source {
             annotations.insert(.keyword("source", values: [source]))
@@ -298,8 +303,8 @@ extension [String: JSONSchema] {
                         }
                         if declared.hasPrefix("References<") && declared.hasSuffix(">") {
                             properties.append((type, name, String(declared.dropFirst(11).dropLast(1)), true, source, deleteRule))
-                        } else if declared.hasPrefix("Reference<") && declared.hasSuffix(">?") {
-                            properties.append((type, name, String(declared.dropFirst(10).dropLast(2)), false, source, deleteRule))
+                        } else if declared.hasPrefix("Reference<") && declared.hasSuffix(">") {
+                            properties.append((type, name, String(declared.dropFirst(10).dropLast(1)), false, source, deleteRule))
                         } else {
                             throw .schema("\(type).\(name) is a reference of an unknown shape: \(declared).")
                         }

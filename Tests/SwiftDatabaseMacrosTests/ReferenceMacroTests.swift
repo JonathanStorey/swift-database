@@ -28,7 +28,7 @@ struct ReferenceMacroTests {
             struct Folder {
                 var notes: References<Note> {
                     get {
-                        _notes.references
+                        _notes.references(of: self)
                     }
                 }
 
@@ -60,16 +60,16 @@ struct ReferenceMacroTests {
             """
             extension Library {
                 final class Note {
-                    @Reference(from: \\Folder.notes) public var folder: Reference<Folder>?
+                    @Reference(from: \\Folder.notes) public var folder: Reference<Folder>
                 }
             }
             """,
             expands: """
             extension Library {
                 final class Note {
-                    public var folder: Reference<Folder>? {
+                    public var folder: Reference<Folder> {
                         get {
-                            _folder.references.last
+                            _folder.reference(of: self)
                         }
                     }
 
@@ -108,7 +108,7 @@ struct ReferenceMacroTests {
             struct Contact {
                 var friends: References<Contact> {
                     get {
-                        _friends.references
+                        _friends.references(of: self)
                     }
                 }
 
@@ -139,14 +139,14 @@ struct ReferenceMacroTests {
         expect(
             """
             struct Album {
-                @Reference var cover: Reference<Photo>?
+                @Reference var cover: Reference<Photo>
             }
             """,
             expands: """
             struct Album {
-                var cover: Reference<Photo>? {
+                var cover: Reference<Photo> {
                     get {
-                        _cover.references.last
+                        _cover.reference(of: self)
                     }
                 }
 
@@ -178,7 +178,7 @@ struct ReferenceMacroTests {
             struct Note {
                 var tags: References<Tag> {
                     get {
-                        _tags.references
+                        _tags.references(of: self)
                     }
                 }
             }
@@ -189,7 +189,7 @@ struct ReferenceMacroTests {
             ("@References(from: \\Folder.notes)", "@References's from: is a key path to a property of Tag, such as \\Tag.items, or \\Tag.self for its own other side."),
             ("@References(from: \\Tag.notes.first)", "@References's from: is a key path to a property of Tag, such as \\Tag.items, or \\Tag.self for its own other side."),
             ("@References(inverse: \\Tag.notes)", "@References takes no inverse:."),
-            ("@Reference", "@Reference holds one value, as Reference<Tag>?. Use @References for many."),
+            ("@Reference", "@Reference holds one value, as Reference<Tag>. Use @References for many."),
         ] {
             expect(
                 """
@@ -208,13 +208,14 @@ struct ReferenceMacroTests {
         for (attribute, property, message, fixIts, fixed) in [
             ("@References", "var tags: [Tag.ID]", "@References's property is References<Tag>, not [Tag.ID].", ["Use References<Tag>"], "var tags: References<Tag>"),
             ("@References", "var tags: [Reference<Tag>]", "@References's property is References<Tag>, not [Reference<Tag>].", ["Use References<Tag>"], "var tags: References<Tag>"),
-            ("@Reference(from: \\Folder.notes)", "var folder: Folder?", "@Reference's property is Reference<Folder>?, not Folder?.", ["Use Reference<Folder>?"], "var folder: Reference<Folder>?"),
+            ("@Reference(from: \\Folder.notes)", "var folder: Folder?", "@Reference's property is Reference<Folder>, not Folder?.", ["Use Reference<Folder>"], "var folder: Reference<Folder>"),
             ("@References(from: \\Folder.notes)", "var notes", "@References's property needs its type, References<Folder>.", ["Add the type References<Folder>"], "var notes: References<Folder>"),
-            ("@Reference(to: Photo.self)", "var cover", "@Reference's property needs its type, Reference<Photo>?.", ["Add the type Reference<Photo>?"], "var cover: Reference<Photo>?"),
-            ("@Reference", "var cover: Photo", "@Reference's property is Reference<Photo>?, not Photo.", ["Use Reference<Photo>?"], "var cover: Reference<Photo>?"),
+            ("@Reference(to: Photo.self)", "var cover", "@Reference's property needs its type, Reference<Photo>.", ["Add the type Reference<Photo>"], "var cover: Reference<Photo>"),
+            ("@Reference", "var cover: Photo", "@Reference's property is Reference<Photo>, not Photo.", ["Use Reference<Photo>"], "var cover: Reference<Photo>"),
+            ("@Reference", "var cover: Reference<Photo>?", "@Reference's property is Reference<Photo>, not Reference<Photo>?.", ["Use Reference<Photo>"], "var cover: Reference<Photo>"),
             ("@References(to: Photo.self)", "var photos // in order", "@References's property needs its type, References<Photo>.", ["Add the type References<Photo>"], "var photos: References<Photo> // in order"),
             ("@References", "var photos: [Photo.ID]?", "@References's property is References<Photo>, not [Photo.ID]?.", ["Use References<Photo>"], "var photos: References<Photo>"),
-            ("@Reference", "var cover", "@Reference's property needs its type, Reference<Target>?, where Target is the type it points at.", [], "var cover"),
+            ("@Reference", "var cover", "@Reference's property needs its type, Reference<Target>, where Target is the type it points at.", [], "var cover"),
         ] {
             expect(
                 """
@@ -263,7 +264,7 @@ struct ReferenceMacroTests {
             expands: """
             var tags: References<Tag> {
                 get {
-                    _tags.references
+                    _tags.references(of: self)
                 }
             }
             """,

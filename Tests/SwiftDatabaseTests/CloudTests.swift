@@ -402,7 +402,7 @@ struct CloudReferenceTests {
         try a.transaction { $0.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags) }
         try await a.sync()
         try await b.sync()
-        #expect(try b.fetch(Note.self, id: "n1")?.tags.map(\.id) == [1])
+        #expect(try b.fetch(Note.self, id: "n1").map { $0.tags.ids } == [1])
     }
 
     @Test func aTagAddedToANoteDeletedElsewhereGoesEverywhere() async throws {
@@ -435,7 +435,7 @@ struct CloudReferenceTests {
         try await b.sync()
         try await a.sync()
         for device in [a, b] {
-            #expect(try device.fetch(Note.self, id: "n1")?.folder?.id == "f2")
+            #expect(try device.fetch(Note.self, id: "n1")?.folder.id == "f2")
             #expect(try device.fetch(Folder.self, id: "f1")?.notes.isEmpty == true)
             #expect(try references(on: device).count == 1)
         }
@@ -458,7 +458,7 @@ struct CloudReferenceTests {
         try await b.sync()
         try await a.sync()
         for device in [a, b] {
-            #expect(try device.fetch(Note.self, id: "n1")?.tags.map(\.id) == [2, 1])
+            #expect(try device.fetch(Note.self, id: "n1").map { $0.tags.ids } == [2, 1])
             #expect(try references(on: device).count == 2)
         }
         let versions: [Int] = cloud.state.withLock { $0.records.values.filter { $0.id.type == "Reference" }.map(\.version) }
@@ -479,7 +479,7 @@ struct CloudReferenceTests {
         }
         try await a.sync()
         try await b.sync()
-        #expect(try b.fetch(Note.self, id: "n1")?.tags.map(\.id) == [2, 3, 1])
+        #expect(try b.fetch(Note.self, id: "n1").map { $0.tags.ids } == [2, 3, 1])
         #expect(references(on: cloud) == 3, "Moved as one edit, not a deletion and a new reference.")
     }
 }
