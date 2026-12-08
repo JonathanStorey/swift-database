@@ -52,14 +52,23 @@ struct ReferencedTests {
         let (context, note) = try context()
         let records = try records(of: note, in: context)
         #expect(records.map(\.id) == [1, 2, 3])
-        #expect(try records.append(Tag(id: 4)))
-        #expect(try !records.append(Tag(id: 2)), "A tag already here stays where it is.")
+        #expect(records.append(Tag(id: 4)))
+        #expect(!records.append(Tag(id: 2)), "A tag already here stays where it is.")
         try records.remove(Tag(id: 1))
         #expect(try tags(of: note, in: context) == [2, 3, 4])
         #expect(try context.fetch(Tag.self, id: 4) != nil, "A new tag is inserted with its reference.")
         #expect(try context.database.fetch(Note.self, id: "n1")?.tags.map(\.id) == [1, 2, 3], "Nothing is saved until the context saves.")
         try self.records(of: note, in: context).remove(atOffsets: [0, 2])
         #expect(try tags(of: note, in: context) == [3])
+    }
+
+    @Test func anAppendTheContextRefusesAddsNothing() throws {
+        let (context, note) = try context()
+        let refusing = ReferencedRecords<Tag>([], context: context) { context, tag, _ throws(DatabaseError) in
+            try context.insert(tag, into: note, at: \Note.id, zone: nil)
+        }
+        #expect(!refusing.append(Tag(id: 4)), "Note.id is no reference, so the context refuses it, which is logged.")
+        #expect(try context.fetch(Tag.self, id: 4) == nil, "Nothing is drafted.")
     }
 
     @Test func aMoveAddsAgainFromTheFirstValueThatMoves() throws {
@@ -79,7 +88,7 @@ struct ReferencedTests {
     @Test func withoutAContextAListShowsAndChangesNothing() throws {
         let records = try records(of: Note(id: "n1"), in: nil)
         #expect(records.isEmpty)
-        #expect(try !records.append(Tag(id: 1)))
+        #expect(!records.append(Tag(id: 1)))
         try records.move(fromOffsets: [0], toOffset: 0)
     }
 

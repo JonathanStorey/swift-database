@@ -14,7 +14,7 @@ public import SwiftUI
 ///         .onDelete { try? $tags.remove(atOffsets: $0) }
 ///         .onMove { try? $tags.move(fromOffsets: $0, toOffset: $1) }
 /// }
-/// Button("Add tag") { try? $tags.append(Tag(name: "New")) }
+/// Button("Add tag") { $tags.append(Tag(name: "New")) }
 /// ```
 ///
 /// Its values are what the context had when the view's body read them, drafts included, leaving out any deleted one.
@@ -47,16 +47,21 @@ public struct ReferencedRecords<Value: Identifiable>: RandomAccessCollection {
     public subscript(position: Int) -> Value { elements[position] }
 
     /// Adds a reference to `value` after the others, as `Context.insert(_:into:at:)` does, and returns `true`, or
-    /// returns `false` when it is already here, where it stays, since a value holds one reference to each target, as
-    /// `Set.insert(_:)` reports a member it already has. A value the context has none of is inserted with it.
+    /// returns `false` when it adds nothing: when `value` is already here, where it stays, since a value holds one
+    /// reference to each target, as `Set.insert(_:)` reports a member it already has, or when the context refuses it,
+    /// which it logs, as relating a value to itself through one property. A value the context has none of is
+    /// inserted with it.
     ///
     /// ```swift
-    /// if try !$tags.append(tag) { showAlreadyTagged = true }
+    /// if !$tags.append(tag) { showAlreadyTagged = true }
     /// ```
     @MainActor @discardableResult
-    public func append(_ value: Value) throws(DatabaseError) -> Bool {
+    public func append(_ value: Value) -> Bool {
         guard let context else { return false }
-        return try change(context, value, true)
+        do { return try change(context, value, true) } catch {
+            context.log("@Referenced could not append \(Value.self) \(value.id): \(error)")
+            return false
+        }
     }
 
     /// Removes the reference to `value`, as `Context.remove(_:from:at:)` does. Both values stay.
