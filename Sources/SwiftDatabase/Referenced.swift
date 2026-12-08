@@ -71,7 +71,7 @@ public struct Referenced<Value>: DynamicProperty {
     ) where Value == Target?, Root.ID: Codable & Sendable, Target.ID: Codable & Sendable {
         // The newest, as the property reads it, should two devices each have set it. Only a list has operations, so
         // nothing writes through it.
-        self.init(root, at: keyPath, reading: \.last, writing: { _ in [] })
+        self.init(root, at: keyPath, reading: \.last, writing: { _ in [Target]() })
     }
 
     /// The property at `keyPath` of `root`, read as `Value` from its targets, in order, by `reading`, and written by
