@@ -231,6 +231,51 @@ extension Database {
             try fetch(T.self, id: value.id)
         }
 
+        /// The value stored under `key` in this context's `zone`, or `defaultValue` when none is, as `@DataStorage`
+        /// reads it and as `UserDefaults` keeps a value under a key.
+        ///
+        /// A stored value is apart from every value of its type a query reads, and keys are per type, so
+        /// `Preferences` under `"main"` and `Layout` under `"main"` are two values. Its type must be registered, as
+        /// every stored type is, and it may hold `@Asset` properties and one-sided `@Reference` and `@References`
+        /// properties, which need it to be `Identifiable`, though its `id` names nothing. It is saved at once, never
+        /// drafted, as `UserDefaults` saves: `Batch.insert(_:forKey:in:)` and `@DataStorage` write it, and
+        /// `save()` and `rollback()` never touch it. `defaultValue` comes back as if stored there, so a reference
+        /// added to it, as a draft like any other, is the stored value's. A view reading it refreshes when that value
+        /// changes, and for no other.
+        ///
+        /// ```swift
+        /// let preferences: Preferences = try context.fetch(forKey: "preferences", default: Preferences())
+        /// ```
+        ///
+        /// - Throws: `DatabaseError.schema` when its type is not registered.
+        public func fetch<T: Codable>(forKey key: String, default defaultValue: T) throws(Error) -> T {
+            try fetch(forKey: key, default: defaultValue, in: zone)
+        }
+
+        /// The value stored under `key` in `zone`, or `defaultValue`, as `fetch(forKey:default:)` reads it in this
+        /// context's `zone`.
+        public func fetch<T: Codable>(forKey key: String, default defaultValue: T, in zone: Server.Zone) throws(Error) -> T {
+            let identifier: Snapshot.ID = try storageID(of: T.self, forKey: key, in: zone)
+            observe(.value(identifier))
+            observe(.values(Self.referenceType, zone))
+            if let value: T = try fetch(T.self, at: identifier) { return value }
+            // Read as if stored, so its references name where it is stored. A type without any needs no reading.
+            guard database.schemas[identifier.type]?.referenceNames.isEmpty == false,
+                  let json: Data = try? JSONEncoder().encode(defaultValue) else { return defaultValue }
+            return database.decode(T.self, from: json, id: identifier, userInfo: try referenceInfo(for: identifier)) ?? defaultValue
+        }
+
+        /// Where the value of `type` stored under `key` in `zone` is.
+        ///
+        /// - Throws: `.schema` when `type` is not registered.
+        private func storageID<T>(of type: T.Type, forKey key: String, in zone: Server.Zone) throws(Error) -> Snapshot.ID {
+            let identifier = Snapshot.ID(type, forKey: key, zone: zone)
+            guard database.schemas[identifier.type] != nil else {
+                throw .schema("\(type) is not registered, so no value of it can be stored under \"\(key)\".")
+            }
+            return identifier
+        }
+
         /// Why the server last refused `value` in this context's `zone`, such as a record too large, as it saved it, or
         /// `nil` when it has not, as `Result.failure` holds why a call failed.
         ///
@@ -302,7 +347,12 @@ extension Database {
 
         /// The value of `type` with `id` in `zone`, as `fetch(_:id:)` describes, observing nothing.
         private func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone) throws(Error) -> T? where T.ID: Codable & Sendable {
-            let identifier = Snapshot.ID(type, id: id, zone: zone)
+            try fetch(type, at: Snapshot.ID(type, id: id, zone: zone))
+        }
+
+        /// The value at `identifier` as this context has it, its draft or else its saved value, decoded as `type` with
+        /// its references, or `nil` when it was deleted, there is none, or `type` cannot read it.
+        private func fetch<T: Decodable>(_ type: T.Type, at identifier: Snapshot.ID) throws(Error) -> T? {
             let json: Data?
             if let draft: Draft = drafts[identifier] {
                 json = draft.ours.map { Data($0.description.utf8) }
@@ -310,8 +360,14 @@ extension Database {
                 json = try database.rows(where: "id = ?", [identifier.text]).first?.json
             }
             guard let json else { return nil }
-            let found: [Relationship.Reference] = try references(of: identifier)
-            return database.decode(type, from: json, id: identifier, userInfo: [.references: found, .holder: identifier.id, .zone: JSONRepresentation(identifier: identifier.zone)])
+            return database.decode(type, from: json, id: identifier, userInfo: try referenceInfo(for: identifier))
+        }
+
+        /// What decoding the value at `identifier` needs to fill its references as this context has them: each one
+        /// touching it, its id, its zone, and its type's name, which a value stored under a key names its own.
+        private func referenceInfo(for identifier: Snapshot.ID) throws(Error) -> [CodingUserInfoKey: any Sendable] {
+            [.references: try references(of: identifier), .holder: identifier.id, .holderType: identifier.type,
+             .zone: JSONRepresentation(identifier: identifier.zone)]
         }
 
         /// The values `references` point at now, as `fetch(_:)` reads them, with what the list depends on: the
@@ -878,6 +934,26 @@ extension Database.Context: RecordsContext {
 
     func insert<T: Codable & Identifiable>(_ value: T, zone: (any Sendable)?) throws(DatabaseError) where T.ID: Codable & Sendable {
         insert(value, in: try self.zone(zone))
+    }
+
+    func fetch<T: Codable>(forKey key: String, default defaultValue: T, zone given: (any Sendable)?) throws(DatabaseError) -> T {
+        try fetch(forKey: key, default: defaultValue, in: try self.zone(given))
+    }
+
+    /// Saves at once, as `UserDefaults` does, and tells each view reading it without waiting to follow the save.
+    func insert<T: Codable>(_ value: T, forKey key: String, zone given: (any Sendable)?) throws(DatabaseError) {
+        let zone: Server.Zone = try self.zone(given)
+        let identifier: Database.Snapshot.ID = try storageID(of: T.self, forKey: key, in: zone)
+        let row = Database.Snapshot(value, forKey: key, zone: zone)
+        // The same value again, such as a binding set twice, is no change and sends nothing.
+        if drafts[identifier] == nil, let saved: Data = try database.rows(where: "id = ?", [identifier.text]).first?.json,
+           JSONRepresentation(data: saved) == row.json.flatMap(JSONRepresentation.init(data:)) {
+            return
+        }
+        try database.apply([.row(row)])
+        // A draft, such as one a reference opened, would hide what was saved.
+        if drafts.removeValue(forKey: identifier) != nil { notify(.drafts) }
+        notify(.value(identifier))
     }
 
     func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, zone: (any Sendable)?) throws(DatabaseError) where T.ID: Codable & Sendable {

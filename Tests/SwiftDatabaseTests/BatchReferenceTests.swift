@@ -118,7 +118,7 @@ struct BatchReferenceTests {
     @Test func aServerSeesEachPropertysRules() throws {
         let database = try database()
         let relationships = LocalDatabase.Session(database: database).relationships
-        #expect(relationships.count == 5)
+        #expect(relationships.filter { !$0.key.isStorageName }.count == 5, "Besides those of values stored under keys.")
         let notes = try #require(relationships["Folder.notes"])
         #expect(notes.target == "Note" && notes.inverse == "folder" && notes.kind == .oneToMany && notes.deleteRule == .cascade)
         let related = try #require(relationships["Note.related"])

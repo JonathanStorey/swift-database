@@ -27,14 +27,14 @@ struct ServerSchemaTests {
     @Test func aServerWithoutItsOwnSchemaGetsEachTypesJSONSchema() throws {
         let database = try Database(for: [Note.self], server: KeyedServer(), file: nil)
         let session = Database<KeyedServer>.Session(database: database)
-        #expect(session.schemas == ["Note": try JSONSchema(for: Note.self)])
+        #expect(session.schemas == ["Note": try JSONSchema(for: Note.self), "DataStorage_Note": try JSONSchema(for: Note.self)])
     }
 
     @Test func aServerGetsItsOwnSchemaByTypeName() throws {
         let database = try Database(for: [Note.self], server: NamingServer(), file: nil)
         let session = Database<NamingServer>.Session(database: database)
-        #expect(session.schemas == ["Note": String(reflecting: Note.self)])
-        #expect(database.schemas == ["Note": try JSONSchema(for: Note.self)])
+        #expect(session.schemas == ["Note": String(reflecting: Note.self), "DataStorage_Note": String(reflecting: Note.self)], "Asked once.")
+        #expect(database.schemas == ["Note": try JSONSchema(for: Note.self), "DataStorage_Note": try JSONSchema(for: Note.self)])
     }
 
     @Test func aTypeTheServerRefusesFailsTheOpen() throws {

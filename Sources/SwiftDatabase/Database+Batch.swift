@@ -71,6 +71,26 @@ extension Database {
             changes.append(.zone(zone))
         }
 
+        /// Stores `value` under `key` in `zone`, replacing what was stored there, as `UserDefaults.set(_:forKey:)`
+        /// does and `@DataStorage` writes, apart from every value of its type a query reads.
+        ///
+        /// ```swift
+        /// try database.transaction { $0.insert(preferences, forKey: "preferences") }
+        /// ```
+        ///
+        /// The transaction throws `DatabaseError.schema` when `T` is not registered.
+        ///
+        /// - Precondition: `value` encodes as a JSON object.
+        public mutating func insert<T: Codable>(_ value: T, forKey key: String, in zone: Server.Zone = Server.defaultZone) {
+            changes.append(.row(Snapshot(value, forKey: key, zone: zone)))
+        }
+
+        /// Deletes the value of `type` stored under `key` in `zone` with every reference it holds, following each
+        /// delete rule, as `UserDefaults.removeObject(forKey:)` does, so `@DataStorage` reads its default again.
+        public mutating func delete<T: Codable>(_ type: T.Type, forKey key: String, in zone: Server.Zone = Server.defaultZone) {
+            changes.append(.row(Snapshot(removing: type, forKey: key, zone: zone)))
+        }
+
         /// Adds `target` to the `@References` property at `keyPath` of `source` in `zone`, from either side, as a
         /// context's `insert(_:into:at:)` does.
         ///
@@ -149,6 +169,31 @@ extension Database {
         return decode(type, from: resolvingAssets(in: Data(text.utf8), type: identifier.type), id: identifier, userInfo: userInfo)
     }
 
+    /// The value stored under `key` in `zone`, or `defaultValue` when none is, as `@DataStorage` reads it and
+    /// `UserDefaults` keeps a value under a key, read as `fetch(_:id:in:)` reads a value.
+    ///
+    /// `defaultValue` comes back as if stored there, so a context adds references to it as the stored value's.
+    ///
+    /// ```swift
+    /// let preferences: Preferences = try database.fetch(forKey: "preferences", default: Preferences())
+    /// ```
+    ///
+    /// - Throws: `.schema` when `T` is not registered.
+    public func fetch<T: Codable>(forKey key: String, default defaultValue: T, in zone: Server.Zone = Server.defaultZone) throws(Error) -> T {
+        let identifier = Snapshot.ID(T.self, forKey: key, zone: zone)
+        guard schemas[identifier.type] != nil else {
+            throw .schema("\(T.self) is not registered, so no value of it can be stored under \"\(key)\".")
+        }
+        let userInfo: [CodingUserInfoKey: any Sendable] = try referenceInfo(for: identifier)
+        if let text = try execute(#"SELECT value FROM "values" WHERE id = ?"#, [identifier.text]).first?.first as? String,
+           let value: T = decode(T.self, from: resolvingAssets(in: Data(text.utf8), type: identifier.type), id: identifier, userInfo: userInfo) {
+            return value
+        }
+        // Read as if stored, so its references name where it is stored. A type without any needs no reading.
+        guard !userInfo.isEmpty, let json: Data = try? JSONEncoder().encode(defaultValue) else { return defaultValue }
+        return decode(T.self, from: json, id: identifier, userInfo: userInfo) ?? defaultValue
+    }
+
     /// The value `reference` points at, or `nil` when it is empty or its target was deleted.
     ///
     /// It is read from the zone of the value holding `reference`, since references never cross zones, or from
@@ -207,6 +252,10 @@ extension Database {
             for change in changes {
                 switch change {
                 case .row(let row):
+                    // A value stored under a key, of a type that is not registered, has no schema to be saved by.
+                    if row.id.type.isStorageName, schemas[row.id.type] == nil {
+                        throw .schema("\(row.id.type.dropFirst(String(storageOf: "").count)) is not registered, so no value of it can be stored under \(row.id.id.text).")
+                    }
                     guard let json = row.json else {
                         let deletion = try Self.deletion(of: row.id, following: relationships) { (id) throws(Error) in try references(of: id, in: connection) }
                         let removed: [Snapshot.ID] = deletion.values + deletion.references.map { Snapshot.ID(Relationship.Reference.self, id: $0.id, zone: row.id.zone) }
@@ -503,6 +552,28 @@ extension Database.Snapshot {
     /// A row from the app that removes the value of `type` with `id` from `zone`.
     init<T: Identifiable>(removing type: T.Type, id: T.ID, zone: Server.Zone) where T.ID: Codable & Sendable {
         self.init(id: ID(type, id: id, zone: zone), json: nil, tag: nil)
+    }
+
+    /// A row from the app that stores `value` under `key` in `zone`.
+    ///
+    /// - Precondition: `value` encodes as JSON.
+    init<T: Codable>(_ value: T, forKey key: String, zone: Server.Zone) {
+        let json: Data
+        do { json = try JSONEncoder().encode(value) } catch { preconditionFailure("Cannot encode \(T.self): \(error)") }
+        self.init(id: ID(T.self, forKey: key, zone: zone), json: json, tag: nil)
+    }
+
+    /// A row from the app that removes the value of `type` stored under `key` in `zone`.
+    init<T>(removing type: T.Type, forKey key: String, zone: Server.Zone) {
+        self.init(id: ID(type, forKey: key, zone: zone), json: nil, tag: nil)
+    }
+}
+
+extension Database.Snapshot.ID {
+    /// The address of the value of `type` stored under `key` in `zone`, under its storage name, such as
+    /// `DataStorage_Preferences`, which no query of `Preferences` reads.
+    init<T>(_ type: T.Type, forKey key: String, zone: Server.Zone) {
+        self.init(type: String(storageOf: String(describing: type)), id: key, zone: zone)
     }
 }
 

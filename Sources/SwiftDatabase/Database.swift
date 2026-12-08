@@ -69,15 +69,24 @@ public final class Database<Server: SyncableServer>: Sendable {
     /// Schemas live only in memory. A key an older version never wrote is filled as `fetch` describes, and a stored
     /// value the current type still cannot decode is fetched as missing. A type the server refuses in `schema(for:)`
     /// throws, and so do two types with one name, such as `Library.Item` and `Store.Item`, a type named `Reference`,
-    /// the name of the reference rows, and relationships that do not pair, such as a `from:` naming a property that
-    /// does not point back. Whenever a type has a reference, `server` describes the reference rows too, as `Reference`.
+    /// the name of the reference rows, a type whose name begins `DataStorage_`, as values stored under a key are named,
+    /// and relationships that do not pair, such as a `from:` naming a property that does not point back. Whenever
+    /// a type has a reference, `server` describes the reference rows too, as `Reference`.
+    ///
+    /// Every registered type can also be stored under a key, with `@DataStorage` or `Context.insert(_:forKey:)`, so
+    /// `session.schemas` names each type twice: `Preferences` for its values and `DataStorage_Preferences` for those
+    /// stored under keys, with one schema.
     public init(for types: [any Codable.Type], server: Server, file: URL? = Database.defaultFile) throws(Error) {
         self.server = server
-        schemas = try types.schemas { type in try JSONSchema(for: type) }
+        let described: [String: JSONSchema] = try types.schemas { type in try JSONSchema(for: type) }
         let referenceType: String = String(describing: Relationship.Reference.self)
-        guard schemas[referenceType] == nil else {
+        guard described[referenceType] == nil else {
             throw .schema("\(referenceType) is the type name of the database's reference rows, so a registered type cannot use it.")
         }
+        if let name: String = described.keys.first(where: \.isStorageName) {
+            throw .schema("\(name) is how values stored under a key are named, so a registered type cannot use it.")
+        }
+        schemas = described.addingStorage()
         // Checked here, and paired again by each `Context`, so the database itself holds no relationships.
         let references = try schemas.relationships()
         olderSchemas = schemas.mapValues(\.allowingMissingKeys)
@@ -86,9 +95,9 @@ public final class Database<Server: SyncableServer>: Sendable {
         let synced: [any Codable.Type] = references.isEmpty ? types : types + [Relationship.Reference.self]
         serverSchemas = try synced.schemas { type in
             do { return try server.schema(for: type) } catch { throw DatabaseError.server(error) }
-        }
+        }.addingStorage()
         self.types = Dictionary(synced.map { (String(describing: $0), $0) }, uniquingKeysWith: { first, _ in first })
-        merges = synced.merges()
+        merges = synced.merges().addingStorage()
         assetKeys = try schemas.assetKeys()
         assets = file.map { $0.deletingLastPathComponent().appending(path: $0.lastPathComponent + ".assets", directoryHint: .isDirectory) }
             ?? URL.temporaryDirectory.appending(path: UUID().uuidString + ".assets", directoryHint: .isDirectory)

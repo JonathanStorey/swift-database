@@ -193,7 +193,8 @@ extension _RelationshipStorage: Codable {
     /// id. Saved JSON never holds them, since the property is never encoded, so a value decoded without references has
     /// none.
     public init(from decoder: any Decoder) throws {
-        let holderType: String = String(describing: Description.Holder.self)
+        // A value stored under a key is held under its storage name, which the decoder names.
+        let holderType: String = decoder.userInfo[.holderType] as? String ?? String(describing: Description.Holder.self)
         guard let references = decoder.userInfo[.references] as? [Relationship.Reference], let id = decoder.userInfo[.holder] as? JSONRepresentation else {
             let container = try? decoder.singleValueContainer()
             let ids: [Description.Target.ID] = Description.isMany
@@ -256,6 +257,9 @@ extension CodingUserInfoKey {
     /// The zone of the value being decoded, as `JSONRepresentation`, which its references keep so their targets are
     /// read from the same zone.
     static let zone = CodingUserInfoKey(rawValue: "SwiftDatabase.zone")!
+    /// The type name of the value being decoded, as `String`, when it is not its Swift type's, as for a value stored
+    /// under a key, which its references name.
+    static let holderType = CodingUserInfoKey(rawValue: "SwiftDatabase.holderType")!
 }
 
 extension KeyedEncodingContainer {
@@ -282,7 +286,8 @@ extension [String: JSONSchema] {
         // Every top-level reference, read from its `x-reference`, such as "Note.tags: References<Tag>", its `x-source`
         // on an answering side, and its `x-delete-rule`.
         var properties: [(holder: String, name: String, target: String, isMany: Bool, source: String?, deleteRule: Relationship.DeleteRule)] = []
-        for (type, schema) in self {
+        // A stored value's schema is its type's, so its references are its type's, added below.
+        for (type, schema) in self where !type.isStorageName {
             var count: Int = 0
             if case .object(let object, _) = schema {
                 for (_, property) in object {
@@ -377,6 +382,11 @@ extension [String: JSONSchema] {
                 throw .schema("\(path) cascades, but \(property.target).\(other.name) holds many, so each \(property.target) may belong to others. Use .deleteOrphans to delete each \(property.target) nothing else refers to.")
             }
             relationships[path] = (property.target, other?.name, kind, property.deleteRule, property.source == nil || property.source == "self", property.isMany)
+            // A value of the holder stored under a key holds the same one-sided references. A relationship's other side
+            // names the holder's type, which a stored value is not, so it holds none of those.
+            if other == nil, self[String(storageOf: property.holder)] != nil {
+                relationships["\(String(storageOf: property.holder)).\(property.name)"] = relationships[path]
+            }
         }
         return relationships
     }
