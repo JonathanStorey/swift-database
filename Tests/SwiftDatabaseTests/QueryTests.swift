@@ -62,7 +62,8 @@ struct FilterSQLTests {
     }()
 
     /// Every operator in both orders, logic nested three deep, `nil` checks, constant and stored lists, conditions on
-    /// elements, optional chaining, and text that only canonical equivalence calls equal.
+    /// elements, optional chaining, text that only canonical equivalence calls equal, and `String` methods, which
+    /// match characters, so `"e\u{301}"` neither contains nor starts with `"e"`, and every string contains `""`.
     fileprivate static let predicates: [Predicate<Item>] = {
         let high = Item.Priority.high
         let cutoff = Date(timeIntervalSinceReferenceDate: 0)
@@ -71,7 +72,28 @@ struct FilterSQLTests {
         let none: [Int] = []
         let titles = ["A", "\u{E9}"]
         let first = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
-        return [
+        let search = "e"
+        var predicates: [Predicate<Item>] = [
+            #Predicate { $0.title.contains("") },
+            #Predicate { $0.title.contains(search) },
+            #Predicate { $0.title.contains("\u{E9}") },
+            #Predicate { $0.title.contains("A") },
+            #Predicate { !$0.title.contains("b") },
+            #Predicate { $0.title.starts(with: "") },
+            #Predicate { $0.title.starts(with: search) },
+            #Predicate { $0.title.starts(with: "Ze") },
+            #Predicate { $0.labels.contains { $0.starts(with: "\u{E9}") } },
+            #Predicate { $0.stops.contains { $0.city.contains("st") } },
+            #Predicate { $0.place.city.contains("ust") || $0.title.starts(with: "B") },
+        ]
+        #if canImport(Darwin)
+        predicates += [
+            #Predicate { $0.title.localizedStandardContains("") },
+            #Predicate { $0.title.localizedStandardContains("E") },
+            #Predicate { $0.title.localizedStandardContains("ZEB") },
+        ]
+        #endif
+        return predicates + [
             #Predicate { $0.title == "A" },
             #Predicate { $0.title != "A" },
             #Predicate { $0.title < "b" },
@@ -123,6 +145,19 @@ struct FilterSQLTests {
             let expected = Set(try Self.items.filter { try predicate.evaluate($0) }.map { JSONRepresentation(identifier: $0.id) })
             #expect(found == expected, "\(filter)")
         }
+    }
+
+    @Test func aStringMethodRunsAsSwiftRunsIt() throws {
+        let database = try LocalDatabase(for: [Item.self], file: nil)
+        try database.transaction { $0.insert(Self.items) }
+        // Built by hand, since only Apple's Foundation translates the method from a predicate.
+        for search in ["", "E", "\u{E9}", "zeb"] {
+            let found = Set(try database.rows(of: "Item", where: .string(["title"], .localizedStandardContains, search), in: nil).map(\.id.id))
+            let expected = Set(Self.items.filter { $0.title.localizedStandardContains(search) }.map { JSONRepresentation(identifier: $0.id) })
+            #expect(found == expected, "localizedStandardContains(\(search))")
+        }
+        let missing = try database.rows(of: "Item", where: .string(["rank"], .contains, "1"), in: nil)
+        #expect(missing.isEmpty, "A number is not text.")
     }
 
     private struct Pin: Codable, Identifiable {
