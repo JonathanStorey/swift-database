@@ -235,6 +235,13 @@ private extension JSONSchema {
                     pairs.append((key: name.element, value: values.sample(index + name.offset, plain: plain)))
                 }
             })
+        case .tuple(let items):
+            return .array(items.enumerated().map { $1.sample(index + $0, plain: plain) })
+        case .cases(let cases, _):
+            // Each index takes the next case, in the order the enum lists them.
+            guard !cases.isEmpty else { return .object([]) }
+            let chosen = cases[index % cases.count]
+            return .object([(key: chosen.key, value: chosen.value.sample(index, plain: plain))])
         case .object(let properties, _):
             return .object(properties.compactMap { property -> (key: String, value: JSONRepresentation)? in
                 let isReference: Bool = property.value.annotations.contains { if case .keyword("reference", _) = $0 { true } else { false } }
@@ -253,9 +260,11 @@ private extension JSONSchema {
             .array(elements.map { items.sortingSets(in: $0) }.sorted { $0.text < $1.text })
         case (.array(let items), .array(let elements)):
             .array(elements.map { items.sortingSets(in: $0) })
+        case (.tuple(let items), .array(let elements)):
+            .array(elements.enumerated().map { $0 < items.count ? items[$0].sortingSets(in: $1) : $1 })
         case (.dictionary(let values, _), .object(let object)):
             .object(object.map { (key: $0.key, value: values.sortingSets(in: $0.value)) })
-        case (.object(let properties, _), .object(let object)):
+        case (.object(let properties, _), .object(let object)), (.cases(let properties, _), .object(let object)):
             .object(object.map { pair in
                 (key: pair.key, value: properties.first { $0.key == pair.key }?.value.sortingSets(in: pair.value) ?? pair.value)
             })

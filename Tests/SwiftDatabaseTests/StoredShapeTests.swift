@@ -3,18 +3,28 @@ import Foundation
 import Testing
 import Versioning
 
-/// Shapes the schema recorder cannot fill with placeholders: an enum with associated values and a raw-value enum whose
-/// placeholder is no case, each standing in with its `JSONDefaultable` default, and a dictionary keyed by `Int`.
+/// Shapes the schema recorder cannot fill with placeholders alone: an enum with associated values and a raw-value enum
+/// whose placeholder is no case, each listing its cases with `CaseIterable`, and a dictionary keyed by `Int`.
 struct StoredShapeTests {
-    enum Shape: Codable, Hashable, JSONDefaultable {
+    enum Shape: Codable, Hashable, CaseIterable {
         case circle(radius: Double)
         case square(side: Double)
-        static var defaultValue: Shape { .circle(radius: 1) }
+        static var allCases: [Shape] { [.circle(radius: 0), .square(side: 0)] }
     }
 
-    enum Mood: String, Codable, JSONDefaultable {
+    enum Mood: String, Codable, CaseIterable {
         case calm, busy
-        static var defaultValue: Mood { .calm }
+    }
+
+    /// An enum that does not list its cases, which its default cannot stand in for.
+    enum Unlisted: Codable, JSONDefaultable {
+        case circle(radius: Double)
+        static var defaultValue: Unlisted { .circle(radius: 1) }
+    }
+
+    struct Sketch: Codable, Identifiable {
+        var id: String
+        var shape: Unlisted
     }
 
     struct Drawing: Codable, Equatable, Identifiable {
@@ -35,9 +45,13 @@ struct StoredShapeTests {
         #expect(try database.fetch(Drawing.self, id: "1") == drawing)
         #expect(try database.fetch(Drawing.self, where: #Predicate { $0.title == "A" }).map(\.id) == ["1"])
 
-        // A type recorded by its default has no place in the stored JSON that SQLite can find.
+        // A listed enum has a place in the stored JSON that SQLite can find.
         let busy: Mood = .busy
-        #expect(throws: DatabaseError.self) { try database.fetch(Drawing.self, where: #Predicate { $0.mood == busy }) }
+        #expect(try database.fetch(Drawing.self, where: #Predicate { $0.mood == busy }).map(\.id) == ["1"])
+    }
+
+    @Test func anEnumThatDoesNotListItsCasesRefusesToOpen() {
+        #expect(throws: DatabaseError.self) { try LocalDatabase(for: [Sketch.self], file: nil) }
     }
 
     @MainActor @Test func aContextSavesThemAndMergesEachKey() throws {

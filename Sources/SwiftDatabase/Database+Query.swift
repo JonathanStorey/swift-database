@@ -376,9 +376,12 @@ extension JSONSchema {
         var schema: JSONSchema = self
         for segment in path {
             switch (schema.unwrapped, segment) {
-            case (.object(let properties, _), .key(let key)):
+            case (.object(let properties, _), .key(let key)), (.cases(let properties, _), .key(let key)):
                 guard let property: JSONSchema = properties.first(where: { $0.key == key })?.value else { return nil }
                 schema = property
+            case (.tuple(let items), .index(let index)):
+                guard index < items.count else { return nil }
+                schema = items[index]
             case (.dictionary(let values, _), .key):
                 schema = values
             case (.array(let items), .index), (.set(let items), .index):
