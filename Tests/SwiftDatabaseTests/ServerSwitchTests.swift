@@ -7,6 +7,7 @@ private struct OtherServer: SyncableServer {
     typealias Zone = String?
     static let defaultZone: String? = nil
     typealias Token = Int
+    typealias Tag = String
 
     func fetchChanges(into session: Database<OtherServer>.Session) async throws {}
     func sendChanges(from session: Database<OtherServer>.Session) async throws {}
@@ -58,8 +59,8 @@ struct ServerSwitchTests {
     @Test func anotherServerStartsOverWithEveryValue() throws {
         let cloud = try Database(for: [Note.self], server: KeyedServer(), file: file)
         try Database<KeyedServer>.Session(database: cloud).transaction { batch in
-            batch.merge(snapshot: .init(id: .init(type: "Note", id: "1", zone: nil), json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: Data([1])))
-            batch.merge(snapshot: .init(id: .init(type: "Note", id: "2", zone: nil), json: Data(#"{"id":"2","title":"B"}"#.utf8), tag: Data([2])))
+            batch.merge(snapshot: .init(id: .init(type: "Note", id: "1", zone: nil), json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: "01"))
+            batch.merge(snapshot: .init(id: .init(type: "Note", id: "2", zone: nil), json: Data(#"{"id":"2","title":"B"}"#.utf8), tag: "02"))
             batch.save(token: 7)
         }
         // A removal only the first server knew of.

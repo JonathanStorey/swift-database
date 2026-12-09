@@ -677,7 +677,7 @@ struct ContextFollowTests {
 
     @Test func refreshReturnsOnceTheContextFollowedEveryCommit() async throws {
         let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
-        try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: Data([1]))])
+        try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: nil)])
         context.insert(Note(id: "1", title: "A"))
         let changed = Mutex(false)
         withObservationTracking {
@@ -685,7 +685,7 @@ struct ContextFollowTests {
         } onChange: {
             changed.withLock { $0 = true }
         }
-        try context.database.save(server: [server(#"{"id":"1","title":"B"}"#, tag: Data([2]))])
+        try context.database.save(server: [server(#"{"id":"1","title":"B"}"#, tag: nil)])
         try await context.refresh()
         let didChange: Bool = changed.withLock { $0 }
         #expect(didChange, "Followed before returning.")
@@ -708,10 +708,10 @@ struct ContextFollowTests {
 
     @Test func anUntouchedDraftTakesTheSavedValue() async throws {
         let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
-        try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: Data([1]))])
+        try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: nil)])
         context.insert(Note(id: "1", title: "A"))
         try await followed(context, reading: { _ = try? context.fetch(Note.self, id: "1") }) {
-            try context.database.save(server: [server(#"{"id":"1","title":"B"}"#, tag: Data([2]))])
+            try context.database.save(server: [server(#"{"id":"1","title":"B"}"#, tag: nil)])
         }
         #expect(try context.fetch(Note.self, id: "1")?.title == "B")
         #expect(!context.hasChanges)
@@ -719,10 +719,10 @@ struct ContextFollowTests {
 
     @Test func aSaveBetweenAnEditAndItsSaveIsMerged() async throws {
         let context = LocalDatabase.Context(try LocalDatabase(for: [Card.self], file: nil))
-        try context.database.save(server: [server(#"{"id":"c1","title":"A","body":"B"}"#, type: "Card", tag: Data([1]))])
+        try context.database.save(server: [server(#"{"id":"c1","title":"A","body":"B"}"#, type: "Card", tag: nil)])
         context.insert(Card(id: "c1", title: "Ours", body: "B"))
         try await followed(context, reading: { _ = try? context.fetch(Card.self, id: "c1") }) {
-            try context.database.save(server: [server(#"{"id":"c1","title":"A","body":"Theirs"}"#, type: "Card", tag: Data([2]))])
+            try context.database.save(server: [server(#"{"id":"c1","title":"A","body":"Theirs"}"#, type: "Card", tag: nil)])
         }
         #expect(try context.fetch(Card.self, id: "c1") == Card(id: "c1", title: "Ours", body: "Theirs"), "Rebased while editing.")
         #expect(context.hasChanges)
@@ -732,7 +732,7 @@ struct ContextFollowTests {
 
     @Test func anEditOfAValueDeletedElsewhereIsKept() async throws {
         let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
-        try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: Data([1]))])
+        try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: nil)])
         context.insert(Note(id: "1", title: "Edited"))
         try await followed(context, reading: { _ = try? context.fetch(Note.self, id: "1") }) {
             try context.database.save(server: [removal("1")])
@@ -744,7 +744,7 @@ struct ContextFollowTests {
 
     @Test func aValueDeletedElsewhereLeavesNoReferences() async throws {
         let context = LocalDatabase.Context(try LocalDatabase(for: [ReferenceTests.Note.self, Tag.self, Folder.self], file: nil))
-        try context.database.save(server: [server(#"{"id":"n1"}"#, tag: Data([1]))])
+        try context.database.save(server: [server(#"{"id":"n1"}"#, tag: nil)])
         try context.insert(Tag(id: 1), into: ReferenceTests.Note(id: "n1"), at: \.tags)
         try context.save()
         try await followed(context, reading: { _ = try? context.fetch(ReferenceTests.Note.self, id: "n1") }) {
@@ -759,7 +759,7 @@ struct ContextFollowTests {
     @Test func aReadIsRefreshedWhenTheDatabaseChanges() async throws {
         let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
         let didChange: Bool = try await followed(context, reading: { _ = try? context.fetch(Note.self, id: "1") }) {
-            try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: Data([1]))])
+            try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: nil)])
         }
         #expect(didChange)
         #expect(try context.fetch(Note.self, id: "1")?.title == "A")

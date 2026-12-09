@@ -262,7 +262,7 @@ extension Database {
             // The tag still matters: without the server's latest one, our next upload of this value would conflict
             // forever. A row with only a tag reads as missing.
             log("not a JSON object, kept only its tag", for: row.id)
-            return try connection.update(key, tag: row.tag)
+            return try connection.update(key, tag: row.storedTag)
         }
         var incompatible: Set<String> = []
         if let schema = olderSchemas[row.id.type] {
@@ -302,7 +302,7 @@ extension Database {
                 log("unreadable local changes, kept server", for: row.id)
             }
         }
-        try connection.replace(key, tag: row.tag, value: value.storedText, patch: patch?.text)
+        try connection.replace(key, tag: row.storedTag, value: value.storedText, patch: patch?.text)
     }
 
     /// Every change the server has not confirmed, as it is sent: a row with the JSON of each pending value, and
@@ -338,7 +338,13 @@ extension Database {
                     return nil
                 }
             }
-            var row = Snapshot(id: id, json: json, tag: columns[2] as? Data, failure: failure)
+            let tag: Server.Tag? = (columns[2] as? Data).flatMap { data in
+                do { return try JSONDecoder().decode(Server.Tag.self, from: data) } catch {
+                    log("unreadable tag, read as none: \(error)", for: id)
+                    return nil
+                }
+            }
+            var row = Snapshot(id: id, json: json, tag: tag, failure: failure)
             row.patch = (columns[4] as? String).flatMap(JSONDifference.init(text:))
             return row
         }
@@ -365,7 +371,7 @@ extension Database {
         }
         guard let stored = try connection.stored(key) else {
             // A value removed here before the server had it: the server's copy must be removed next.
-            if base != .null { try connection.replace(key, tag: row.tag, value: nil, patch: base.difference(from: .null).text) }
+            if base != .null { try connection.replace(key, tag: row.storedTag, value: nil, patch: base.difference(from: .null).text) }
             return true
         }
         guard let current = stored.current else {
@@ -373,7 +379,7 @@ extension Database {
             if base == .null {
                 try connection.delete(key)
             } else {
-                try connection.replace(key, tag: row.tag, value: base.storedText, patch: nil)
+                try connection.replace(key, tag: row.storedTag, value: base.storedText, patch: nil)
             }
             ids.insert(row.id)
             return true
@@ -383,12 +389,12 @@ extension Database {
             if base == .null {
                 try connection.delete(key)
             } else {
-                try connection.replace(key, tag: row.tag, value: stored.value, patch: nil)
+                try connection.replace(key, tag: row.storedTag, value: stored.value, patch: nil)
             }
             return true
         }
         // Pending against the new base. With no base, the server has no record, so no tag applies.
-        try connection.replace(key, tag: base == .null ? nil : row.tag, value: stored.value, patch: base.difference(from: current).text)
+        try connection.replace(key, tag: base == .null ? nil : row.storedTag, value: stored.value, patch: base.difference(from: current).text)
         return true
     }
 
@@ -557,5 +563,13 @@ private extension Database.Session.Operation {
         case .deleteZone, .deleteAll: true
         default: false
         }
+    }
+}
+
+extension Database.Snapshot {
+    /// The tag as the database stores it in the value's row, as JSON, or `nil` when there is none or it cannot be
+    /// encoded, which leaves the value as if it never synced.
+    var storedTag: Data? {
+        tag.flatMap { try? JSONEncoder().encode($0) }
     }
 }

@@ -30,6 +30,14 @@ public protocol SyncableServer: Sendable {
     /// `Context.failure(of:)`, and may throw it. `Never`, the default, means a server that refuses nothing, such as
     /// `Local`.
     associatedtype Failure: Error & Codable & Hashable = Never
+    /// What the server knows of one value's last synced version, such as a CloudKit record's system fields, an eTag,
+    /// or when the value last synced, as a type of the server's own.
+    ///
+    /// The server hands one back with each value it fetches or accepts, the database stores it encoded in the value's
+    /// row and hands it back with each pending snapshot, so the next upload says which version it changes. The app
+    /// reads it with `Context.tag(of:)`, such as to show when a value last synced. `Never`, the default, means a server
+    /// that keeps none, such as `Local`.
+    associatedtype Tag: Codable & Hashable & Sendable = Never
     /// How the server describes a registered type, such as a record layout it works out once.
     ///
     /// `JSONSchema`, the default, is the type's schema as the database records it.

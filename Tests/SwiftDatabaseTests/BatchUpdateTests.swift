@@ -35,8 +35,8 @@ struct BatchUpdateTests {
     let types: [any Codable.Type] = [Job.self, Label.self, Preferences.self]
 
     /// Every transaction `body` commits, as observers hear them.
-    func transactions(on database: LocalDatabase, _ body: () throws -> Void) rethrows -> [LocalDatabase.Transaction] {
-        let heard = Mutex<[LocalDatabase.Transaction]>([])
+    func transactions(on database: TaggedDatabase, _ body: () throws -> Void) rethrows -> [TaggedDatabase.Transaction] {
+        let heard = Mutex<[TaggedDatabase.Transaction]>([])
         let observer = database.observe { transaction in heard.withLock { $0.append(transaction) } }
         try body()
         database.waitForObservers()
@@ -45,7 +45,7 @@ struct BatchUpdateTests {
     }
 
     @Test func anUpdateKeepsWhatWasSavedSinceTheAppRead() throws {
-        let database = try LocalDatabase(for: types, file: nil)
+        let database = try TaggedDatabase(for: types, file: nil)
         try database.transaction { $0.insert(Job(id: "1", title: "A")) }
         var stale: Job = try #require(try database.fetch(Job.self, id: "1"))
         try database.transaction { $0.update(Job.self, id: "1") { $0.title = "Renamed" } }
@@ -60,7 +60,7 @@ struct BatchUpdateTests {
     }
 
     @Test func anUpdateSeesEarlierChangesInItsTransaction() throws {
-        let database = try LocalDatabase(for: types, file: nil)
+        let database = try TaggedDatabase(for: types, file: nil)
         try database.transaction { batch in
             batch.insert(Job(id: "1", title: "A"))
             batch.update(Job.self, id: "1") { $0.opens += 1 }
@@ -70,9 +70,9 @@ struct BatchUpdateTests {
     }
 
     @Test func whatIsMissingDeletedOrUnchangedIsLeftAsItIs() throws {
-        let database = try LocalDatabase(for: types, file: nil)
+        let database = try TaggedDatabase(for: types, file: nil)
         try database.transaction { $0.insert(Job(id: "1", title: "A")) }
-        try database.save(server: [serverRow("2", type: "Job", json: Data(#"{"id":"2","title":"B"}"#.utf8), tag: Data([1]))])
+        try database.save(server: [serverRow("2", type: "Job", json: Data(#"{"id":"2","title":"B"}"#.utf8), tag: "01")])
         try database.transaction { $0.delete(Job.self, id: "2") }
 
         let edits = Mutex(0)
@@ -89,14 +89,14 @@ struct BatchUpdateTests {
     }
 
     @Test func anUnreadableValueIsLeftAsItIs() throws {
-        let database = try LocalDatabase(for: types, file: nil)
-        try database.save(server: [serverRow("1", type: "Job", json: Data(#"{"id":"1","title":7}"#.utf8), tag: Data([1]))])
+        let database = try TaggedDatabase(for: types, file: nil)
+        try database.save(server: [serverRow("1", type: "Job", json: Data(#"{"id":"1","title":7}"#.utf8), tag: "01")])
         try database.transaction { $0.update(Job.self, id: "1") { $0.title = "B" } }
         #expect(try database.row("1").value == JSONRepresentation(text: #"{"id":"1","title":7}"#))
     }
 
     @Test func aPredicateUpdatesEachValueItAccepts() throws {
-        let database = try LocalDatabase(for: types, file: nil)
+        let database = try TaggedDatabase(for: types, file: nil)
         try database.transaction { batch in
             batch.insert(Job(id: "1", title: "A", isDone: true))
             batch.insert(Job(id: "2", title: "B"))
@@ -113,7 +113,7 @@ struct BatchUpdateTests {
     }
 
     @Test func aPredicateSQLiteCannotRunSavesNothing() throws {
-        let database = try LocalDatabase(for: types, file: nil)
+        let database = try TaggedDatabase(for: types, file: nil)
         #expect(throws: DatabaseError.self) {
             try database.transaction { batch in
                 batch.insert(Job(id: "1", title: "A"))
@@ -124,7 +124,7 @@ struct BatchUpdateTests {
     }
 
     @Test func aValueUnderAKeyIsUpdatedToo() throws {
-        let database = try LocalDatabase(for: types, file: nil)
+        let database = try TaggedDatabase(for: types, file: nil)
         try database.transaction { batch in
             batch.update(Preferences.self, forKey: "preferences") { $0.launches += 1 }
         }
@@ -136,16 +136,16 @@ struct BatchUpdateTests {
         }
         #expect(try database.fetch(forKey: "preferences", default: Preferences(launches: 0)).launches == 2)
 
-        let unregistered = try LocalDatabase(for: [Job.self], file: nil)
+        let unregistered = try TaggedDatabase(for: [Job.self], file: nil)
         #expect(throws: DatabaseError.self) {
             try unregistered.transaction { $0.update(Preferences.self, forKey: "preferences") { $0.launches += 1 } }
         }
     }
 
     @Test func referencesAndANewerVersionsKeysAreKept() throws {
-        let database = try LocalDatabase(for: types, file: nil)
+        let database = try TaggedDatabase(for: types, file: nil)
         // A newer version added `color`.
-        try database.save(server: [serverRow("home", type: "Label", json: Data(#"{"color":"red","id":"home","name":"Home"}"#.utf8), tag: Data([1]))])
+        try database.save(server: [serverRow("home", type: "Label", json: Data(#"{"color":"red","id":"home","name":"Home"}"#.utf8), tag: "01")])
         let home: Label = try #require(try database.fetch(Label.self, id: "home"))
         try database.transaction { $0.insert(Job(id: "1", title: "A"), into: home, at: \.tasks) }
 
@@ -164,8 +164,8 @@ struct BatchUpdateTests {
     }
 
     @Test func anUpdateIsAChangeToSend() throws {
-        let database = try LocalDatabase(for: types, file: nil)
-        try database.save(server: [serverRow("1", type: "Job", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: Data([1]))])
+        let database = try TaggedDatabase(for: types, file: nil)
+        try database.save(server: [serverRow("1", type: "Job", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: "01")])
         #expect(try database.pending().isEmpty)
         try database.transaction { $0.update(Job.self, id: "1") { $0.opens = 3 } }
         #expect(try database.pending().map(\.id.type) == ["Job"])
