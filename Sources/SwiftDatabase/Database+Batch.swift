@@ -624,7 +624,7 @@ extension Database {
                 log("unreadable stored value replaced, saved as new", for: row.id)
             }
         }
-        try connection.update(key, value: value.storedText, patch: synced.difference(from: value).text)
+        try connection.update(key, value: value.storedText, patch: synced.difference(from: value).text, modified: .now)
     }
 
     /// Removes an app value: outright when it never synced, otherwise as a removal to send.
@@ -640,7 +640,7 @@ extension Database {
         if synced == .null {
             try connection.delete(key)
         } else {
-            try connection.update(key, value: nil, patch: synced.difference(from: .null).text)
+            try connection.update(key, value: nil, patch: synced.difference(from: .null).text, modified: .now)
         }
     }
 }

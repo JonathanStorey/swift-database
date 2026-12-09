@@ -36,7 +36,7 @@ Merges happen in two separate places, with different sides and different rules f
 | Base | The last version the server confirmed. | The version the draft opened from. |
 | Ours | The value saved on this device, with its unsent changes. | The draft, with the user's unsaved edits. |
 | Theirs | The server's version. | The value saved in the database now. |
-| A conflict keeps | The side the server's `mergeStrategy` names: `.ours` unless the server says otherwise. | The draft. |
+| A conflict keeps | The side modified later, or this device's change when a date is missing. | The draft. |
 | A deletion | Wins over an edit from either side. | Loses to the draft: saving the draft brings the value back. |
 
 A change can go through both. While the user types, a sync saves another device's edit. The open draft takes the
@@ -47,12 +47,23 @@ device syncs, the saved value merges with whatever the server holds by then.
 
 The database keeps the base for every value, the last version the server confirmed. When the server sends a newer
 version while local changes are still waiting to go up, that version becomes the new base, and the local changes merge
-on top. The result goes up on the next sync.
+on top. Whatever still differs from the server's version goes up in the same sync, since a sync fetches, then sends.
 
-`mergeStrategy` decides each remaining conflict:
+Each value carries `modified`, when it was last saved. The database sets it whenever the app saves a change, and a
+server that stores it beside the value hands it back with every fetch. A conflict keeps the side modified later:
 
-- **`.ours`**, the default, keeps this device's unsent change, which it then sends. The device that syncs last wins.
-- **`.theirs`** keeps the server's version. The change that reached the server first wins.
+- **Both dates known:** the later edit wins, wherever and whenever it synced. An edit made offline last week loses to
+  one made this morning, even if last week's syncs last.
+- **A date missing on either side**, or the two equal: this device's unsent change wins, and the device that syncs last
+  wins. A server that cannot store the date can give its own modification time instead, so the change that reached the
+  server later wins.
+
+```swift
+// Base:                   Note(title: "Groceries")
+// Phone, offline, 9:00:   Note(title: "Groceries for Sunday")
+// Laptop, synced, 9:30:   Note(title: "Weekend groceries")
+// Phone syncs at 10:00:   Note(title: "Weekend groceries"), and the phone has nothing left to send.
+```
 
 A value deleted on either side stays deleted, even if the other side edited it. Your own upload coming back from the
 server is recognized and ends the pending change without merging, so a counter never counts its own increment twice.
@@ -71,7 +82,7 @@ value the user is editing, the draft is kept, and saving it brings the value bac
 ## What each kind of property does
 
 When both sides changed a property, its shape decides how far the merge can look inside it. A merge goes as deep as the
-shape allows, and only what still collides is a conflict, settled by the server's `mergeStrategy` or by the draft.
+shape allows, and only what still collides is a conflict, settled by the later edit or by the draft.
 
 | Property | Both sides changed it | Example |
 |---|---|---|
@@ -150,8 +161,8 @@ Versioning, which `SwiftDatabase` re-exports, has strategies for common cases:
 - **Give the same answer whichever side is ours.** Each device merges with itself as ours, so a merge that favors one
   side, such as "keep ours on a tie", can leave two devices with different results until the next sync. `.sum()`,
   `.maximum()` and `.byMembership()` are symmetric.
-- **Throw `MergeConflict` when you cannot decide.** The conflict then goes to the server's `mergeStrategy`, or to the
-  draft in a draft merge, as for any other property.
+- **Throw `MergeConflict` when you cannot decide.** The conflict then goes to the later edit, or to the draft in a
+  draft merge, as for any other property.
 - **The base can be missing.** A value created on two devices at once has no common version. Without a base, only
   equal values merge unless the strategy can merge without one, as `.maximum()` and `.trueWins()` can.
 - **Keep it a pure function of its three inputs.** The database calls it on its own queue during a sync or a save, and
@@ -164,4 +175,5 @@ Versioning, which `SwiftDatabase` re-exports, has strategies for common cases:
 
 - [Modeling data](Models.md) covers the shapes a stored type can hold.
 - [Working with a context](Context.md) covers drafts, saving, and following changes from elsewhere.
-- [Building a server](Servers.md) covers `merge(snapshot:)`, `mergeStrategy` and how a server applies what it fetches.
+- [Building a server](Servers.md) covers `merge(snapshot:)`, storing `modified`, and how a server applies what it
+  fetches.

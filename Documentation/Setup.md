@@ -240,9 +240,9 @@ Each stored value keeps the **base** it changed from, the last version the serve
 each side changed, as `git` does. A merge goes property by property: changes to different properties combine, and only
 a property both sides changed needs a rule.
 
-Two kinds of merge use that base. A **server merge** settles a local change against another device's, and the server's
-`mergeStrategy` picks the side when both changed one property (`.ours`, the default, keeps the local change). A **draft
-merge** settles an unsaved edit against a save made elsewhere while the context held it, and the draft always wins.
+Two kinds of merge use that base. A **server merge** settles a local change against another device's, and where both
+changed one property, the one saved later wins, or the local one when the server keeps no dates. A **draft merge**
+settles an unsaved edit against a save made elsewhere while the context held it, and the draft always wins.
 
 [How changes merge](Merging.md) explains both, shows what each kind of property does by default, and covers
 `Mergeable` for types that know better.

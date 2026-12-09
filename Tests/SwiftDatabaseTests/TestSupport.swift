@@ -55,13 +55,18 @@ extension Database {
     }
 
     /// Stores `local` as a value with unsynced changes from `synced`, or a local removal when `local` is `nil`.
-    func seed(synced: String, local: String?, type: String = "Note") throws {
+    /// When the stored value whose id is `key` was last modified.
+    func modified(_ key: String) throws -> Date? {
+        try rows(where: "id ->> '$.id' = ?", [key]).first?.modified
+    }
+
+    func seed(synced: String, local: String?, type: String = "Note", modified: Date? = nil) throws {
         let base = try #require(JSONRepresentation(text: synced))
         let ours = try local.map { try #require(JSONRepresentation(text: $0)) }
         let patch = String(decoding: try JSONEncoder().encode(base.difference(from: ours ?? .null)), as: UTF8.self)
         try execute(
-            #"INSERT OR REPLACE INTO "values" (id, value, patch) VALUES (?, ?, ?)"#,
-            [Snapshot.ID(type: type, id: try #require(base["id"]), zone: Server.defaultZone).text, ours?.description, patch]
+            #"INSERT OR REPLACE INTO "values" (id, value, patch, modified) VALUES (?, ?, ?, ?)"#,
+            [Snapshot.ID(type: type, id: try #require(base["id"]), zone: Server.defaultZone).text, ours?.description, patch, modified?.timeIntervalSince1970]
         )
     }
 
@@ -79,9 +84,9 @@ func serverRow<Server: SyncableServer>(
 }
 
 /// A row from the server whose id is the JSON's `"id"`.
-func server<Server: SyncableServer>(_ text: String, type: String = "Note", tag: Server.Tag?) -> Database<Server>.Snapshot {
+func server<Server: SyncableServer>(_ text: String, type: String = "Note", tag: Server.Tag?, modified: Date? = nil) -> Database<Server>.Snapshot {
     let id = JSONRepresentation(text: text)?["id"] ?? .null
-    return Database<Server>.Snapshot(id: Database<Server>.Snapshot.ID(type: type, id: id, zone: Server.defaultZone), json: Data(text.utf8), tag: tag)
+    return Database<Server>.Snapshot(id: Database<Server>.Snapshot.ID(type: type, id: id, zone: Server.defaultZone), json: Data(text.utf8), tag: tag, modified: modified)
 }
 
 /// A removal from the server of the value of `type` whose id is `key`.

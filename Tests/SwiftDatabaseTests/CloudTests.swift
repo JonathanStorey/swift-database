@@ -45,6 +45,8 @@ private final class FakeCloud: SyncableServer {
         var version: Int
         /// When the record last changed, in the server's order of changes.
         var sequence = 0
+        /// When the device that saved the record last modified its value, kept beside the JSON.
+        var modified: Date? = nil
     }
 
     struct State {
@@ -58,12 +60,12 @@ private final class FakeCloud: SyncableServer {
 
     /// The record that sends `row`.
     func record(for row: Snapshot) -> Record {
-        Record(id: row.id, json: row.json, version: row.tag ?? 0)
+        Record(id: row.id, json: row.json, version: row.tag ?? 0, modified: row.modified)
     }
 
     /// The row `record` brings.
     func row(from record: Record) -> Snapshot {
-        Snapshot(id: record.id, json: record.json, tag: record.json == nil ? nil : record.version)
+        Snapshot(id: record.id, json: record.json, tag: record.json == nil ? nil : record.version, modified: record.modified)
     }
 
     func fetchChanges(into session: Database<FakeCloud>.Session) async throws {
@@ -92,7 +94,7 @@ private final class FakeCloud: SyncableServer {
                 // A stale version means someone else changed the record first.
                 guard record.version == version else { continue }
                 state.sequence += 1
-                let new = Record(id: record.id, json: record.json, version: (current?.version ?? 0) + 1, sequence: state.sequence)
+                let new = Record(id: record.id, json: record.json, version: (current?.version ?? 0) + 1, sequence: state.sequence, modified: record.modified)
                 state.records[record.id] = new
                 saved.append(new)
             }
@@ -141,6 +143,46 @@ struct CloudTests {
         try await device.sync()
         #expect(cloud.value("1") == json(#"{"id":"1","title":"A","body":""}"#))
         #expect(try device.pending().isEmpty)
+    }
+
+    @Test func aStaleEditSyncedLateLosesToANewerOne() async throws {
+        let cloud = FakeCloud()
+        let (phone, mac) = (try makeDevice(cloud), try makeDevice(cloud))
+        try phone.transaction { $0.insert(note("A", "x")) }
+        try await phone.sync()
+        try await mac.sync()
+
+        // The phone edits offline first. The Mac edits the same title later, and a body the phone left alone, and syncs.
+        try phone.transaction { $0.insert(note("Phone", "x")) }
+        try await Task.sleep(for: .milliseconds(20))
+        try mac.transaction { $0.insert(note("Mac", "y")) }
+        try await mac.sync()
+
+        // When the phone comes back, the Mac's later title wins, and nothing is left to send.
+        try await phone.sync()
+        #expect(try phone.value("1") == json(#"{"id":"1","title":"Mac","body":"y"}"#))
+        #expect(try phone.pending().isEmpty)
+        #expect(cloud.value("1") == json(#"{"id":"1","title":"Mac","body":"y"}"#))
+    }
+
+    @Test func aNewerEditSyncedLateWins() async throws {
+        let cloud = FakeCloud()
+        let (phone, mac) = (try makeDevice(cloud), try makeDevice(cloud))
+        try phone.transaction { $0.insert(note("A", "x")) }
+        try await phone.sync()
+        try await mac.sync()
+
+        // The Mac edits and syncs first, then the phone edits the same title later and a body the Mac left alone.
+        try mac.transaction { $0.insert(note("Mac", "x")) }
+        try await mac.sync()
+        try await Task.sleep(for: .milliseconds(20))
+        try phone.transaction { $0.insert(note("Phone", "y")) }
+
+        // The phone's later title wins, goes up in the same sync, and reaches the Mac.
+        try await phone.sync()
+        #expect(cloud.value("1") == json(#"{"id":"1","title":"Phone","body":"y"}"#))
+        try await mac.sync()
+        #expect(try mac.value("1") == json(#"{"id":"1","title":"Phone","body":"y"}"#))
     }
 
     @Test func itsOwnUploadComingBackChangesNothing() async throws {
@@ -260,7 +302,7 @@ struct CloudTests {
         #expect(cloud.value("1") == both)
     }
 
-    @Test func conflictingEditsKeepTheLastSyncersSideByDefault() async throws {
+    @Test func conflictingEditsKeepTheLaterEdit() async throws {
         let cloud = FakeCloud()
         let (a, b) = (try makeDevice(cloud), try makeDevice(cloud))
         try a.transaction { $0.insert(note("T")) }
@@ -269,7 +311,7 @@ struct CloudTests {
         try a.transaction { $0.insert(note("A")) }
         try b.transaction { $0.insert(note("B")) }
         try await a.sync()
-        // B's sync fetches A's title first, keeps its own (`.ours`), and sends it with the fresh tag.
+        // B's sync fetches A's title first, keeps its own, which it modified later, and sends it with the fresh tag.
         try await b.sync()
         try await a.sync()
         #expect(try a.value("1") == json(#"{"id":"1","title":"B","body":""}"#))

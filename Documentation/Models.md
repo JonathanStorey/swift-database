@@ -163,7 +163,7 @@ version keeps that key through its own saves, so it never erases the newer versi
 
 ## Merge a property your own way
 
-When two devices change one property, the server's `mergeStrategy` keeps one side. A type that knows better, such as a
+When two devices change one property, the one saved later wins. A type that knows better, such as a
 counter that should add both devices' increments, conforms to `Mergeable`, and the database uses its merge wherever it
 appears, at any depth:
 
@@ -207,7 +207,7 @@ file reads as `nil`. Setting the value writes a temporary file named for its byt
 
 Only a top-level property can be an asset, since a server sends each one as a file of its own. Two assets are equal
 when they name the same file. When two devices change one asset, a `Mergeable` value type merges the bytes, and any
-other two different files conflict, which the server's `mergeStrategy` settles.
+other two different files conflict, and the later one wins.
 
 ## Keep a value in memory only
 
