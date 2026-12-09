@@ -54,8 +54,6 @@ public final class Database<Server: SyncableServer>: Sendable {
     let started = Mutex<Task<Void, any Swift.Error>?>(nil)
     /// `mainContext`, once made. It holds the database too, so both live as long as either is used.
     let _mainContext = Mutex<Context?>(nil)
-    /// The observer rebuilding every index holding text as the system's language changes, on Apple platforms.
-    nonisolated(unsafe) private var localeChange: (any NSObjectProtocol)?
 
     /// Opens the database in `file`, or in memory when `file` is `nil`, registers `types`, and syncs with `server`.
     ///
@@ -115,25 +113,12 @@ public final class Database<Server: SyncableServer>: Sendable {
         }
         let connection = try Connection(path: path)
         try connection.configure()
-        try connection.keep(indexes: try types.indexes(in: schemas))
         self.connection = Mutex(connection)
         try adopt()
         try removeUnusedAssets()
-        #if canImport(Darwin)
-        // A language changed while the app runs can reorder text at once, so the indexes follow it at once, not at the
-        // next open.
-        localeChange = NotificationCenter.default.addObserver(forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: nil) { [weak self] _ in
-            do throws(Error) {
-                try self?.connection.withLock { (connection) throws(Error) in try connection.reindexText() }
-            } catch {
-                self?.log("indexes holding text not rebuilt for the new language: \(error)")
-            }
-        }
-        #endif
     }
 
     deinit {
-        if let localeChange { NotificationCenter.default.removeObserver(localeChange) }
         if removesAssets { try? FileManager.default.removeItem(at: assets) }
     }
 
@@ -323,51 +308,6 @@ private extension [any Codable.Type] {
     /// Each type's merge, keyed by type name.
     func merges() -> [String: DefaultMerge<JSONRepresentation>] {
         reduce(into: [:]) { merges, type in merges[String(describing: type)] = DefaultMerge<JSONRepresentation>(for: type) }
-    }
-
-    /// The SQL creating each index an `Indexed` type names, keyed by the index's name, such as
-    /// `Note($.isArchived, $.title)`.
-    ///
-    /// Each holds one type's values, by type and zone, then by each property written exactly as a predicate reads it and a sort
-    /// orders it, so SQLite finds it serves them: with the value a missing key reads as, and text with the collation
-    /// `SortDescriptor(\.title)` sorts by, or `String`'s own where that sort runs in Swift.
-    ///
-    /// - Throws: `.schema` for a key path that is not a stored property's, such as a computed one or a reference.
-    func indexes(in schemas: [String: JSONSchema]) throws(DatabaseError) -> [String: String] {
-        /// Each index's key paths, with the path in the JSON each reads, opened from the metatype.
-        func paths<T: Codable & Indexed>(of type: T.Type) -> [[(keyPath: AnyKeyPath, path: JSONRepresentation.Path?)]] {
-            T.indexes.map { $0.map { ($0, JSONRepresentation.Path(keyPath: $0)) } }
-        }
-        #if canImport(Darwin)
-        let textCollation: String = "LOCALIZED_STANDARD"
-        #else
-        let textCollation: String = "SWIFT"
-        #endif
-        var indexes: [String: String] = [:]
-        for case let type as any (Codable & Indexed).Type in self {
-            let name: String = String(describing: type)
-            let schema: JSONSchema? = schemas[name]
-            for keyPaths in paths(of: type) where !keyPaths.isEmpty {
-                // Every query reads one type in one zone, so they lead. The type leads too, though the index holds
-                // only its values, since SQLite, lacking statistics, would favor `values_type` over an index whose
-                // first column is matched by `IS NULL`, as the default zone is.
-                var columns: [String] = ["id ->> '$.type'", "id -> '$.zone'"]
-                var keys: [String] = []
-                for (keyPath, path) in keyPaths {
-                    guard let path, let location: String = path.sqlLiteral, let stored: JSONSchema = schema?.schema(at: path), schema?.reference(at: path) == nil else {
-                        throw .schema("\(name).indexes names \(keyPath), which is not a stored property.")
-                    }
-                    var column: String = "value ->> \(location)"
-                    if let missing: String = schema?.missingValue(at: path) { column = "COALESCE(\(column), \(missing))" }
-                    if case .string(let cases, let format, _) = stored.unwrapped, cases == nil, format == nil { column += " COLLATE \(textCollation)" }
-                    columns.append(column)
-                    keys.append(String(location.dropFirst().dropLast()))
-                }
-                let index: String = "\(name)(\(keys.joined(separator: ", ")))"
-                indexes[index] = #"CREATE INDEX "\#(index)" ON "values" (\#(columns.joined(separator: ", "))) WHERE id ->> '$.type' = \#(name.sqlLiteral)"#
-            }
-        }
-        return indexes
     }
 }
 

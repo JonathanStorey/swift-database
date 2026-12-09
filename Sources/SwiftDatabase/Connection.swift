@@ -41,7 +41,7 @@ extension Connection {
     /// columns.
     ///
     /// The `SWIFT` collation compares text as Swift's `String` does, so `"é"` written as one scalar equals `"e"` with a
-    /// combining accent, as it does in a `Predicate`. Each `JSONFilter.StringMethod` is a function of
+    /// combining accent, as it does in a `Predicate`. No index uses it. Each `JSONFilter.StringMethod` is a function of
     /// its name, such as `contains(value ->> '$.title', 'ab')`, which tests text with the method itself and is `0` for
     /// anything else, and `character_count` counts text's characters as `String.count` does.
     func configure() throws(DatabaseError) {
@@ -49,10 +49,15 @@ extension Connection {
         try execute("PRAGMA synchronous = NORMAL")
         // Each collation compares text as Swift does, so SQL filters and sorts exactly as Swift would: `SWIFT` with
         // `String`'s own `<` and `==`, the others with the `String.StandardComparator` a `SortDescriptor` names. The
-        // context pointer numbers them from 1, since a C callback captures nothing. An `Indexed` type's index holds
-        // text in one of them, which `reindexText()` rebuilds when the system or its language changes. Linux's
-        // Foundation has no localized comparators, so there a sort by one runs in Swift.
-        for (index, name) in Self.collations.enumerated() {
+        // context pointer numbers them from 1, since a C callback captures nothing. No index uses them, so a new OS or
+        // locale can never leave one out of order. Linux's Foundation has no localized comparators, so there a sort by
+        // one runs in Swift.
+        #if canImport(Darwin)
+        let names: [String] = ["SWIFT", "LEXICAL", "LOCALIZED", "LOCALIZED_STANDARD"]
+        #else
+        let names: [String] = ["SWIFT", "LEXICAL"]
+        #endif
+        for (index, name) in names.enumerated() {
             let code: Int32 = sqlite3_create_collation_v2(handle, name, SQLITE_UTF8, UnsafeMutableRawPointer(bitPattern: index + 1), { context, lhsCount, lhsBytes, rhsCount, rhsBytes in
                 let lhs: String = String(decoding: UnsafeRawBufferPointer(start: lhsBytes, count: Int(lhsCount)), as: UTF8.self)
                 let rhs: String = String(decoding: UnsafeRawBufferPointer(start: rhsBytes, count: Int(rhsCount)), as: UTF8.self)
@@ -121,49 +126,6 @@ extension Connection {
             """#)
         // What is known of the server: `token`, encoded as JSON, and `account`, the account last synced.
         try execute("CREATE TABLE IF NOT EXISTS sync (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID")
-        // The system and language every index holding text was ordered under, in one row.
-        try execute("CREATE TABLE IF NOT EXISTS collation (stamp TEXT NOT NULL) STRICT")
-        try reindexText()
-    }
-
-    /// The collations `configure()` registers, in the order their context pointers number them.
-    #if canImport(Darwin)
-    static let collations: [String] = ["SWIFT", "LEXICAL", "LOCALIZED", "LOCALIZED_STANDARD"]
-    #else
-    static let collations: [String] = ["SWIFT", "LEXICAL"]
-    #endif
-
-    /// Rebuilds every index holding text when the system or its language changed since they were ordered, since a new
-    /// version or language can compare text differently, and an index out of its collation's order misses values and
-    /// fails to delete them, as SQLite's `REINDEX` documentation warns.
-    func reindexText() throws(DatabaseError) {
-        let stamp: String = ProcessInfo.processInfo.operatingSystemVersionString + " " + Locale.current.identifier
-        guard try execute("SELECT stamp FROM collation").first?.first as? String != stamp else { return }
-        for name in Self.collations {
-            try execute("REINDEX \(name)")
-        }
-        try execute("DELETE FROM collation")
-        try execute("INSERT INTO collation (stamp) VALUES (?)", [stamp])
-    }
-
-    /// Builds each of `indexes`, the SQL creating it keyed by its name, unless it is there as written, and drops every
-    /// other index an `Indexed` type named, whose names hold `(`, so the file holds exactly the indexes the types name.
-    func keep(indexes: [String: String]) throws(DatabaseError) {
-        var existing: [String: String] = [:]
-        for columns in try execute(#"SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'values' AND instr(name, '(') > 0"#) {
-            guard let name = columns[0] as? String, let sql = columns[1] as? String else { continue }
-            existing[name] = sql
-        }
-        for (name, sql) in existing where indexes[name] != sql {
-            try execute(#"DROP INDEX "\#(name)""#)
-        }
-        for (name, sql) in indexes where existing[name] != sql {
-            try execute(sql)
-        }
-        // Statistics let SQLite pick the index that serves a query. Each table is sampled, not read whole, and only
-        // when it has none or its size changed tenfold since, as SQLite advises as a connection opens.
-        try execute("PRAGMA analysis_limit = 400")
-        try execute("PRAGMA optimize = 0x10002")
     }
 
     /// Runs one SQL statement with `arguments` bound in order and returns its rows.
