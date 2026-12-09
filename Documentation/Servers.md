@@ -65,13 +65,15 @@ through them. That makes the promise checkable without the service, as
 1. **`Database.init(for:server:file:)`** calls `schema(for:)` once for each registered type. A throw fails the open.
 2. **It takes over the file** if another server synced it, as [Moving a file between servers](#moving-a-file-between-servers)
    describes. This happens before the server sees anything.
-3. **`start(session:)`** runs once, from the app's `database.start()` or the first `sync()`, and again only after it
-   throws.
+3. **`start(session:)`** runs once, as the `.database(for:server:)` modifier opens the database, from the app's own
+   `database.start()`, or from the first `sync()`, and again only after it throws.
 4. **`sync()`** calls `fetchChanges(into:)`, deletes every reference whose value is missing, then calls
    `sendChanges(from:)`. Overlapping calls share runs, so ten calls at once sync at most twice.
 
-Nothing calls `sync()` on a schedule. The app calls it, as [Start syncing](Setup.md#start-syncing) describes, or a
-server that schedules its own work syncs from `start(session:)` on.
+The database calls `sync()` as its `autosync` strategy says: after the app's saves pause, as the app leaves with changes
+waiting and as it becomes active, as [Start syncing](Setup.md#start-syncing) describes. The app may call it too. A
+server that schedules its own work, such as one built on `CKSyncEngine`, syncs from `start(session:)` on, and the app
+opens it with `autosync: nil`.
 
 `Local` is the smallest server there is. It names its zones and nothing else:
 

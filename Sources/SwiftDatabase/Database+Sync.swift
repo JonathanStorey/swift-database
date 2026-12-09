@@ -1,4 +1,10 @@
+import Foundation
 import Synchronization
+#if os(iOS) || os(tvOS) || os(visionOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 extension Database {
     /// Brings the database up to date with the server.
@@ -94,5 +100,136 @@ extension Database {
         var count = 0
         var running: Run?
         var queued: Run?
+    }
+}
+
+extension Database {
+    /// When a database syncs on its own, as `Context.AutosaveStrategy` says when a context saves.
+    public enum SyncStrategy: Hashable, Sendable {
+        /// Syncs once the app's own changes pause for `duration`, so a burst of saves syncs once, after the pause. A
+        /// change waiting when the app stops being active, or saved while it is inactive, such as by an autosave on the
+        /// way out, syncs at once. It also syncs as the app becomes active, as `.whenActive` does.
+        case whenIdle(for: Duration)
+        /// Syncs as the app becomes active, launch included: on iOS, iPadOS, visionOS and tvOS when its first window
+        /// comes forward, and on macOS when it becomes the active app. Nowhere else, such as on Linux.
+        case whenActive
+    }
+
+    /// When this database syncs on its own, or `nil` to sync only when `sync()` is called, as a context's `autosave`
+    /// says when it saves. A database the app opens itself starts with `nil`, and a `database(for:server:)` modifier
+    /// sets it, by default to `.whenIdle(for: .seconds(2))`.
+    ///
+    /// ```swift
+    /// database.autosync = .whenActive   // fetch as the app comes forward, send what the app saved then too
+    /// ```
+    ///
+    /// Only the app's own changes count, never what the server saved. An automatic sync that fails is logged, and the
+    /// next change or activation tries again. An app that must hear a failure calls `sync()` itself. On Apple platforms
+    /// each automatic sync asks the system for background time, so one that starts as the app leaves can finish.
+    ///
+    /// A server whose `Token` is `Never`, such as `Local`, has nothing to sync, so this stays `nil`. A server that
+    /// schedules itself, such as one built on `CKSyncEngine`, needs only `start()`, which the modifier calls.
+    public var autosync: SyncStrategy? {
+        get { autosyncing.withLock { $0.strategy } }
+        set {
+            guard Server.Token.self != Never.self else { return }
+            autosyncing.withLock { autosync in
+                autosync.strategy = newValue
+                autosync.wait?.cancel()
+                autosync.wait = nil
+                // What tells when to sync is followed from the first strategy on, and asks the strategy each time.
+                guard newValue != nil, autosync.observer == nil else { return }
+                autosync.observer = observe { [weak self] transaction in
+                    if transaction.author == nil { self?.appChanged() }
+                }
+                #if os(iOS) || os(tvOS) || os(visionOS)
+                let names: [(Notification.Name, isActive: Bool)] = [(UIApplication.didBecomeActiveNotification, true),
+                                                                    (UIApplication.willResignActiveNotification, false)]
+                #elseif os(macOS)
+                let names: [(Notification.Name, isActive: Bool)] = [(NSApplication.didBecomeActiveNotification, true),
+                                                                    (NSApplication.willResignActiveNotification, false)]
+                #else
+                let names: [(Notification.Name, isActive: Bool)] = []
+                #endif
+                autosync.activations = names.map { name, isActive in
+                    NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                        self?.appBecame(active: isActive)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Follows a change the app committed: a `.whenIdle` wait starts again, or, while the app is inactive, the change
+    /// syncs at once.
+    func appChanged() {
+        let syncsNow: Bool = autosyncing.withLock { autosync in
+            guard case .whenIdle(let duration)? = autosync.strategy else { return false }
+            autosync.wait?.cancel()
+            guard autosync.isActive else { return true }
+            autosync.wait = Task { [weak self] in
+                do { try await Task.sleep(for: duration) } catch { return }
+                self?.syncAutomatically()
+            }
+            return false
+        }
+        if syncsNow { syncAutomatically() }
+    }
+
+    /// Follows the app becoming active, which syncs, or stopping, which syncs a change that waits.
+    func appBecame(active isActive: Bool) {
+        let syncs: Bool = autosyncing.withLock { autosync in
+            autosync.isActive = isActive
+            guard autosync.strategy != nil else { return false }
+            // Only `.whenIdle` leaves a change waiting.
+            return isActive || autosync.wait != nil
+        }
+        if syncs { syncAutomatically() }
+    }
+
+    /// Syncs for `autosync`, ending any `.whenIdle` wait, and logs a failure, so the next trigger tries again.
+    ///
+    /// On Apple platforms the sync runs inside an expiring activity, so the system gives the app time to finish it
+    /// after it leaves. When that time runs out, the sync is cancelled, and since every page and confirmation is saved as
+    /// it arrives, the next sync resumes where it stopped.
+    func syncAutomatically() {
+        autosyncing.withLock { autosync in
+            autosync.wait?.cancel()
+            autosync.wait = nil
+        }
+        #if canImport(Darwin)
+        let finished = DispatchSemaphore(value: 0)
+        let task = Task { [weak self] in
+            defer { finished.signal() }
+            do { try await self?.sync() } catch { self?.log("autosync failed, tried again at the next change or activation: \(error)") }
+        }
+        // The activity lasts while its block runs, so the block waits for the sync. When the time runs out, the block
+        // runs again, with `expired`, and ends the wait.
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "Syncing changes") { expired in
+            guard !expired else {
+                task.cancel()
+                finished.signal()
+                return
+            }
+            finished.wait()
+        }
+        #else
+        Task { [weak self] in
+            do { try await self?.sync() } catch { self?.log("autosync failed, tried again at the next change or activation: \(error)") }
+        }
+        #endif
+    }
+
+    /// What `autosync` holds, and what it follows to know when to sync.
+    struct Autosync {
+        var strategy: SyncStrategy?
+        /// Follows the app's own transactions, from the first strategy on.
+        var observer: Observer?
+        /// The observers of the app becoming active and stopping, removed as the database is released.
+        var activations: [any NSObjectProtocol] = []
+        /// The wait before a `.whenIdle` sync, restarted by each change the app commits, or `nil` while no change waits.
+        var wait: Task<Void, Never>?
+        /// Whether the app is active, as it last said. A database opens as if it were.
+        var isActive: Bool = true
     }
 }

@@ -9,11 +9,16 @@ extension View {
     ///
     /// The database opens the first time any `database(for:)` asks for it, in `Database.defaultFile`, or in memory
     /// when `inMemory`, and `server` is made only then, with its `mainContext` saving as `autosave` says: by default
-    /// when the app stops being active, or with `nil` only when the app calls `save()`. Every later call with the same
-    /// server and types, from a view or a scene, shares it, so redrawing never reopens it, every window shares one
-    /// `mainContext`, and no file ever has two servers syncing it. Asking for the open file with another server or
-    /// other types fails. When the database cannot open, such as for a type whose relationships do not pair, an
-    /// in-memory database stands in, so the views keep working, and `onSetup` hears the error.
+    /// when the app stops being active, or with `nil` only when the app calls `save()`. The server starts as the
+    /// database opens, and the database syncs as `autosync` says: by default two seconds after the app's saves pause,
+    /// as the app leaves with changes waiting and as it becomes active, or with `nil` only when the app calls `sync()`,
+    /// as a server that schedules itself needs. A start or sync that fails is logged and tried again by the next sync.
+    ///
+    /// Every later call with the same server and types, from a view or a scene, shares it, so redrawing never reopens
+    /// it, every window shares one `mainContext`, and no file ever has two servers syncing it. Asking for the open file
+    /// with another server or other types fails. When the database cannot open, such as for a type whose relationships
+    /// do not pair, an in-memory database stands in, so the views keep working, and `onSetup` hears the error. It never
+    /// syncs.
     ///
     /// ```swift
     /// typealias AppDatabase = Database<CKRecordServer>   // as `LocalDatabase` is for `Local`
@@ -30,13 +35,16 @@ extension View {
         server: @autoclosure () -> Server,
         inMemory: Bool = false,
         autosave: Database<Server>.Context.AutosaveStrategy? = .whenInactive,
+        autosync: Database<Server>.SyncStrategy? = .whenIdle(for: .seconds(2)),
         onSetup: @escaping (Result<Database<Server>, DatabaseError>) -> Void = { _ in }
     ) -> some View {
-        database(openedDatabase(for: types, server: server, inMemory: inMemory, autosave: autosave, onSetup: onSetup).mainContext)
+        let opened: Database<Server> = openedDatabase(for: types, server: server, inMemory: inMemory, autosave: autosave,
+                                                      autosync: autosync, onSetup: onSetup)
+        return database(opened.mainContext)
     }
 
     /// Opens a `LocalDatabase` for `types`, once, and puts its `mainContext` in the environment, as
-    /// `database(for:server:inMemory:autosave:onSetup:)` describes.
+    /// `database(for:server:inMemory:autosave:autosync:onSetup:)` describes. It never syncs.
     public func database(
         for types: [any Codable.Type],
         inMemory: Bool = false,
@@ -67,7 +75,7 @@ extension View {
 
 extension Scene {
     /// Opens a database for `types` that syncs with `server`, once, and puts its `mainContext` in the environment of
-    /// every window, as `View.database(for:server:inMemory:autosave:onSetup:)` describes.
+    /// every window, as `View.database(for:server:inMemory:autosave:autosync:onSetup:)` describes.
     ///
     /// ```swift
     /// WindowGroup { NoteList() }
@@ -78,13 +86,16 @@ extension Scene {
         server: @autoclosure () -> Server,
         inMemory: Bool = false,
         autosave: Database<Server>.Context.AutosaveStrategy? = .whenInactive,
+        autosync: Database<Server>.SyncStrategy? = .whenIdle(for: .seconds(2)),
         onSetup: @escaping (Result<Database<Server>, DatabaseError>) -> Void = { _ in }
     ) -> some Scene {
-        let context: Database<Server>.Context = openedDatabase(for: types, server: server, inMemory: inMemory, autosave: autosave, onSetup: onSetup).mainContext
+        let context: Database<Server>.Context = openedDatabase(for: types, server: server, inMemory: inMemory, autosave: autosave,
+                                                               autosync: autosync, onSetup: onSetup).mainContext
         return environment(context).environment(\.recordsContext, context)
     }
 
-    /// Opens a `LocalDatabase` for `types`, once, and puts its `mainContext` in the environment of every window.
+    /// Opens a `LocalDatabase` for `types`, once, and puts its `mainContext` in the environment of every window. It never
+    /// syncs.
     ///
     /// ```swift
     /// WindowGroup { NoteList() }
@@ -111,17 +122,18 @@ extension Scene {
 @MainActor private var openedDatabases: [String: any Sendable] = [:]
 
 /// The database for `types` and `server`, opened on the first call for its key, with its `mainContext` saving as
-/// `autosave` says, and shared after.
+/// `autosave` says, its server started and syncing as `autosync` says, and shared after.
 ///
 /// The first call reports how the open went to `onSetup` on the next turn of the main actor, never during the body that
 /// asked. A file is open with one server and one list of types at a time, so asking for an open file with another
-/// fails with `SQLITE_CANTOPEN`. A failed open is replaced by an in-memory database: with `types` when only the file
-/// failed, else with none.
+/// fails with `SQLITE_CANTOPEN`. A failed open is replaced by an in-memory database that never syncs: with `types` when
+/// only the file failed, else with none.
 @MainActor private func openedDatabase<Server: SyncableServer>(
     for types: [any Codable.Type],
     server: () -> Server,
     inMemory: Bool,
     autosave: Database<Server>.Context.AutosaveStrategy?,
+    autosync: Database<Server>.SyncStrategy?,
     onSetup: @escaping (Result<Database<Server>, DatabaseError>) -> Void
 ) -> Database<Server> {
     let file: URL? = inMemory ? nil : Database<Server>.defaultFile
@@ -142,6 +154,12 @@ extension Scene {
         result = .failure(error)
     }
     database.mainContext.autosave = autosave
+    if case .success = result {
+        database.autosync = autosync
+        Task { [database] in
+            do { try await database.start() } catch { database.log("start failed, tried again by the next sync: \(error)") }
+        }
+    }
     openedDatabases[key] = database
     Task { @MainActor in onSetup(result) }
     return database

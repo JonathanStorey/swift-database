@@ -130,33 +130,49 @@ struct NoteList: View {
 
 ## Start syncing
 
-> [!IMPORTANT]
-> Nothing syncs on its own. A save writes the file, and it reaches the server at the next sync, which the app starts.
+A database opened by `.database(for:server:)` syncs on its own. The server starts as the database opens, and the
+database syncs as its `autosync` strategy says:
 
-There are three ways in:
+| `autosync:` | Syncs |
+|---|---|
+| `.whenIdle(for: .seconds(2))`, the default | Two seconds after the app's own saves pause, so a burst of saves syncs once. At once when the app leaves with a change waiting, or saves one while away, such as the context's autosave on the way out. As the app becomes active, launch included. |
+| `.whenActive` | As the app becomes active, launch included. A change waits for the next activation. |
+| `nil` | Only when the app calls `sync()`. A server that schedules its own work, such as one built on `CKSyncEngine`, needs only the start. |
 
-- **`database.start()`** starts the server once. A server built on an engine that schedules its own work, such as
-  `CKSyncEngine`, syncs from then on without being asked. Call it when the app is ready to sync, so a failure, such as
-  a signed-out account, reaches code that can act on it. A start that throws is tried again by the next call.
+```swift
+WindowGroup { NoteList() }
+    .database(for: [Note.self, Tag.self], server: MyServer(), autosync: .whenActive)
+```
+
+Only the app's own saves count, never what the server brought in. On Apple platforms each automatic sync asks the
+system for background time, so one that starts as the app leaves can finish. A start or a sync that fails is logged,
+and the next change or activation tries again.
+
+A database you open yourself starts with `autosync` set to `nil`. Set it, and call `start()`, when the app is ready:
+
+```swift
+database.autosync = .whenIdle(for: .seconds(5))
+try await database.start()
+```
+
+Three calls sync by hand:
+
+- **`database.start()`** starts the server once. A start that throws is tried again by the next call, or by the next
+  sync, which starts the server first. Call it yourself when a failure, such as a signed-out account, must reach code
+  that can act on it.
 - **`database.sync()`** fetches the server's changes, then sends every change it has not confirmed. Fetching first
   means each upload carries the server's latest version. Overlapping calls share work: ten calls at once sync at most
   twice, and each returns once a sync that started after it was made has finished.
 - **`context.refresh()`** syncs, then returns once the context shows what arrived, which is what `.refreshable` wants.
 
 ```swift
-struct NoteList: View {
-    @Environment(AppDatabase.Context.self) private var context
-
-    var body: some View {
-        List { … }
-            .task { try? await context.database.start() }
-            .refreshable { try? await context.refresh() }
-    }
-}
+List { … }
+    .refreshable { try? await context.refresh() }
 ```
 
-A server that does not schedule itself syncs when the app calls `sync()`, at moments the app chooses, such as at launch,
-after a save and when the app becomes active again.
+> [!NOTE]
+> Activation is the system's: on iOS, iPadOS, visionOS and tvOS when the app comes forward, and on macOS when it
+> becomes the active app. Linux has none, so there only `.whenIdle`'s pause, or a call, syncs.
 
 ## Begin local, then add a server
 
