@@ -26,10 +26,11 @@ extension Database {
     /// long and decomposed strings, `Int64.max` and `Int64.min`, `0.1`, dates below the millisecond, exact decimals,
     /// empty and full arrays, sets and dictionaries, `null` optionals, and a file for each asset. A property named
     /// `id`, and every property inside it, gets plain values instead, so each sample has its own address and a
-    /// server's name rules never refuse it. A sample its type cannot decode is left out, so each one is a value the
-    /// app could write, and its JSON is what the app writes for it. Each reference that starts from a type then joins
-    /// that type's first sample to the first sample of its target, or the first three when it holds many, as the app
-    /// would.
+    /// server's name rules never refuse it. A sample its type cannot decode is tried again with the properties it
+    /// cannot read left out, for `defaults` and each `JSONDefaultable` type to fill, and is left out when that fails
+    /// too, so each one is a value the app could write, and its JSON is what the app writes for it. Each reference that
+    /// starts from a type then joins that type's first sample to the first sample of its target, or the first three
+    /// when it holds many, as the app would.
     func samples() throws(Error) -> (snapshots: [Snapshot], lines: [String]) {
         // The JSON the app writes for `json` decoded as `type`, with the value's id, or `nil` when `type` cannot
         // decode it or has no id that encodes.
@@ -38,6 +39,23 @@ extension Database {
                   let identifiable = value as? any Identifiable, let id = identifiable.id as? any Encodable,
                   let identifier = try? JSONRepresentation(id) else { return nil }
             return (written, identifier)
+        }
+        // `written(type, json)`, or when `type` cannot decode `json`, the same with properties other than `id` left out
+        // until it can, last first, then each put back that still lets it, as `defaults` and each `JSONDefaultable`
+        // type fill a missing key. So a sample whose enum placeholder is no case, or whose type stands in with its
+        // default, still checks the rest.
+        func filled<T: Codable>(_ type: T.Type, _ json: JSONRepresentation) -> (json: JSONRepresentation, id: JSONRepresentation)? {
+            if let app = written(type, json) { return app }
+            guard case .object(var object) = json else { return nil }
+            var removed: [(key: String, value: JSONRepresentation)] = []
+            while written(type, .object(object)) == nil {
+                guard let last: Int = object.lastIndex(where: { $0.key != "id" }) else { return nil }
+                removed.append(object.remove(at: last))
+            }
+            for property in removed.reversed() where written(type, .object(object + [property])) != nil {
+                object.append(property)
+            }
+            return written(type, .object(object))
         }
 
         var zones: [Server.Zone] = [Server.defaultZone]
@@ -61,7 +79,7 @@ extension Database {
                         }
                         sample = .object(object)
                     }
-                    guard let app = written(type, sample), !(ids[name] ?? []).contains(app.id) else { continue }
+                    guard let app = filled(type, sample), !(ids[name] ?? []).contains(app.id) else { continue }
                     ids[name, default: []].append(app.id)
                     snapshots.append(Snapshot(id: Snapshot.ID(type: name, id: app.id, zone: zone), json: Data(app.json.text.utf8), tag: nil))
                 }

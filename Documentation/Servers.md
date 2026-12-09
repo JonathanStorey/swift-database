@@ -648,7 +648,9 @@ on the way:
 | References | the first value of each type joined to one target, or three when the property holds many |
 
 An `id`, and everything inside it, gets plain values, so each sample has its own address and the service's name rules
-never refuse it. A sample its type cannot decode is left out, so every sample is a value the app could write.
+never refuse it. A sample its type cannot decode is tried again with the properties it cannot read left out, such as an
+enum whose sample is no case, for the type's defaults to fill. One that still fails is left out, so every sample is a
+value the app could write.
 
 The samples go through `encode`, then `decode`, and each one that comes back is compared with the one sent as the app
 reads them: decoded as `fetch` decodes, with missing keys filled, and encoded again. Key order, `1` against `1.0`, a

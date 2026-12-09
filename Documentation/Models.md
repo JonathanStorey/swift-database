@@ -64,22 +64,37 @@ As the database opens, it describes each type by running the type's own `init(fr
 what it asks for. That covers most model code as written:
 
 - `String`, `Bool`, every integer and floating-point type, `Decimal`, `Date`, `Data`, `URL` and `UUID`.
-- Optionals, arrays, sets and dictionaries keyed by `String`.
+- Optionals, arrays, sets, and dictionaries keyed by `String`, `Int` or a `CodingKeyRepresentable` type.
 - Nested `Codable` structs, and a type that holds itself through an optional or a collection, such as a tree.
 - Enums with raw values.
 - Custom `CodingKeys`, which name the stored keys.
 
-These cannot be described, and the database refuses to open with `DatabaseError.schema` naming the property:
+A few types cannot be built from the recorder's empty placeholders. Each one stores, syncs and merges once it conforms
+to `JSONDefaultable`, whose `defaultValue` stands in for it while the database describes it:
 
 - **An enum with associated values**, such as `case circle(radius: Double)`, whose synthesized decoding reads its keys
-  at run time. Store a struct with an enum of raw values beside the values each case needs.
-- **A dictionary keyed by anything but `String`**, such as `[Int: String]`. Key it by `String`, or store an array of
-  `Identifiable` elements, which also merges element by element.
+  at run time. It merges as one value: when both sides change it, the conflict is settled whole.
+- **A raw-value enum whose empty raw value, `""` or `0`, is not a case.** `CaseIterable` works too, and is better,
+  because the database then describes it by its cases.
 - **A type whose `init(from:)` rejects an empty value**, such as a wrapper that throws on an empty string.
 
+```swift
+enum Shape: Codable, JSONDefaultable {
+    case circle(radius: Double)
+    case square(side: Double)
+
+    static var defaultValue: Shape { .circle(radius: 1) }
+}
+```
+
+Without the conformance, the database refuses to open with `DatabaseError.schema`, naming the type and the fix. So does
+a dictionary keyed by anything else, such as `[UUID: String]`, which `JSONEncoder` writes as an array of keys and values.
+Key it by `String`, or store an array of `Identifiable` elements, which also merges element by element.
+
 > [!IMPORTANT]
-> A raw-value enum whose empty raw value, `""` or `0`, is not one of its cases must conform to `CaseIterable`, so the
-> database can describe it with a real case. Without it, the type is refused as the database opens.
+> The database cannot find where a value it described by its default is stored, so a predicate that reads it throws
+> `DatabaseError.unsupportedPredicate`, and a sort by it runs in Swift. Give a raw-value enum `CaseIterable` so SQLite
+> can filter and sort by it.
 
 The JSON is what a default `JSONEncoder()` writes: dates as seconds since 2001, and keys as declared. Encoder strategies,
 such as `.convertToSnakeCase`, play no part.
