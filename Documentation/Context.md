@@ -251,6 +251,7 @@ when it returns, or none of them when it throws:
 ```swift
 try database.transaction { batch in
     batch.insert(note)                               // inserts, or replaces the stored value with this id
+    batch.update(Note.self, id: id) { $0.opens += 1 }  // edits the stored value as it is now
     batch.insert([first, second], in: "work")
     batch.insert(note, into: folder, at: \.notes)    // inserts either value when it is missing
     batch.remove(tag, from: note, at: \.tags)
@@ -265,11 +266,27 @@ let recent: [Note] = try database.fetch(Note.self, sortBy: [SortDescriptor(\.cre
 Delete rules run as the transaction saves, against what is saved then. Every context follows the transaction once it
 commits.
 
-> [!IMPORTANT]
-> `Batch.insert` saves the value you give it. Unlike a context's `save()`, it does not merge with changes saved since
-> you read the value, so a background task that reads a value, changes it and inserts it can overwrite an edit the
-> user saved in between. Keep background writes to values the user does not edit at the same time, or make the change
-> through a context.
+### Edit what is stored with `update`
+
+`insert` saves the value you give it, replacing what is stored. A background task that reads a value, changes it and
+inserts it can therefore undo an edit the user saved in between. To change a value, use `update`, which applies the
+edit to the value saved when the transaction writes, as SQL's `UPDATE … SET opens = opens + 1` does:
+
+```swift
+try database.transaction { batch in
+    batch.update(Note.self, id: id) { $0.opens += 1 }
+    batch.update(Note.self, where: #Predicate { $0.isDone }) { $0.isArchived = true }
+    batch.update(Preferences.self, forKey: "preferences") { $0.launches += 1 }
+}
+```
+
+- The edit sees the changes made earlier in the same transaction, and the value's references as saved.
+- A value that is missing, deleted or unreadable is left as it is, and the edit never runs, as an `UPDATE` matching no
+  row changes nothing. An edit that changes nothing writes nothing.
+- The edited value is saved as `insert` saves it, so keys a newer version wrote are kept, and the change syncs.
+- The edit runs while the database is held, so it must not use the database, and it must keep the value's `id`.
+
+A context needs none of this: `save()` merges each draft onto whatever was saved since the draft opened.
 
 ## Read and write values stored under a key
 
@@ -279,6 +296,7 @@ transaction:
 ```swift
 let preferences: Preferences = try context.fetch(forKey: "preferences", default: Preferences())   // observed
 try database.transaction { $0.insert(preferences, forKey: "preferences") }
+try database.transaction { $0.update(Preferences.self, forKey: "preferences") { $0.launches += 1 } }
 try database.transaction { $0.delete(Preferences.self, forKey: "preferences") }
 ```
 

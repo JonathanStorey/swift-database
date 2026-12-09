@@ -1,4 +1,4 @@
-import Foundation
+public import Foundation
 import Versioning
 
 extension Database {
@@ -31,9 +31,17 @@ extension Database {
             /// value when it has none saved, or removes it when `isAdded` is false. `name` is `nil` when the key path
             /// names no `@Reference` or `@References` property.
             case reference(source: Snapshot, target: Snapshot, name: String?, isAdded: Bool)
+            /// Edits each stored value the SQL condition `selecting` builds names, as it is when this change applies.
+            /// `edit` takes a value's address, its JSON and what fills its references, and returns its edited JSON, or
+            /// `nil` when its type cannot read it or the edit changed nothing.
+            case updating(
+                selecting: @Sendable (Database) throws(Error) -> (condition: String, arguments: [(any Sendable)?]),
+                edit: @Sendable (Database, Snapshot.ID, Data, [CodingUserInfoKey: any Sendable]) -> Data?
+            )
         }
 
-        /// Inserts `value` in `zone`, or replaces the stored value with the same id, as an upsert.
+        /// Inserts `value` in `zone`, or replaces the stored value with the same id, as an upsert. To change what is
+        /// stored, rather than replace it with a copy read earlier, use `update(_:id:in:_:)`.
         ///
         /// Top-level keys the registered type does not declare, such as a newer version's, are kept from the stored
         /// value, so an older app never removes them. So is each synced key the registered type cannot read, such as
@@ -43,6 +51,104 @@ extension Database {
         /// - Precondition: `value` encodes as a JSON object.
         public mutating func insert<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone = Server.defaultZone) where T.ID: Codable & Sendable {
             changes.append(.row(Snapshot(value, zone: zone)))
+        }
+
+        /// Edits the value of `type` with `id` in `zone` as `edit` says, applied to the value saved when the transaction
+        /// writes, so nothing saved since the app read it is lost, as SQL's `UPDATE … SET opens = opens + 1` is.
+        ///
+        /// ```swift
+        /// try database.transaction { batch in
+        ///     batch.update(Note.self, id: id) { $0.opens += 1 }
+        /// }
+        /// ```
+        ///
+        /// `insert(_:in:)` replaces what is saved with the value the app holds, so a background task that reads a value,
+        /// changes it and inserts it can undo a change saved in between. `update` reads and writes at once.
+        ///
+        /// A value that is missing, deleted or that `T` cannot read is left as it is, and `edit` never runs, as an
+        /// `UPDATE` matching no row changes nothing. `edit` sees the changes made earlier in this transaction, and the
+        /// value's references as saved. An edit that changes nothing writes nothing. The edited value is saved as
+        /// `insert(_:in:)` saves it, so keys a newer version wrote are kept.
+        ///
+        /// `edit` runs inside the transaction, while the database is held, so it must not use the database.
+        ///
+        /// - Precondition: `edit` keeps the value's `id`.
+        public mutating func update<T: Codable & Identifiable>(
+            _ type: T.Type, id: T.ID, in zone: Server.Zone = Server.defaultZone, _ edit: @escaping @Sendable (inout T) -> Void
+        ) where T.ID: Codable & Sendable {
+            let address = Snapshot.ID(type, id: id, zone: zone)
+            changes.append(.updating(selecting: { _ in ("id = ?", [address.text]) }, edit: Self.editing(type, keeping: { AnyHashable($0.id) }, with: edit)))
+        }
+
+        /// Edits each value of `type` in `zone` that `predicate` accepts as `edit` says, as `update(_:id:in:_:)` edits
+        /// one, and as SQL's `UPDATE … WHERE` or Core Data's `NSBatchUpdateRequest` edit many.
+        ///
+        /// ```swift
+        /// try database.transaction { batch in
+        ///     batch.update(Note.self, where: #Predicate { $0.isDone }) { $0.isArchived = true }
+        /// }
+        /// ```
+        ///
+        /// The predicate selects among the values saved when the transaction writes, earlier changes in it included.
+        /// The transaction throws `DatabaseError.unsupportedPredicate`, saving nothing, when SQLite cannot run part of
+        /// `predicate`, as `fetch(_:where:sortBy:offset:limit:in:)` does.
+        public mutating func update<T: Codable & Identifiable>(
+            _ type: T.Type, where predicate: Predicate<T>, in zone: Server.Zone = Server.defaultZone, _ edit: @escaping @Sendable (inout T) -> Void
+        ) where T.ID: Codable & Sendable {
+            let name: String = String(describing: type)
+            changes.append(.updating(selecting: { (database) throws(Error) in
+                var arguments: [(any Sendable)?] = []
+                let condition: String = try database.condition(of: name, where: predicate, excluding: [], in: zone, arguments: &arguments)
+                return (condition, arguments)
+            }, edit: Self.editing(type, keeping: { AnyHashable($0.id) }, with: edit)))
+        }
+
+        /// Edits the value of `type` stored under `key` in `zone` as `edit` says, as `update(_:id:in:_:)` edits a value,
+        /// so `@DataStorage` and other writers never lose each other's changes.
+        ///
+        /// ```swift
+        /// try database.transaction { $0.update(Preferences.self, forKey: "preferences") { $0.launches += 1 } }
+        /// ```
+        ///
+        /// Nothing stored under `key` is left as nothing: insert a first value with `insert(_:forKey:in:)`. The
+        /// transaction throws `DatabaseError.schema` when `T` is not registered.
+        public mutating func update<T: Codable>(
+            _ type: T.Type, forKey key: String, in zone: Server.Zone = Server.defaultZone, _ edit: @escaping @Sendable (inout T) -> Void
+        ) {
+            let address = Snapshot.ID(type, forKey: key, zone: zone)
+            changes.append(.updating(selecting: { (database) throws(Error) in
+                guard database.schemas[address.type] != nil else {
+                    throw .schema("\(T.self) is not registered, so no value of it can be stored under \"\(key)\".")
+                }
+                return ("id = ?", [address.text])
+            }, edit: Self.editing(type, with: edit)))
+        }
+
+        /// The edit `update` applies to each value of `type` it selects: decoded as `fetch` decodes it, edited, and
+        /// encoded, or `nil` when `type` cannot read it or `edit` changed nothing.
+        ///
+        /// - Precondition: `edit` keeps what `id` reads, the value's `id`, which is part of its address.
+        private static func editing<T: Codable>(
+            _ type: T.Type, keeping id: (@Sendable (T) -> AnyHashable)? = nil, with edit: @escaping @Sendable (inout T) -> Void
+        ) -> @Sendable (Database, Snapshot.ID, Data, [CodingUserInfoKey: any Sendable]) -> Data? {
+            { database, address, json, userInfo in
+                guard var value: T = database.decode(type, from: json, id: address, userInfo: userInfo) else { return nil }
+                let original: AnyHashable? = id?(value)
+                let before: Data = encoded(value)
+                edit(&value)
+                precondition(id?(value) == original, "An update cannot change the id of \(address.text).")
+                let after: Data = encoded(value)
+                return after == before ? nil : after
+            }
+        }
+
+        /// `value` as JSON with sorted keys, so two encodings of equal values are equal.
+        ///
+        /// - Precondition: `value` encodes as JSON.
+        private static func encoded(_ value: some Encodable) -> Data {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            do { return try encoder.encode(value) } catch { preconditionFailure("Cannot encode \(type(of: value)): \(error)") }
         }
 
         /// Inserts each of `values` in `zone`.
@@ -244,7 +350,7 @@ extension Database {
             switch change {
             case .row(let row): row.json == nil
             case .reference: true
-            case .zone, .editing: false
+            case .zone, .editing, .updating: false
             }
         }
         let relationships: [String: Relationship.Pairing] = needsRelationships ? try schemas.relationships() : [:]
@@ -308,6 +414,16 @@ extension Database {
                         try remove(edited, in: connection)
                     }
                     ids.insert(row.id)
+                case .updating(let selecting, let edit):
+                    // Read under the lock, so nothing saved since the app read a value is lost.
+                    let (condition, arguments) = try selecting(self)
+                    for columns in try connection.execute(#"SELECT id, value FROM "values" WHERE value IS NOT NULL AND (\#(condition))"#, arguments) {
+                        guard let text = columns[0] as? String, let id = Snapshot.ID(text: text), let json = columns[1] as? String else { continue }
+                        let userInfo: [CodingUserInfoKey: any Sendable] = try referenceInfo(for: id, in: connection)
+                        guard let edited: Data = edit(self, id, resolvingAssets(in: Data(json.utf8), type: id.type), userInfo) else { continue }
+                        try store(Snapshot(id: id, json: edited, tag: nil), json: edited, in: connection)
+                        ids.insert(id)
+                    }
                 case .zone(let zone):
                     let (condition, arguments) = Self.condition(for: zone)
                     for columns in try connection.execute(#"SELECT id FROM "values" WHERE value IS NOT NULL AND "# + condition, arguments) {
