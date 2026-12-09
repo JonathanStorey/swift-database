@@ -96,7 +96,7 @@ extension Database {
             arguments.append(JSONRepresentation.array(excluded.map { .string($0.text) }).storedText)
         }
         guard let predicate else { return condition }
-        let filter = try PredicateSQL(predicate, on: #""values".value"#, schema: schemas[name])
+        let filter = try PredicateSQL(predicate, on: #""values".value"#, schema: schemas[name], relationships: relationships, zone: (zoneCondition, zoneArguments))
         arguments += filter.arguments
         return condition + " AND (\(filter.condition))"
     }
@@ -135,8 +135,8 @@ extension Database {
     /// Every saved reference touching any of `ids`, as `references(of:)` reads them, through `connection`: one
     /// statement for each zone, however many values there are.
     ///
-    /// Each end that can hold a value is matched exactly, which the `values_source` and `values_target` indexes serve:
-    /// one for each of its properties, such as `{"id":"\"n1\"","path":"tags","type":"Note"}`, and one without a
+    /// Each end that can hold a value is matched exactly, which the `Reference.source` and `Reference.target` indexes
+    /// serve: one for each of its properties, such as `{"id":"\"n1\"","path":"tags","type":"Note"}`, and one without a
     /// property for the target of a one-sided reference. The ends go in as one JSON list, which each index is searched
     /// for once.
     func references(of ids: [Snapshot.ID], in connection: borrowing Connection) throws(Error) -> [Relationship.Reference] {
@@ -155,7 +155,7 @@ extension Database {
             // The type is written out, not bound, so the partial indexes on the references apply. Each side of the
             // union searches one of them, and the union drops a reference holding two of the ends.
             let select: String = #"SELECT id, value FROM "values" WHERE id ->> '$.type' = 'Reference' AND \#(zoneCondition) AND value IS NOT NULL"#
-            let sql: String = "\(select) AND value -> '$.source' IN (SELECT value FROM json_each(?)) UNION \(select) AND value -> '$.target' IN (SELECT value FROM json_each(?))"
+            let sql: String = "\(select) AND value ->> '$.source' IN (SELECT value FROM json_each(?)) UNION \(select) AND value ->> '$.target' IN (SELECT value FROM json_each(?))"
             for columns in try connection.execute(sql, zoneArguments + [list] + zoneArguments + [list]) {
                 guard let text = columns[1] as? String, let reference = try? JSONDecoder().decode(Relationship.Reference.self, from: Data(text.utf8)) else {
                     log("\(columns[0] as? String ?? "?") unreadable reference, left out")
@@ -200,7 +200,7 @@ extension JSONFilter {
                       let rows = Relationship.references(through: reference, where: { filter.sql(on: $0, schema: reference.element, depth: 1, arguments: &arguments) })
                 else { return nil }
                 // `== nil` holds no reference, and `!= id` holds none to `id`.
-                return (op == .equal) == (constant == .null) ? "NOT EXISTS (SELECT 1 \(rows))" : "EXISTS (SELECT 1 \(rows))"
+                return (op == .equal) == (constant == .null) ? "(NOT \(rows.exists))" : rows.exists
             }
             guard let location: String = path.sqlLiteral else { return nil }
             // The SQL value at the path: an element of `json_each` is already one, other JSON is read with `->>`.
@@ -240,8 +240,7 @@ extension JSONFilter {
             // A to-many relationship, such as `note.tags.contains { $0 == id }`.
             if depth == 0, let first = path.first, let reference = schema?.reference(at: [first]) {
                 guard path.count == 1 else { return nil }
-                return Relationship.references(through: reference, where: { filter.sql(on: $0, schema: reference.element, depth: 1, arguments: &arguments) })
-                    .map { "EXISTS (SELECT 1 \($0))" }
+                return Relationship.references(through: reference, where: { filter.sql(on: $0, schema: reference.element, depth: 1, arguments: &arguments) })?.exists
             }
             guard let location: String = path.sqlLiteral else { return nil }
             let element: String = "e\(depth)"
@@ -275,32 +274,123 @@ extension JSONFilter {
     }
 }
 
-extension Relationship {
-    /// The rows of the `references` view, as `l`, that the stored value `"values".id` holds through the relationship
-    /// `reference` and whose other end's id meets `condition`, as `FROM "references" AS l WHERE …`, or `nil` when
-    /// `condition` has no SQL. Either end of a reference may be the holder, as on a property that is its own other
-    /// side, so `condition` is asked once for each, given the SQL that reads the other end's id.
+extension Database {
+    /// Makes the index of each `@Indexed` property that has none, and drops each index no property asks for any longer,
+    /// such as one an earlier version made, or one ordered by a locale or a system the device has left.
     ///
-    /// Each reference stores the holder's end with its keys sorted and the value's id as canonical JSON text in a
-    /// string, so that end is rebuilt from the row's id and matched exactly, which the `values_source` and
-    /// `values_target` indexes serve. The other end's id reads as `json_each` reads an element: a number or text as
-    /// itself, an object as JSON.
-    static func references<E: Error>(
-        through reference: (type: String, name: String, element: JSONSchema?), where condition: (_ otherID: String) throws(E) -> String?
-    ) throws(E) -> String? {
-        // `|| ''` drops the JSON subtype `->` gives, so `json_quote` quotes the id's text rather than passing it on.
-        let holder: String = #"json('{"id":' || json_quote(("values".id -> '$.id') || '') || "#
-            + ",\"path\":\"\(reference.name)\",\"type\":\"\(reference.type)\"}".sqlLiteral + ")"
-        var sides: [String] = []
-        for (near, far) in [("source", "target"), ("target", "source")] {
-            guard let condition: String = try condition("json_extract(l.\(far) ->> '$.id', '$')") else { return nil }
-            sides.append("(l.\(near) = \(holder) AND \(condition))")
+    /// The reference rows are indexed the same way, at both ends, whenever a type has a reference. The database owns
+    /// every index on its values: any but its fixed ones on the identifier is one of these.
+    func updateIndexes() throws(Error) {
+        var indexed: [String: JSONSchema] = schemas
+        if !relationships.isEmpty {
+            do { indexed[String(describing: Relationship.Reference.self)] = try JSONSchema(for: Relationship.Reference.self) } catch {
+                throw .schema("Cannot describe \(Relationship.Reference.self): \(error)")
+            }
         }
-        return "FROM \"references\" AS l WHERE \(sides.joined(separator: " OR "))"
+        let wanted: [String: String] = try indexed.indexes()
+        var made: [String: String] = [:]
+        for columns in try execute(#"SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'values' AND sql IS NOT NULL AND name NOT IN ('values_type', 'values_zone_type', 'values_pending')"#) {
+            if let name = columns[0] as? String, let sql = columns[1] as? String { made[name] = sql }
+        }
+        for (name, sql) in made where wanted[name] != sql {
+            try execute("DROP INDEX \(name.sqlIdentifier)")
+        }
+        for (name, sql) in wanted where made[name] != sql {
+            try execute(sql)
+        }
     }
 }
 
-private extension SortDescriptor where Compared: Decodable {
+extension Dictionary<String, JSONSchema> {
+    /// The statement making the index of each `@Indexed` property of each registered type, by the index's name, such as
+    /// `Note.title`: ordered by zone, then by the property, read as every predicate and sort reads it, and holding only
+    /// that type's values, as each query of it asks.
+    ///
+    /// Text is compared in `String`'s own order, and sorted by the comparator a `SortDescriptor` names, `.localizedStandard`
+    /// unless told otherwise, so on Apple platforms it has a second index in that order. That order belongs to the
+    /// device's locale and system, so its name, such as `Note.title localizedStandard en_US 26.1.0`, holds both, and a
+    /// device that changes either makes it again as the database opens.
+    ///
+    /// A struct is indexed as its whole JSON, which serves `==` on the whole struct, as the ends of each reference are.
+    ///
+    /// - Throws: `.schema` for an index on a list or a dictionary, which no index can serve, or inside a list or a
+    ///   dictionary, which no index can reach.
+    func indexes() throws(DatabaseError) -> [String: String] {
+        var statements: [String: String] = [:]
+        for (type, schema) in self where !type.isStorageName {
+            var found: Int = 0
+            /// Adds the index of each indexed property of the struct `object`, at `path` in the type's JSON, and of each
+            /// struct it holds.
+            func visit(_ object: JSONSchema.Properties, at path: JSONRepresentation.Path) throws(DatabaseError) {
+                for (key, property) in object {
+                    let path: JSONRepresentation.Path = path + [.key(key)]
+                    let name: String = ([type] + path.compactMap { if case .key(let key) = $0 { key } else { nil } }).joined(separator: ".")
+                    if property.annotations.contains(.keyword("index")) {
+                        found += 1
+                        guard let value: String = path.sql(on: "value", schema: schema) else {
+                            throw .schema("@Indexed \(name) has a key holding \", which SQLite cannot read.")
+                        }
+                        var collations: [String: String] = [name: ""]
+                        switch property.unwrapped {
+                        case .string(let cases, let format, _) where cases == nil && format == nil:
+                            collations[name] = " COLLATE SWIFT"
+                            #if canImport(Darwin)
+                            let system: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+                            let order: String = "localizedStandard \(Locale.current.identifier) \(system.majorVersion).\(system.minorVersion).\(system.patchVersion)"
+                            collations["\(name) \(order)"] = " COLLATE LOCALIZED_STANDARD"
+                            #endif
+                        case .boolean, .integer, .number, .string, .object:
+                            break
+                        default:
+                            throw .schema("@Indexed \(name) holds a list or a dictionary, which no index can serve. Index a String, a number, a Bool, a Date, a UUID, an enum or a struct.")
+                        }
+                        for (index, collation) in collations {
+                            statements[index] = "CREATE INDEX \(index.sqlIdentifier) ON \"values\" (id -> '$.zone', \(value)\(collation)) "
+                                + "WHERE id ->> '$.type' = \(type.sqlLiteral) AND value IS NOT NULL"
+                        }
+                    }
+                    if case .object(let properties, _) = property.unwrapped { try visit(properties, at: path) }
+                }
+            }
+            if case .object(let properties, _) = schema.unwrapped { try visit(properties, at: []) }
+            guard schema.json.count(of: "x-index") == found else {
+                throw .schema("\(type) has an @Indexed inside a list or a dictionary, which no index can reach.")
+            }
+        }
+        return statements
+    }
+}
+
+extension Relationship {
+    /// Whether the stored value `"values".id` holds a reference through the relationship `reference` whose other end's
+    /// id meets `condition`, as `exists`, and how many it holds, as `count`, or `nil` when `condition` has no SQL. Each
+    /// reads the rows of the `references` view as `l`.
+    ///
+    /// Either end of a reference may be the holder, as on a property that is its own other side, so `condition` is
+    /// asked once for each, given the SQL that reads the other end's id, and each end is read on its own: SQLite reads
+    /// an `OR` of both ends by scanning every reference, for each value tested. Each reference stores the holder's end
+    /// with its keys sorted and the value's id as canonical JSON text in a string, so that end is rebuilt from the
+    /// row's id and matched exactly, which the `Reference.source` and `Reference.target` indexes serve. The other end's id
+    /// reads as `json_each` reads an element: a number or text as itself, an object as JSON. Only references in the
+    /// value's own zone count, since a value with the same id in another zone holds its own. A value never refers to
+    /// itself through one property, so no reference is counted at both ends.
+    static func references<E: Error>(
+        through reference: (type: String, name: String, element: JSONSchema?), where condition: (_ otherID: String) throws(E) -> String?
+    ) throws(E) -> (exists: String, count: String)? {
+        // `|| ''` drops the JSON subtype `->` gives, so `json_quote` quotes the id's text rather than passing it on.
+        let holder: String = #"json('{"id":' || json_quote(("values".id -> '$.id') || '') || "#
+            + ",\"path\":\"\(reference.name)\",\"type\":\"\(reference.type)\"}".sqlLiteral + ")"
+        var ends: [String] = []
+        for (near, far) in [("source", "target"), ("target", "source")] {
+            guard let condition: String = try condition("json_extract(l.\(far) ->> '$.id', '$')") else { return nil }
+            ends.append("FROM \"references\" AS l WHERE l.\(near) = \(holder) AND l.id -> '$.zone' IS \"values\".id -> '$.zone' AND \(condition)")
+        }
+        return ("(" + ends.map { "EXISTS (SELECT 1 \($0))" }.joined(separator: " OR ") + ")",
+                "(" + ends.map { "(SELECT count(*) \($0))" }.joined(separator: " + ") + ")")
+    }
+}
+
+extension SortDescriptor where Compared: Decodable {
     /// This descriptor as an `ORDER BY` term on the JSON `document`, or `nil` when SQL cannot sort exactly as it does,
     /// such as by a computed property, or by a value whose Swift order is not its stored order, such as an enum, a
     /// `UUID` or a `Decimal`.
@@ -309,7 +399,7 @@ private extension SortDescriptor where Compared: Decodable {
     /// does. Linux has no localized comparators, so there a sort by one runs in Swift. Numbers and dates sort by value.
     /// A missing key `fetch` fills reads as its default, and `nil` sorts first, as in Swift, and last in reverse.
     func sql(on document: String, schema: JSONSchema?) -> String? {
-        guard let keyPath, let path = JSONRepresentation.Path(keyPath: keyPath), let location: String = path.sqlLiteral,
+        guard let keyPath, let path = JSONRepresentation.Path(keyPath: keyPath), let value: String = path.sql(on: document, schema: schema),
               let stored: JSONSchema = schema?.schema(at: path) else { return nil }
         var collation: String = ""
         switch stored.unwrapped {
@@ -340,8 +430,6 @@ private extension SortDescriptor where Compared: Decodable {
         default:
             return nil
         }
-        var value: String = "\(document) ->> \(location)"
-        if let missing: String = schema?.missingValue(at: path) { value = "COALESCE(\(value), \(missing))" }
         return "\(value)\(collation) \(order == .forward ? "ASC" : "DESC")"
     }
 }
@@ -440,9 +528,28 @@ extension JSONRepresentation.Path {
     }
 }
 
+extension JSONRepresentation.Path {
+    /// The SQL value at this path of the JSON `document`, whose schema is `schema`: the document itself for no path,
+    /// and otherwise read with `->>`, with a missing key `fetch` fills read as its fill. `nil` when a key holds `"`.
+    ///
+    /// Predicates, sorts and `@Indexed` indexes all read a property with this text, since SQLite uses an index on an
+    /// expression only for a query that writes the same expression.
+    func sql(on document: String, schema: JSONSchema?) -> String? {
+        guard let location: String = sqlLiteral else { return nil }
+        let value: String = isEmpty ? document : "\(document) ->> \(location)"
+        guard let missing: String = schema?.missingValue(at: self) else { return value }
+        return "COALESCE(\(value), \(missing))"
+    }
+}
+
 extension String {
     /// This text as a quoted SQL string literal, such as `'it''s'`.
     var sqlLiteral: String {
         "'" + replacingOccurrences(of: "'", with: "''") + "'"
+    }
+
+    /// This text as a quoted SQL name, such as `"Note.title"`.
+    var sqlIdentifier: String {
+        "\"" + replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 }

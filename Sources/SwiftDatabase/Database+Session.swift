@@ -25,7 +25,7 @@ extension Database {
         /// session.relationships["Folder.notes"]   // (target: "Note", inverse: "folder", kind: .oneToMany, deleteRule: .cascade)
         /// ```
         public var relationships: [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule)] {
-            let paired: [String: Relationship.Pairing] = (try? database?.schemas.relationships()) ?? [:]
+            let paired: [String: Relationship.Pairing] = database?.relationships ?? [:]
             return paired.mapValues { (target: $0.target, inverse: $0.inverse, kind: $0.kind, deleteRule: $0.deleteRule) }
         }
 

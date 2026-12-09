@@ -345,15 +345,6 @@ extension Database {
     /// is saved when it applies. A context's `editing` changes do neither, since the context already did.
     func apply(_ changes: [Batch.Change]) throws(Error) {
         guard !changes.isEmpty else { return }
-        // Paired only when a change needs the rules, since the database keeps none.
-        let needsRelationships: Bool = changes.contains { change in
-            switch change {
-            case .row(let row): row.json == nil
-            case .reference: true
-            case .zone, .editing, .updating: false
-            }
-        }
-        let relationships: [String: Relationship.Pairing] = needsRelationships ? try schemas.relationships() : [:]
         try write(by: nil) { (connection, ids) throws(Error) in
             for change in changes {
                 switch change {
@@ -445,7 +436,6 @@ extension Database {
     /// while this one deleted it. Two devices that each set one note's folder leave it two references, and every
     /// device keeps the same one, the later, as the property already reads it.
     func repairReferences(deleted: [Snapshot.ID], merged: [Snapshot.ID]) throws(Error) {
-        let relationships: [String: Relationship.Pairing] = merged.isEmpty ? [:] : try schemas.relationships()
         try write(by: nil) { (connection, ids) throws(Error) in
             // Each reference to remove, with its zone.
             var removed: [(reference: Relationship.Reference, zone: Server.Zone)] = []

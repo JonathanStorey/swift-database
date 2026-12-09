@@ -22,7 +22,8 @@ import Versioning
 ///
 /// Anything else throws `DatabaseError.unsupportedPredicate` naming it, such as a computed property or a method.
 struct PredicateSQL {
-    /// The condition: `1` or `0`, never `NULL`, so `NOT` is always its opposite.
+    /// The condition, for a `WHERE`: `1`, or `0` or `NULL`, which a `WHERE` takes alike. Every part below its top is
+    /// `1` or `0`, never `NULL`, so `NOT` is always its opposite.
     private(set) var condition: String = ""
     /// The constants `condition` binds, in order.
     private(set) var arguments: [(any Sendable)?] = []
@@ -35,20 +36,30 @@ struct PredicateSQL {
     /// The top-level properties the predicate reads, by JSON key, and the relationships, by name, so a context can tell
     /// a view showing the values exactly when an edit may change which values those are.
     private(set) var properties: Set<String> = []
+    /// Each relationship paired with its other side, keyed by path, such as `"Note.tags"`, so a test for one id reads
+    /// the references from the other side.
+    private let relationships: [String: Relationship.Pairing]
+    /// The zone the values are read in, as a condition on an `id` column, and what it binds.
+    private let zone: (condition: String, arguments: [(any Sendable)?])
 
     /// `predicate` as a condition on the JSON `document` holds, such as the `value` column, whose type's schema is
-    /// `schema`.
+    /// `schema`, among values in the zone `zone` names, whose relationships pair as `relationships` says.
     ///
     /// - Throws: `.unsupportedPredicate` naming the first part SQLite cannot run as Swift does.
-    init<Input: Decodable>(_ predicate: Predicate<Input>, on document: String, schema: JSONSchema?) throws(DatabaseError) {
+    init<Input: Decodable>(
+        _ predicate: Predicate<Input>, on document: String, schema: JSONSchema?, relationships: [String: Relationship.Pairing],
+        zone: (condition: String, arguments: [(any Sendable)?])
+    ) throws(DatabaseError) {
         input = Input.self
+        self.relationships = relationships
+        self.zone = zone
         /// The path of what `keyPath` reads on a value of `root`, opened from the metatype the closure below holds.
         func path<Root: Decodable>(_ keyPath: AnyKeyPath, on root: Root.Type) -> JSONRepresentation.Path? {
             (keyPath as? PartialKeyPath<Root>).flatMap { JSONRepresentation.Path(keyPath: $0) }
         }
         let root: any Decodable.Type = Input.self
         scopes[predicate.variable.key] = Scope(path: { path($0, on: root) }, prefix: [], document: document, schema: schema)
-        condition = try condition(of: predicate.expression)
+        condition = try terms(of: predicate.expression).joined(separator: " AND ")
     }
 }
 
@@ -87,6 +98,14 @@ extension PredicateSQL {
         return try sql(expression)
     }
 
+    /// `expression`, the predicate's own `Bool`, as the conditions a `WHERE` joins with `AND`, where `NULL` fails as `0`
+    /// does: each side of an `&&` on its own, and an ordering bare, so an `@Indexed` property's index serves it.
+    fileprivate mutating func terms(of expression: Any) throws(DatabaseError) -> [String] {
+        if let both = expression as? any SQLConjunction { return try terms(of: both.lhs) + terms(of: both.rhs) }
+        if let ordering = expression as? any SQLOrdering { return [try ordering.bareSQL(in: &self)] }
+        return [try condition(of: expression)]
+    }
+
     /// Where `read`'s value is stored: its variable's scope, and its path within the variable's value.
     fileprivate mutating func stored(_ read: Read) throws(DatabaseError) -> (scope: Scope, path: JSONRepresentation.Path) {
         guard let scope = scopes[read.variable], let path = scope.path(read.keyPath), path.starts(with: scope.prefix) else {
@@ -113,10 +132,8 @@ extension PredicateSQL {
             throw unsupported(because: "reads the relationship \(reference.type).\(reference.name) other than by comparing or testing its ids, or counting them")
         }
         let (scope, path) = try stored(read)
-        guard let location: String = path.sqlLiteral else { throw unsupported(because: "reads a key holding \"") }
-        let value: String = path.isEmpty ? scope.document : "\(scope.document) ->> \(location)"
-        guard let missing: String = scope.schema?.missingValue(at: path) else { return value }
-        return "COALESCE(\(value), \(missing))"
+        guard let value: String = path.sql(on: scope.document, schema: scope.schema) else { throw unsupported(because: "reads a key holding \"") }
+        return value
     }
 
     /// `json` as a constant: `NULL`, or a placeholder binding an integer, a number or text, and a list or object as its
@@ -146,18 +163,46 @@ extension PredicateSQL {
     fileprivate mutating func equality(_ lhs: Any, _ rhs: Any, of type: Any.Type, isEqual: Bool) throws(DatabaseError) -> String {
         for (side, other) in [(lhs, rhs), (rhs, lhs)] {
             guard let read = read(side), let reference = try relationship(read) else { continue }
+            if let id: JSONRepresentation = (other as? any SQLConstant)?.json, id != .null, let holds = condition(holding: reference, to: id) {
+                return isEqual ? holds : "(NOT \(holds))"
+            }
             let isNil: Bool = (other as? any SQLConstant)?.json == .null
             // Built for each end the holder can be, so `other` binds once for each.
             guard let rows = try Relationship.references(through: reference, where: { (otherID) throws(DatabaseError) in
                 isNil ? "1" : "\(otherID) IS \(try sql(other))"
             }) else { throw unsupported(because: "compares the relationship \(reference.type).\(reference.name)") }
             // `== nil` holds no reference, and `!= id` holds none to `id`.
-            return isEqual == isNil ? "(NOT EXISTS (SELECT 1 \(rows)))" : "EXISTS (SELECT 1 \(rows))"
+            return isEqual == isNil ? "(NOT \(rows.exists))" : rows.exists
         }
         guard !(Self.unwrapped(type) is any UnorderedCollection.Type) else {
             throw unsupported(because: "compares \(type) values, whose JSON lists their elements in no set order")
         }
         return "(\(try sql(lhs)) \(isEqual ? "IS" : "IS NOT") \(try sql(rhs))\(Self.collation(type)))"
+    }
+
+    /// Whether the value holds a reference through the relationship `reference` to the value whose id is `id`, or `nil`
+    /// when nothing pairs it.
+    ///
+    /// Every value holding one is read at once, from the other end, which its index finds by `id`, rather than once for
+    /// each value tested. That end is the one the pairing puts across from the holder, or either end of a property
+    /// that is its own other side. The holder's end is checked too, since a one-sided reference's target, such as
+    /// `{"id":"3","type":"Tag"}`, is the same from every property that refers to it.
+    fileprivate mutating func condition(holding reference: (type: String, name: String, element: JSONSchema?), to id: JSONRepresentation) -> String? {
+        guard let pairing: Relationship.Pairing = relationships["\(reference.type).\(reference.name)"] else { return nil }
+        let other: String = JSONRepresentation(identifier: Relationship.Reference.Path(type: pairing.target, path: pairing.inverse, id: id)).text
+        let isOneProperty: Bool = pairing.target == reference.type && pairing.inverse == reference.name
+        let ends: [(near: String, far: String)] = isOneProperty ? [("source", "target"), ("target", "source")]
+            : pairing.isSource ? [("source", "target")] : [("target", "source")]
+        var holders: [String] = []
+        for (near, far) in ends {
+            arguments.append(other)
+            arguments += zone.arguments
+            // The zone's unqualified `id` is the innermost one, the reference's own. The holder's id reads as each end
+            // stores it, canonical JSON text, once `|| ''` drops the JSON subtype `->` gives.
+            holders.append(#"(("values".id -> '$.id') || '') IN (SELECT l.\#(near) ->> '$.id' FROM "references" AS l WHERE l.\#(far) = json(?) AND "#
+                + #"\#(zone.condition) AND l.\#(near) ->> '$.type' = \#(reference.type.sqlLiteral) AND l.\#(near) ->> '$.path' = \#(reference.name.sqlLiteral))"#)
+        }
+        return "(" + holders.joined(separator: " OR ") + ")"
     }
 
     /// `lhs` and `rhs`, numbers of `type`, combined by `symbol`: as integers for an integer type, and in floating point
@@ -187,12 +232,24 @@ extension PredicateSQL {
         let parent: (AnyKeyPath) -> JSONRepresentation.Path? = scope.path
         let elementPath: (AnyKeyPath) -> JSONRepresentation.Path? = { first.appending(path: $0).flatMap(parent) }
         if let reference = try relationship(read) {
+            // `contains { $0.id == id }`, which reads every holder at once. The element's scope is known here, but
+            // where its id is is not until each end of the reference reads it.
+            scopes[variable] = Scope(path: elementPath, prefix: prefix, document: "", schema: reference.element)
+            if !all, let equal = test as? any SQLEquality {
+                let sides: [(Any, Any)] = [(equal.lhs, equal.rhs), (equal.rhs, equal.lhs)]
+                for (side, other) in sides {
+                    guard let element = self.read(side), element.variable == variable, elementPath(element.keyPath) == prefix,
+                          let id: JSONRepresentation = (other as? any SQLConstant)?.json, id != .null,
+                          let holds = condition(holding: reference, to: id) else { continue }
+                    return holds
+                }
+            }
             guard let rows = try Relationship.references(through: reference, where: { (otherID) throws(DatabaseError) in
                 scopes[variable] = Scope(path: elementPath, prefix: prefix, document: otherID, schema: reference.element)
                 let met: String = try condition(of: test)
                 return all ? "(NOT \(met))" : met
             }) else { throw unsupported(because: "tests the relationship \(reference.type).\(reference.name)") }
-            return all ? "(NOT EXISTS (SELECT 1 \(rows)))" : "EXISTS (SELECT 1 \(rows))"
+            return all ? "(NOT \(rows.exists))" : rows.exists
         }
         let elements: String = try sql(of: read)
         let alias: String = "e\(depth)"
@@ -257,6 +314,36 @@ extension SQLExpression {
         guard let read = read(in: &query) else { throw query.unsupported(self) }
         return try query.sql(of: read)
     }
+}
+
+/// An ordering, `<` and its kin or a range's `contains`, which is `NULL` when a value it orders is missing.
+private protocol SQLOrdering: SQLExpression {
+    /// This ordering as SQL, `NULL` when a value it orders is missing, which only the top of a `WHERE` takes as it
+    /// takes `0`, and which an index on what it reads can serve there.
+    func bareSQL(in query: inout PredicateSQL) throws(DatabaseError) -> String
+}
+
+extension SQLOrdering {
+    /// This ordering as `1` or `0`: a missing value orders as false, never `NULL`.
+    func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        "COALESCE(\(try bareSQL(in: &query)), 0)"
+    }
+}
+
+/// An `&&`, whose sides the top of a `WHERE` takes as conditions of their own.
+private protocol SQLConjunction {
+    associatedtype LHS
+    associatedtype RHS
+    var lhs: LHS { get }
+    var rhs: RHS { get }
+}
+
+/// An `==`, whose sides a relationship's `contains(where:)` reads for a test of one id.
+private protocol SQLEquality {
+    associatedtype LHS
+    associatedtype RHS
+    var lhs: LHS { get }
+    var rhs: RHS { get }
 }
 
 /// A constant, whose JSON a list's `contains` and a comparison with `nil` read.
@@ -354,8 +441,9 @@ extension PredicateExpressions.KeyPath: SQLExpression {
         let isEmpty: Bool = keyPath as AnyKeyPath == counted.isEmptyKeyPath
         guard let root = query.read(root) else { throw query.unsupported(because: "counts a \(Root.Output.self) that is not stored") }
         if let reference = try query.relationship(root) {
-            let rows: String = Relationship.references(through: reference, where: { _ in "1" }) ?? "WHERE 0"
-            return isEmpty ? "(NOT EXISTS (SELECT 1 \(rows)))" : "(SELECT count(*) \(rows))"
+            // A condition of `1` always has SQL.
+            let rows = Relationship.references(through: reference, where: { _ in "1" })!
+            return isEmpty ? "(NOT \(rows.exists))" : rows.count
         }
         let value: String = try query.sql(of: root)
         // Characters, as `String.count` counts them, where SQLite's `length()` counts scalars.
@@ -414,7 +502,7 @@ extension PredicateExpressions.NilLiteral: SQLExpression, SQLConstant {
     fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String { "NULL" }
 }
 
-extension PredicateExpressions.Equal: SQLExpression {
+extension PredicateExpressions.Equal: SQLExpression, SQLEquality {
     fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
         try query.equality(lhs, rhs, of: LHS.Output.self, isEqual: true)
     }
@@ -426,18 +514,17 @@ extension PredicateExpressions.NotEqual: SQLExpression {
     }
 }
 
-extension PredicateExpressions.Comparison: SQLExpression {
+extension PredicateExpressions.Comparison: SQLOrdering {
     /// Matched by equality rather than a `switch`, so an operator Foundation adds is refused.
-    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+    fileprivate func bareSQL(in query: inout PredicateSQL) throws(DatabaseError) -> String {
         let symbols: [(PredicateExpressions.ComparisonOperator, String)] = [(.lessThan, "<"), (.lessThanOrEqual, "<="), (.greaterThan, ">"), (.greaterThanOrEqual, ">=")]
         guard let symbol: String = symbols.first(where: { $0.0 == op })?.1 else { throw query.unsupported(self) }
         try query.requireOrder(of: LHS.Output.self)
-        // A value missing without a default orders as false, never `NULL`.
-        return "COALESCE(\(try query.sql(lhs)) \(symbol) \(try query.sql(rhs))\(PredicateSQL.collation(LHS.Output.self)), 0)"
+        return "(\(try query.sql(lhs)) \(symbol) \(try query.sql(rhs))\(PredicateSQL.collation(LHS.Output.self)))"
     }
 }
 
-extension PredicateExpressions.Conjunction: SQLExpression {
+extension PredicateExpressions.Conjunction: SQLExpression, SQLConjunction {
     fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
         "(\(try query.condition(of: lhs)) AND \(try query.condition(of: rhs)))"
     }
@@ -512,15 +599,15 @@ extension PredicateExpressions.Range: SQLRange {
     fileprivate var isClosed: Bool { false }
 }
 
-extension PredicateExpressions.RangeExpressionContains: SQLExpression {
+extension PredicateExpressions.RangeExpressionContains: SQLOrdering {
     /// A range written in the predicate, such as `(1...5).contains($0.rank)`.
-    fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+    fileprivate func bareSQL(in query: inout PredicateSQL) throws(DatabaseError) -> String {
         guard let range = range as? any SQLRange else { throw query.unsupported(because: "tests a range it does not write out, such as a captured one") }
         try query.requireOrder(of: Element.Output.self)
         let collation: String = PredicateSQL.collation(Element.Output.self)
         let lower: String = "\(try query.sql(element)) >= \(try query.sql(range.lowerBound))\(collation)"
         let upper: String = "\(try query.sql(element)) \(range.isClosed ? "<=" : "<") \(try query.sql(range.upperBound))\(collation)"
-        return "COALESCE(\(lower) AND \(upper), 0)"
+        return "(\(lower) AND \(upper))"
     }
 }
 
@@ -538,10 +625,13 @@ extension PredicateExpressions.SequenceContains: SQLExpression {
         guard let list = query.read(sequence) else { throw query.unsupported(because: "looks in a \(LHS.Output.self) that is neither stored nor constant") }
         // A relationship's elements are its targets' ids, held by its references.
         if let reference = try query.relationship(list) {
+            if let id: JSONRepresentation = (element as? any SQLConstant)?.json, id != .null, let holds = query.condition(holding: reference, to: id) {
+                return holds
+            }
             guard let rows = try Relationship.references(through: reference, where: { (otherID) throws(DatabaseError) in
                 "\(otherID) IS \(try query.sql(element))"
             }) else { throw query.unsupported(because: "looks in the relationship \(reference.type).\(reference.name)") }
-            return "EXISTS (SELECT 1 \(rows))"
+            return rows.exists
         }
         let elements: String = try query.sql(of: list)
         let alias: String = "e\(query.depth)"

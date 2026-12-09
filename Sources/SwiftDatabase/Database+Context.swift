@@ -61,9 +61,6 @@ extension Database {
             didSet { if oldValue !== undoManager { oldValue?.removeAllActions(withTarget: self) } }
         }
         #endif
-        /// Each `@Reference` and `@References` property paired with its other side, keyed by path, such as
-        /// `"Note.tags"`.
-        let relationships: [String: Relationship.Pairing]
         /// The draft of each value this context changed since it last saved or rolled back.
         ///
         /// Views never observe it as a whole: each read observes exactly what it depends on, and each change tells
@@ -90,8 +87,6 @@ extension Database {
         /// Views usually share `database.mainContext`. Make another for drafts kept apart from it, such as an editor
         /// whose changes are saved or dropped together, which is why a context made here never autosaves unless asked.
         public init(_ database: Database, autosave: AutosaveStrategy? = nil) {
-            // `Database.init` already refused relationships that do not pair, so this cannot throw.
-            relationships = try! database.schemas.relationships()
             self.database = database
             self.autosave = autosave
             let (stream, transactions) = AsyncStream<Transaction?>.makeStream()
@@ -169,7 +164,7 @@ extension Database {
         public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone = Server.defaultZone) throws(Error) -> T?
         where T.ID: Codable & Sendable {
             let value: T? = try fetch(type, at: Snapshot.ID(type, id: id, zone: zone))
-            let deletion = try Database.deletion(of: Snapshot.ID(type, id: id, zone: zone), following: relationships) { (id) throws(Error) in
+            let deletion = try Database.deletion(of: Snapshot.ID(type, id: id, zone: zone), following: database.relationships) { (id) throws(Error) in
                 try references(of: id)
             }
             write(nil, to: type, id: id, in: zone)
@@ -458,7 +453,7 @@ extension Database {
             let (holder, ids, dependencies) = try targets(of: reference.references)
             // An element of a list points at its own target while the list holds it, and a property holding one at its
             // newest.
-            let target: T.ID? = relationships[source.name]?.isMany == true ? reference.id.flatMap { ids.contains($0) ? $0 : nil } : ids.last
+            let target: T.ID? = database.relationships[source.name]?.isMany == true ? reference.id.flatMap { ids.contains($0) ? $0 : nil } : ids.last
             return (try target.map { (id) throws(Error) in try fetch(T.self, ids: [id], in: holder.zone) } ?? [], holder.zone, dependencies)
         }
 
@@ -711,7 +706,7 @@ extension Database {
             let sourceID: Snapshot.ID = try id(of: references)
             let zone: Server.Zone = sourceID.zone
             let found = try Database.reference(from: sourceID, at: references.source?.path,
-                                               to: Snapshot.ID(Target.self, id: target.id, zone: zone), following: relationships)
+                                               to: Snapshot.ID(Target.self, id: target.id, zone: zone), following: database.relationships)
             // A value this context has none of, being new or deleted here or elsewhere, comes back as it was read.
             let sourceIsHere: Bool
             if let draft: Draft = drafts[sourceID] { sourceIsHere = draft.ours != nil } else {
@@ -735,7 +730,7 @@ extension Database {
         where Target.ID: Codable & Sendable {
             let sourceID: Snapshot.ID = try id(of: references)
             let found = try Database.reference(from: sourceID, at: references.source?.path,
-                                               to: Snapshot.ID(Target.self, id: target.id, zone: sourceID.zone), following: relationships)
+                                               to: Snapshot.ID(Target.self, id: target.id, zone: sourceID.zone), following: database.relationships)
             write(nil, to: Relationship.Reference.self, id: found.reference.id, in: sourceID.zone)
         }
 
@@ -744,7 +739,7 @@ extension Database {
         ///
         /// - Throws: `.schema` when `references` were read from no property pointing at `T`.
         private func id<T: Identifiable>(of references: References<T>) throws(Error) -> Snapshot.ID {
-            guard let source = references.source, relationships[source.name]?.target == String(describing: T.self),
+            guard let source = references.source, database.relationships[source.name]?.target == String(describing: T.self),
                   let id = JSONRepresentation(text: source.id) else {
                 throw .schema("\(references.source?.name ?? "These references") is not a @Reference or @References property pointing at \(T.self).")
             }
@@ -937,7 +932,9 @@ extension Database.Context {
             }
         }
         if let predicate {
-            if let translated: PredicateSQL = try? PredicateSQL(predicate, on: "value", schema: database.schemas[name]) {
+            if let translated: PredicateSQL = try? PredicateSQL(
+                predicate, on: "value", schema: database.schemas[name], relationships: database.relationships, zone: Database.condition(for: zone)
+            ) {
                 properties.formUnion(translated.properties.map { $0 })
             } else {
                 properties.insert(nil)

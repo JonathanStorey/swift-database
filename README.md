@@ -89,7 +89,7 @@ switcher.
 | Guide | Covers |
 |---|---|
 | [Setting up a database](Documentation/Setup.md) | Opening the database, choosing a server, starting to sync, moving from local to a server, zones, and how changes merge. |
-| [Modeling data](Documentation/Models.md) | Why structs, what a type can hold, ids, versions, custom merges, `@Asset`, `@Transient`, references and relationships. |
+| [Modeling data](Documentation/Models.md) | Why structs, what a type can hold, ids, versions, custom merges, `@Asset`, `@Transient`, `@Indexed`, references and relationships. |
 | [Working with a context](Documentation/Context.md) | Editing, saving, queries, deletes, undo, autosave, following changes, and writing from the background. |
 | [Building views](Documentation/SwiftUI.md) | `@Records`, `@Referenced` and `@DataStorage`, editors with Cancel, detail views, previews, and how views stay current. |
 | [Building a server](Documentation/Servers.md) | The `SyncableServer` protocol, the session, tokens, zones, references, validating the round trip, and what needs special care. |
@@ -133,6 +133,7 @@ switcher.
 | `note.folder?.name` | `try context.fetch(note.folder)?.name` |
 | `ForEach(note.tags)` in a view | `@Referenced var tags: [Tag]`, set to `Referenced(note.tags)` |
 | `@Attribute(.externalStorage)` | `@Asset` |
+| `#Index<Note>([\.title])` | `@Indexed var title: String` |
 | `@ModelActor` | the `Sendable` database, from any task |
 | `ModelContext.didSave` | `database.observe(_:)` |
 | `VersionedSchema` | `JSONDefaultable` and optionals for properties added since |

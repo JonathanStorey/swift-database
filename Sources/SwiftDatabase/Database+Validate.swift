@@ -62,7 +62,6 @@ extension Database {
         if let zone = try? JSONDecoder().decode(Server.Zone.self, from: Data(#""Sample""#.utf8)), zone != Server.defaultZone {
             zones.append(zone)
         }
-        let relationships = try schemas.relationships()
         var snapshots: [Snapshot] = []
         var lines: [String] = []
         for zone in zones {

@@ -36,12 +36,14 @@ extension Connection {
     /// - `tag`: optional opaque bytes, such as an eTag or sync metadata.
     /// - `error`: optional opaque bytes the server saved about its last refusal, cleared by any other write.
     ///
-    /// The identifier's `type` and `zone` are indexed, so a query on either reads only what it needs, and so are both
-    /// ends of every reference, a row of type `Reference`, which the `references` view reads as `source` and `target`
-    /// columns.
+    /// The identifier's `type`, and its `zone` then `type`, are indexed, so a query on a type, a zone or a type within a
+    /// zone reads only what it needs. An older file's index on the zone alone goes once the database opens. Every other index
+    /// is an `@Indexed` property's, which `Database.updateIndexes()` makes, both ends of every reference, a row of type
+    /// `Reference`, included. The `references` view reads those ends as `source` and `target` columns, as their indexes
+    /// read them.
     ///
     /// The `SWIFT` collation compares text as Swift's `String` does, so `"é"` written as one scalar equals `"e"` with a
-    /// combining accent, as it does in a `Predicate`. No index uses it. Each `JSONFilter.StringMethod` is a function of
+    /// combining accent, as it does in a `Predicate`. Each `JSONFilter.StringMethod` is a function of
     /// its name, such as `contains(value ->> '$.title', 'ab')`, which tests text with the method itself and is `0` for
     /// anything else, and `character_count` counts text's characters as `String.count` does.
     func configure() throws(DatabaseError) {
@@ -49,9 +51,9 @@ extension Connection {
         try execute("PRAGMA synchronous = NORMAL")
         // Each collation compares text as Swift does, so SQL filters and sorts exactly as Swift would: `SWIFT` with
         // `String`'s own `<` and `==`, the others with the `String.StandardComparator` a `SortDescriptor` names. The
-        // context pointer numbers them from 1, since a C callback captures nothing. No index uses them, so a new OS or
-        // locale can never leave one out of order. Linux's Foundation has no localized comparators, so there a sort by
-        // one runs in Swift.
+        // context pointer numbers them from 1, since a C callback captures nothing. An index in a localized order is
+        // named for the locale and system it was made on, so a device that changes either makes it again. Linux's
+        // Foundation has no localized comparators, so there a sort by one runs in Swift.
         #if canImport(Darwin)
         let names: [String] = ["SWIFT", "LEXICAL", "LOCALIZED", "LOCALIZED_STANDARD"]
         #else
@@ -116,12 +118,13 @@ extension Connection {
         guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
         try execute(#"CREATE TABLE IF NOT EXISTS "values" (id TEXT PRIMARY KEY, value TEXT, patch TEXT, tag BLOB, error BLOB) STRICT, WITHOUT ROWID"#)
         try execute(#"CREATE INDEX IF NOT EXISTS values_type ON "values" (id ->> '$.type')"#)
-        try execute(#"CREATE INDEX IF NOT EXISTS values_zone ON "values" (id -> '$.zone')"#)
+        // By zone, then type, which serves a query on a zone alone and one on a type within a zone, as each fetch is.
+        try execute(#"CREATE INDEX IF NOT EXISTS values_zone_type ON "values" (id -> '$.zone', id ->> '$.type')"#)
         try execute(#"CREATE INDEX IF NOT EXISTS values_pending ON "values" (id) WHERE patch IS NOT NULL"#)
-        try execute(#"CREATE INDEX IF NOT EXISTS values_source ON "values" (value -> '$.source') WHERE id ->> '$.type' = 'Reference'"#)
-        try execute(#"CREATE INDEX IF NOT EXISTS values_target ON "values" (value -> '$.target') WHERE id ->> '$.type' = 'Reference'"#)
+        // Made again each time, so a file keeps the view as this version reads it.
+        try execute(#"DROP VIEW IF EXISTS "references""#)
         try execute(#"""
-            CREATE VIEW IF NOT EXISTS "references" AS SELECT id, value -> '$.source' AS source, value -> '$.target' AS target
+            CREATE VIEW "references" AS SELECT id, value ->> '$.source' AS source, value ->> '$.target' AS target
             FROM "values" WHERE id ->> '$.type' = 'Reference' AND value IS NOT NULL
             """#)
         // What is known of the server: `token`, encoded as JSON, and `account`, the account last synced.
