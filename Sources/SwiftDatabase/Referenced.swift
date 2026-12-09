@@ -211,7 +211,7 @@ where Value.Element: Codable & Identifiable, Value.Element.ID: Codable & Sendabl
                 observed.values.first.map { context?.current($0, stamp: observed.stamps[0], zone: zone) ?? $0 }
             }, set: { @MainActor (target: Target?) in
                 let current: Target? = observed.values.first
-                do {
+                do throws(DatabaseError) {
                     if let target, target.id == current?.id {
                         try context?.insert(target, zone: zone)
                     } else {
@@ -259,7 +259,7 @@ extension References.Collection where Target: Codable, Target.ID: Codable & Send
     /// itself, in the zone of the value the references belong to.
     @MainActor func binding(at position: Int) -> Binding<Target> {
         Binding(get: { @MainActor in self[position] }, set: { @MainActor (value: Target) in
-            do { try context?.insert(value, zone: zone) } catch {
+            do throws(DatabaseError) { try context?.insert(value, zone: zone) } catch {
                 context?.log(error, "@Referenced could not edit \(Target.self) \(value.id)")
             }
         })
