@@ -31,8 +31,8 @@ private struct Gallery: Codable, Identifiable {
     let bytes = Data("hello".utf8)
     let other = Data("other".utf8)
 
-    func open() throws -> LocalDatabase {
-        try LocalDatabase(for: [Photo.self], file: file)
+    func open() throws -> TaggedDatabase {
+        try TaggedDatabase(for: [Photo.self], file: file)
     }
 
     var folder: URL { file.deletingLastPathComponent().appending(path: "Photos.sqlite.assets") }
@@ -125,9 +125,9 @@ private struct Gallery: Codable, Identifiable {
     }
 
     @Test func anAssetBelowTheTopLevelThrowsAtOpen() {
-        #expect(throws: DatabaseError.self) { try LocalDatabase(for: [Album.self], file: nil) }
-        #expect(throws: DatabaseError.self) { try LocalDatabase(for: [Gallery.self], file: nil) }
-        #expect(throws: Never.self) { try LocalDatabase(for: [Photo.self, Note.self], file: nil) }
+        #expect(throws: DatabaseError.self) { try TaggedDatabase(for: [Album.self], file: nil) }
+        #expect(throws: DatabaseError.self) { try TaggedDatabase(for: [Gallery.self], file: nil) }
+        #expect(throws: Never.self) { try TaggedDatabase(for: [Photo.self, Note.self], file: nil) }
     }
 
     // MARK: Servers
@@ -149,7 +149,7 @@ private struct Gallery: Codable, Identifiable {
         let database = try open()
         let url = try outside(other)
         let text = #"{"id":"1","image":"\#(url.absoluteString)"}"#
-        try database.save(server: [serverRow("1", type: "Photo", json: Data(text.utf8), tag: Data([1]))])
+        try database.save(server: [serverRow("1", type: "Photo", json: Data(text.utf8), tag: "01")])
         #expect(try database.row("1").value?["image"] == .string(other.assetName))
         #expect(try database.fetch(Photo.self, id: "1")?.image == other)
     }
@@ -161,7 +161,7 @@ private struct Gallery: Codable, Identifiable {
         // The server hands back its own copy of the file, at another path.
         let copy = try outside(bytes)
         let text = #"{"id":"1","image":"\#(copy.absoluteString)"}"#
-        _ = try database.apply([.rebase(serverRow("1", type: "Photo", json: Data(text.utf8), tag: Data([1])))])
+        _ = try database.apply([.rebase(serverRow("1", type: "Photo", json: Data(text.utf8), tag: "01"))])
         #expect(try database.row("1").patch == nil, "Same bytes, same name, so the value is in sync.")
         #expect(files() == [bytes.assetName])
     }
@@ -194,7 +194,7 @@ private struct Gallery: Codable, Identifiable {
 
     @Test func aServerDeletingEverythingRemovesTheFiles() throws {
         let database = try open()
-        let session = LocalDatabase.Session(database: database)
+        let session = TaggedDatabase.Session(database: database)
         try database.transaction { $0.insert(Photo(id: "1", image: bytes)) }
         try session.transaction { $0.rebaseAll() }
         #expect(files() == [bytes.assetName], "Values kept still name their files.")
@@ -203,7 +203,7 @@ private struct Gallery: Codable, Identifiable {
     }
 
     @Test func anInMemoryDatabaseRemovesItsFolder() throws {
-        var database: LocalDatabase? = try LocalDatabase(for: [Photo.self], file: nil)
+        var database: TaggedDatabase? = try TaggedDatabase(for: [Photo.self], file: nil)
         try database?.transaction { $0.insert(Photo(id: "1", image: bytes)) }
         let folder = try #require(database?.assets)
         #expect(FileManager.default.fileExists(atPath: folder.appending(path: bytes.assetName).path(percentEncoded: false)))

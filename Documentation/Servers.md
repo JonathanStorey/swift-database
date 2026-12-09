@@ -75,11 +75,13 @@ waiting and as it becomes active, as [Start syncing](Setup.md#start-syncing) des
 server that schedules its own work, such as one built on `CKSyncEngine`, syncs from `start(session:)` on, and the app
 opens it with `autosync: nil`.
 
-`Local` is the smallest server there is. It names its zones and nothing else:
+`Local` is the smallest server there is. It names its zones and nothing else, so it never syncs, refuses nothing and
+keeps no tags:
 
 ```swift
 public struct Local: SyncableServer {
-    public typealias Zone = String?
+    public typealias Zone = String
+    public static let defaultZone: String = "Default"
 }
 ```
 
@@ -90,9 +92,10 @@ public struct Local: SyncableServer {
 | `associatedtype Zone` | `DefaultZone` | The server groups values it shares or removes together. |
 | `associatedtype Token` | `Never` | The server syncs at all. `Never` means it never does. |
 | `associatedtype Failure` | `Never` | The server refuses a value until the app changes it. `Error & Codable & Hashable`, as `Result` names its error `Failure`, so the server can throw the same type. |
+| `associatedtype Tag` | `Never` | The server keeps a version of each value, such as an eTag, CloudKit system fields or when it last synced. `Codable & Hashable & Sendable`, and the app reads it with `context.tag(of:)`. |
 | `associatedtype Schema` | `JSONSchema` | The server works out a record layout once per type. |
 | `associatedtype Entity` | `Snapshot` | The server keeps values in its own form, such as a `CKRecord`. |
-| `static var defaultZone: Zone` | `nil` where `Zone` is `ExpressibleByNilLiteral` | `Zone` is not optional. |
+| `static var defaultZone: Zone` | `.default` where `Zone` is `DefaultZone` | The server has zones. |
 | `var mergeStrategy` | `.ours` | Conflicts should keep the server's side. |
 | `func schema(for:) throws -> Schema` | the type's `JSONSchema` | The server must refuse a type it can never sync. |
 | `func encode(_:using:) throws -> [Entity]` | the snapshots | `Entity` is not `Snapshot`. |
@@ -145,8 +148,10 @@ A server reads and writes `Database.Snapshot`s. A snapshot is one stored value o
 - **`id: Snapshot.ID`** is the value's address: its type's name (`"Note"`), its `Identifiable.id` as JSON, and its `zone`.
   The database stores it as canonical JSON, with sorted keys and `null` fields left out.
 - **`json: Data?`** is the value, a JSON object. `nil` means a removal.
-- **`tag: Data?`** is the server's version of the last synced value, such as an eTag or `CKRecord` system fields. The
-  database never reads it.
+- **`tag: Tag?`** is the server's version of the last synced value, of its own `Tag` type, such as an eTag, `CKRecord`
+  system fields or when the value last synced. The database stores it as JSON and never reads it, and the app reads it
+  with `context.tag(of:)`. One that no longer decodes, such as after the server changed its `Tag` type, reads as `nil`,
+  so the next upload goes as if the value never synced.
 - **`patch: JSONDifference?`** is read-only. On a pending snapshot, its paths name every key that changed since the last
   sync, so a server can upload changed fields only. A value that never synced patches back to nothing, so its patch
   names every key.
@@ -337,8 +342,10 @@ for the server to save or delete.
 
 ```swift
 struct NotesServer: SyncableServer {
-    typealias Zone = String?
+    typealias Zone = String
     typealias Token = String   // the service's change cursor
+    typealias Tag = Int        // the service's version of each record
+    static let defaultZone: String = "Default"
 
     let service: NotesService   // the server's own HTTP client
 

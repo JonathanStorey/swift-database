@@ -4,6 +4,23 @@ import Synchronization
 import Testing
 import Versioning
 
+/// A server like `Local` whose values keep a tag, text such as `"01"`, as a syncing server's do, for tests of what the
+/// database does with what a server sends.
+struct Tagged: SyncableServer {
+    typealias Zone = String
+    typealias Tag = String
+    static let defaultZone: String = "Default"
+}
+
+typealias TaggedDatabase = Database<Tagged>
+
+extension Database where Server == Tagged {
+    /// Opens a database in `file`, or in memory when `file` is `nil`, that registers `types` and keeps tags.
+    convenience init(for types: [any Codable.Type], file: URL?) throws(Error) {
+        try self.init(for: types, server: Tagged(), file: file)
+    }
+}
+
 /// A value whose id is plain text, so it lives in the default zone.
 struct Note: Codable, Equatable, Identifiable {
     var id: String
@@ -28,10 +45,11 @@ extension Database {
         try execute(sql, arguments).map { $0.map { $0 as? String } }
     }
 
-    /// The stored value, patch difference and tag in hex for the value whose id is `key`, of any type.
+    /// The stored value, patch difference and tag for the value whose id is `key`, of any type: the tag as the text a
+    /// `Tagged` server's tag holds.
     func row(_ key: String) throws -> (value: JSONRepresentation?, patch: String?, tag: String?) {
         let row = try #require(text(
-            #"SELECT value, patch, CASE WHEN tag IS NULL THEN NULL ELSE hex(tag) END FROM "values" WHERE id ->> '$.id' = ?"#, [key]
+            #"SELECT value, patch, CAST(tag AS TEXT) ->> '$' FROM "values" WHERE id ->> '$.id' = ?"#, [key]
         ).first)
         return (row[0].flatMap(JSONRepresentation.init(text:)), row[1], row[2])
     }
@@ -55,13 +73,13 @@ extension Database {
 
 /// A row from the server for the value of `type` whose id is `key`.
 func serverRow<Server: SyncableServer>(
-    _ key: String, type: String = "Note", json: Data, tag: Data?, zone: Server.Zone = Server.defaultZone
+    _ key: String, type: String = "Note", json: Data, tag: Server.Tag?, zone: Server.Zone = Server.defaultZone
 ) -> Database<Server>.Snapshot {
     Database<Server>.Snapshot(id: Database<Server>.Snapshot.ID(type: type, id: key, zone: zone), json: json, tag: tag)
 }
 
 /// A row from the server whose id is the JSON's `"id"`.
-func server<Server: SyncableServer>(_ text: String, type: String = "Note", tag: Data?) -> Database<Server>.Snapshot {
+func server<Server: SyncableServer>(_ text: String, type: String = "Note", tag: Server.Tag?) -> Database<Server>.Snapshot {
     let id = JSONRepresentation(text: text)?["id"] ?? .null
     return Database<Server>.Snapshot(id: Database<Server>.Snapshot.ID(type: type, id: id, zone: Server.defaultZone), json: Data(text.utf8), tag: tag)
 }

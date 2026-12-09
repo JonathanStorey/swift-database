@@ -30,7 +30,7 @@ struct StoredShapeTests {
                           layers: [1: "Paper", 2: "Ink"])
 
     @Test func eachShapeIsStoredAndReadBack() throws {
-        let database = try LocalDatabase(for: [Drawing.self], file: nil)
+        let database = try TaggedDatabase(for: [Drawing.self], file: nil)
         try database.transaction { $0.insert(drawing) }
         #expect(try database.fetch(Drawing.self, id: "1") == drawing)
         #expect(try database.fetch(Drawing.self, where: #Predicate { $0.title == "A" }).map(\.id) == ["1"])
@@ -41,9 +41,9 @@ struct StoredShapeTests {
     }
 
     @MainActor @Test func aContextSavesThemAndMergesEachKey() throws {
-        let database = try LocalDatabase(for: [Drawing.self], file: nil)
+        let database = try TaggedDatabase(for: [Drawing.self], file: nil)
         try database.transaction { $0.insert(drawing) }
-        let context = LocalDatabase.Context(database)
+        let context = TaggedDatabase.Context(database)
         var ours: Drawing = drawing
         ours.shape = .square(side: 5)
         ours.layers[3] = "Top"
@@ -65,7 +65,7 @@ struct StoredShapeTests {
     }
 
     @Test func aServerEditMergesWithUnsyncedChanges() throws {
-        let database = try LocalDatabase(for: [Drawing.self], file: nil)
+        let database = try TaggedDatabase(for: [Drawing.self], file: nil)
         var ours: Drawing = drawing
         ours.shapes.append(.square(side: 4))
         ours.layers[2] = "Pencil"
@@ -74,7 +74,7 @@ struct StoredShapeTests {
         var theirs: Drawing = drawing
         theirs.shape = .circle(radius: 9)
         theirs.layers[4] = "Glaze"
-        try database.save(server: [serverRow("1", type: "Drawing", json: Data(JSONRepresentation(theirs).text.utf8), tag: Data([1]))])
+        try database.save(server: [serverRow("1", type: "Drawing", json: Data(JSONRepresentation(theirs).text.utf8), tag: "01")])
 
         #expect(try database.fetch(Drawing.self, id: "1") == Drawing(
             id: "1", title: "A", shape: .circle(radius: 9), shapes: [.circle(radius: 3), .square(side: 4)], mood: .busy,

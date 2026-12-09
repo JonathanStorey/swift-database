@@ -372,6 +372,35 @@ extension Database {
             return try database.fetch(id: identifier)?.failure
         }
 
+        /// The server's version of `value` in `zone` as it last synced, or `nil` when it never synced, as the server's
+        /// `Tag` says, such as when it synced or CloudKit's system fields.
+        ///
+        /// A view reading it refreshes when a sync brings a new one. With `isPending(_:in:)` it tells a value the server
+        /// holds exactly as this context shows it:
+        ///
+        /// ```swift
+        /// let isSynced: Bool = try context.tag(of: note) != nil && !context.isPending(note)
+        /// ```
+        public func tag<T: Codable & Identifiable>(of value: T, in zone: Server.Zone = Server.defaultZone) throws(Error) -> Server.Tag?
+        where T.ID: Codable & Sendable {
+            let identifier = Snapshot.ID(T.self, id: value.id, zone: zone)
+            observe(.value(identifier))
+            return try database.fetch(id: identifier)?.tag
+        }
+
+        /// Whether the server has yet to hold `value` in `zone` as this context shows it: a change in a draft, saved
+        /// but not yet sent, or sent but not yet accepted, a deletion included.
+        ///
+        /// A view reading it refreshes as the value is edited, saved and synced. A server that never syncs, such as
+        /// `Local`, leaves every saved value pending.
+        public func isPending<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone = Server.defaultZone) throws(Error) -> Bool
+        where T.ID: Codable & Sendable {
+            let identifier = Snapshot.ID(T.self, id: value.id, zone: zone)
+            observe(.value(identifier))
+            if let draft: Draft = drafts[identifier], draft.ours != draft.base { return true }
+            return try database.fetch(id: identifier)?.patch != nil
+        }
+
         /// Syncs the database, then returns once this context shows everything the sync brought in, as
         /// `.refreshable` wants.
         ///

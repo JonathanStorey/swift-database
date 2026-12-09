@@ -33,7 +33,8 @@ extension Connection {
     /// - `id`: the server's identifier for the value, as JSON with sorted keys and no `null` fields.
     /// - `value`: the value encoded as JSON, or `NULL` for a deleted value whose deletion has not synced yet.
     /// - `patch`: the `JSONDifference` that takes `value` back to the last synced value, or `NULL` when in sync.
-    /// - `tag`: optional opaque bytes, such as an eTag or sync metadata.
+    /// - `tag`: the server's `Tag` for the last synced value, such as an eTag, encoded as JSON, or `NULL` when it never
+    ///   synced.
     /// - `error`: optional opaque bytes the server saved about its last refusal, cleared by any other write.
     ///
     /// The identifier's `type`, and its `zone` then `type`, are indexed, so a query on a type, a zone or a type within a
