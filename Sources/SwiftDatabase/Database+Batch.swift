@@ -351,11 +351,11 @@ extension Database {
                 switch change {
                 case .row(let row):
                     // A value of a type that is not registered has no schema to be saved by, whether stored under a key
-                    // or as itself.
+                    // or as itself. Deleting one by id is harmless, so only a value to store is refused.
                     if row.id.type.isStorageName, schemas[row.id.type] == nil {
                         throw .schema("\(row.id.type.dropFirst(String(storageOf: "").count)) is not registered, so no value of it can be stored under \(row.id.id.text).")
                     }
-                    if !row.id.type.isStorageName, types[row.id.type] == nil {
+                    if row.json != nil, !row.id.type.isStorageName, types[row.id.type] == nil {
                         throw .schema("\(row.id.type) is not registered, so no value of it can be stored. Add it to Database(for:).")
                     }
                     guard let json = row.json else {
