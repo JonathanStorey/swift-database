@@ -10,12 +10,12 @@ struct BatchReferenceTests {
     typealias Folder = ReferenceTests.Folder
     typealias Contact = RelationshipTests.Contact
 
-    func database() throws -> LocalDatabase {
-        try LocalDatabase(for: [Note.self, Tag.self, Folder.self], file: nil)
+    func database() throws -> TaggedDatabase {
+        try TaggedDatabase(for: [Note.self, Tag.self, Folder.self], file: nil)
     }
 
     /// How many references are saved, not counting removals waiting to be sent.
-    func savedReferences(in database: LocalDatabase) throws -> Int {
+    func savedReferences(in database: TaggedDatabase) throws -> Int {
         Int(try database.text(#"SELECT count(*) FROM "values" WHERE id ->> '$.type' = 'Reference' AND value IS NOT NULL"#).first?.first.flatMap(\.self) ?? "") ?? -1
     }
 
@@ -73,7 +73,7 @@ struct BatchReferenceTests {
     }
 
     @Test func aReferenceThatCannotBeMadeThrowsAndSavesNothing() throws {
-        let contacts = try LocalDatabase(for: [Contact.self], file: nil)
+        let contacts = try TaggedDatabase(for: [Contact.self], file: nil)
         let contact: Contact = try JSONDecoder().decode(Contact.self, from: Data(#"{"id":1}"#.utf8))
         let error = #expect(throws: DatabaseError.self) {
             try contacts.transaction { batch in
@@ -90,7 +90,7 @@ struct BatchReferenceTests {
 
     @Test func aValueAServerDeletesLeavesNoReferencesWithoutAContext() throws {
         let database = try database()
-        try database.save(server: [server(#"{"id":"n1"}"#, tag: Data([1]))])
+        try database.save(server: [server(#"{"id":"n1"}"#, tag: "01")])
         try database.transaction { $0.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags) }
         try database.save(server: [removal("n1")])
         #expect(try savedReferences(in: database) == 0)
@@ -101,7 +101,7 @@ struct BatchReferenceTests {
     @Test func aRevertedNewValueLeavesNoReferences() throws {
         let database = try database()
         try database.transaction { $0.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags) }
-        _ = try database.apply([.revert(LocalDatabase.Snapshot.ID(Note.self, id: "n1"))])
+        _ = try database.apply([.revert(TaggedDatabase.Snapshot.ID(Note.self, id: "n1"))])
         #expect(try database.fetch(Note.self, id: "n1") == nil, "Never synced, so reverting deletes it.")
         #expect(try savedReferences(in: database) == 0)
     }
@@ -117,7 +117,7 @@ struct BatchReferenceTests {
 
     @Test func aServerSeesEachPropertysRules() throws {
         let database = try database()
-        let relationships = LocalDatabase.Session(database: database).relationships
+        let relationships = TaggedDatabase.Session(database: database).relationships
         #expect(relationships.filter { !$0.key.isStorageName }.count == 5, "Besides those of values stored under keys.")
         let notes = try #require(relationships["Folder.notes"])
         #expect(notes.target == "Note" && notes.inverse == "folder" && notes.kind == .oneToMany && notes.deleteRule == .cascade)

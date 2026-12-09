@@ -255,6 +255,17 @@ if let failure = try context.failure(of: note) { throw failure }
 
 A `LocalDatabase` refuses nothing, so its `Failure` is `Never`.
 
+`tag(of:)` reads the server's version of a value as it last synced, as the server's own `Tag` type, such as when it
+synced, and `isPending(_:)` tells whether the server has yet to hold the value as this context shows it: a change in a
+draft, saved but not yet sent, or sent but not yet accepted. Together they tell a value the server holds exactly:
+
+```swift
+let isSynced: Bool = try context.tag(of: note) != nil && !context.isPending(note)
+```
+
+A view reading either refreshes as the value is edited, saved and synced. A `LocalDatabase` keeps no tags, so its
+`Tag` is `Never`, and every value it saved stays pending.
+
 ## Write from the background
 
 `transaction(_:)` is how code without a context writes. Every change in the closure saves in one SQLite transaction

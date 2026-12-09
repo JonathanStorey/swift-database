@@ -5,21 +5,21 @@ import Testing
 
 /// Every transaction an observer was handed, in order.
 private final class Recorder: Sendable {
-    let transactions = Mutex<[LocalDatabase.Transaction]>([])
-    var all: [LocalDatabase.Transaction] { transactions.withLock { $0 } }
+    let transactions = Mutex<[TaggedDatabase.Transaction]>([])
+    var all: [TaggedDatabase.Transaction] { transactions.withLock { $0 } }
 
-    func observe(_ database: LocalDatabase) -> LocalDatabase.Observer {
+    func observe(_ database: TaggedDatabase) -> TaggedDatabase.Observer {
         database.observe { transaction in self.transactions.withLock { $0.append(transaction) } }
     }
 }
 
-private func id(_ key: String, in zone: String = Local.defaultZone) -> LocalDatabase.Snapshot.ID {
-    LocalDatabase.Snapshot.ID(type: "Note", id: key, zone: zone)
+private func id(_ key: String, in zone: String = Tagged.defaultZone) -> TaggedDatabase.Snapshot.ID {
+    TaggedDatabase.Snapshot.ID(type: "Note", id: key, zone: zone)
 }
 
 struct ObserveTests {
     @Test func eachAppWriteIsOneTransactionByTheApp() throws {
-        let database = try LocalDatabase(for: [Note.self], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         let recorder = Recorder()
         let observer = recorder.observe(database)
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
@@ -34,45 +34,45 @@ struct ObserveTests {
     }
 
     @Test func aTransactionsIdsMatchAValueByItsType() throws {
-        let database = try LocalDatabase(for: [Note.self], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         let recorder = Recorder()
         let observer = recorder.observe(database)
         try database.transaction { $0.insert(Note(id: "1", title: "A"), in: "work") }
         database.waitForObservers()
-        let ids: Set<LocalDatabase.Snapshot.ID> = try #require(recorder.all.first?.ids)
+        let ids: Set<TaggedDatabase.Snapshot.ID> = try #require(recorder.all.first?.ids)
         #expect(ids.contains(.init(Note.self, id: "1", zone: "work")))
         #expect(!ids.contains(.init(Note.self, id: "1")))
-        #expect(LocalDatabase.Snapshot.ID(Note.self, id: "1", zone: "work") == id("1", in: "work"))
+        #expect(TaggedDatabase.Snapshot.ID(Note.self, id: "1", zone: "work") == id("1", in: "work"))
         _ = observer
     }
 
     @Test func serverWritesNameTheServer() throws {
-        let database = try LocalDatabase(for: [Note.self], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         let recorder = Recorder()
         let observer = recorder.observe(database)
-        try database.save(server: [serverRow("1", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: Data([1]))])
+        try database.save(server: [serverRow("1", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: "01")])
         database.waitForObservers()
         #expect(recorder.all.map(\.ids) == [[id("1")]])
-        #expect(recorder.all.first?.author == "Local")
+        #expect(recorder.all.first?.author == "Tagged")
         _ = observer
     }
 
     @Test func removingAZoneReportsEachValueInIt() throws {
-        let database = try LocalDatabase(for: [Note.self], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         try database.transaction { $0.insert(Note(id: "1", title: "A"), in: "work") }
         try database.transaction { $0.insert(Note(id: "2", title: "B"), in: "work") }
         try database.transaction { $0.insert(Note(id: "1", title: "C")) }
         let recorder = Recorder()
         let observer = recorder.observe(database)
         try database.transaction { $0.delete(zone: "work") }
-        try LocalDatabase.Session(database: database).transaction { $0.deleteAll() }
+        try TaggedDatabase.Session(database: database).transaction { $0.deleteAll() }
         database.waitForObservers()
         #expect(recorder.all.map(\.ids) == [[id("1", in: "work"), id("2", in: "work")], [id("1")]])
         _ = observer
     }
 
     @Test func nothingChangedReportsNothing() throws {
-        let database = try LocalDatabase(for: [Note.self], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         let recorder = Recorder()
         let observer = recorder.observe(database)
         try database.transaction { $0.delete(zone: "empty") }
@@ -83,9 +83,9 @@ struct ObserveTests {
     }
 
     @Test func releasingTheObserverStopsIt() throws {
-        let database = try LocalDatabase(for: [Note.self], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         let recorder = Recorder()
-        var observer: LocalDatabase.Observer? = recorder.observe(database)
+        var observer: TaggedDatabase.Observer? = recorder.observe(database)
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         database.waitForObservers()
         observer = nil
@@ -96,7 +96,7 @@ struct ObserveTests {
     }
 
     @Test func aHandlerCanReadAndWriteInOrder() throws {
-        let database = try LocalDatabase(for: [Note.self], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         let seen = Mutex<[String]>([])
         let observer = database.observe { transaction in
             let keys = transaction.ids.compactMap { try? JSONDecoder().decode(String.self, from: Data($0.id.text.utf8)) }
@@ -112,7 +112,7 @@ struct ObserveTests {
     }
 
     @Test func everyObserverHearsEveryTransaction() throws {
-        let database = try LocalDatabase(for: [Note.self], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         let first = Recorder(), second = Recorder()
         let observers = [first.observe(database), second.observe(database)]
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
@@ -123,7 +123,7 @@ struct ObserveTests {
     }
 
     @Test func aWriterNeverRunsHandlers() throws {
-        let database = try LocalDatabase(for: [Note.self], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         let lock = Mutex(0)
         let observer = database.observe { _ in lock.withLock { $0 += 1 } }
         // Delivered on the writer, the handler would wait forever for the lock the writer holds.

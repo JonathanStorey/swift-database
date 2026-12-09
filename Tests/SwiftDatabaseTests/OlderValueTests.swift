@@ -39,35 +39,35 @@ private struct Errand: Codable, Identifiable {
 
 /// Values an older version saved, before properties were added.
 struct OlderValueTests {
-    let tag = Data([1, 2, 3])
+    let tag = "010203"
 
     @Test func fetchFillsKeysAnOlderVersionNeverWrote() throws {
-        let database = try LocalDatabase(for: [Chore.self], file: nil)
+        let database = try TaggedDatabase(for: [Chore.self], file: nil)
         try database.save(server: [server(#"{"id":"1","title":"A"}"#, type: "Chore", tag: tag)])
         #expect(try database.fetch(Chore.self, id: "1") == Chore(id: "1", title: "A", isDone: false, minutes: 0, tags: []))
     }
 
     @Test func fetchFillsNestedValues() throws {
-        let database = try LocalDatabase(for: [Checklist.self], file: nil)
+        let database = try TaggedDatabase(for: [Checklist.self], file: nil)
         try database.save(server: [server(#"{"id":"1","chores":[{"id":"c","title":"A"}]}"#, type: "Checklist", tag: tag)])
         #expect(try database.fetch(Checklist.self, id: "1")?.chores == [Chore(id: "c", title: "A", isDone: false, minutes: 0, tags: [])])
     }
 
     @Test func aTypeSuppliesItsOwnDefault() throws {
-        let database = try LocalDatabase(for: [Entry.self, Errand.self], file: nil)
+        let database = try TaggedDatabase(for: [Entry.self, Errand.self], file: nil)
         try database.save(server: [server(#"{"id":"1"}"#, type: "Entry", tag: tag), server(#"{"id":"1"}"#, type: "Errand", tag: tag)])
         #expect(try database.fetch(Entry.self, id: "1") == nil, "No kind fills an enum.")
         #expect(try database.fetch(Errand.self, id: "1")?.priority == .low)
     }
 
     @Test func onlyAMissingKeyIsFilled() throws {
-        let database = try LocalDatabase(for: [Chore.self], file: nil)
+        let database = try TaggedDatabase(for: [Chore.self], file: nil)
         try database.save(server: [server(#"{"id":"1","title":"A","isDone":"yes"}"#, type: "Chore", tag: tag)])
         #expect(try database.fetch(Chore.self, id: "1") == nil)
     }
 
     @Test func anAppInsertOverAnOlderValueIsSaved() throws {
-        let database = try LocalDatabase(for: [Chore.self], file: nil)
+        let database = try TaggedDatabase(for: [Chore.self], file: nil)
         try database.save(server: [server(#"{"id":"1","title":"A"}"#, type: "Chore", tag: tag)])
         var chore = try #require(try database.fetch(Chore.self, id: "1"))
         chore.isDone = true
@@ -79,7 +79,7 @@ struct OlderValueTests {
     }
 
     @Test func anOlderServerValueMergesWithLocalChanges() throws {
-        let database = try LocalDatabase(for: [Chore.self], file: nil)
+        let database = try TaggedDatabase(for: [Chore.self], file: nil)
         try database.seed(synced: #"{"id":"1","title":"A"}"#, local: #"{"id":"1","title":"A","isDone":true,"minutes":0,"tags":[]}"#, type: "Chore")
         // An older device renames it, and never writes the properties added since.
         try database.save(server: [server(#"{"id":"1","title":"B"}"#, type: "Chore", tag: tag)])
@@ -90,7 +90,7 @@ struct OlderValueTests {
     }
 
     @Test func aKeyOfAnotherTypeStaysAsTheServerSentItAndTheRestMerges() throws {
-        let database = try LocalDatabase(for: [Chore.self], file: nil)
+        let database = try TaggedDatabase(for: [Chore.self], file: nil)
         try database.seed(synced: #"{"id":"1","title":"A"}"#, local: #"{"id":"1","title":"B"}"#, type: "Chore")
         // Another version made `minutes` text.
         try database.save(server: [server(#"{"id":"1","title":"A","minutes":"many"}"#, type: "Chore", tag: tag)])
@@ -99,7 +99,7 @@ struct OlderValueTests {
     }
 
     @Test func anInsertKeepsKeysOfAnotherTypeAndSavesTheRest() throws {
-        let database = try LocalDatabase(for: [Chore.self], file: nil)
+        let database = try TaggedDatabase(for: [Chore.self], file: nil)
         try database.save(server: [server(#"{"id":"1","title":"A","minutes":"many"}"#, type: "Chore", tag: tag)])
         try database.transaction { $0.insert(Chore(id: "1", title: "C", isDone: true, minutes: 0, tags: [])) }
         let row = try database.row("1")
@@ -109,7 +109,7 @@ struct OlderValueTests {
     }
 
     @Test func anUnknownCaseIsKept() throws {
-        let database = try LocalDatabase(for: [Entry.self], file: nil)
+        let database = try TaggedDatabase(for: [Entry.self], file: nil)
         try database.save(server: [server(#"{"id":"1","mood":"sleepy","note":"x"}"#, type: "Entry", tag: tag)])
         try database.transaction { $0.insert(Entry(id: "1", mood: .calm)) }
         #expect(try database.row("1").value == json(#"{"id":"1","mood":"sleepy","note":"x"}"#))

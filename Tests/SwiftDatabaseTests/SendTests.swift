@@ -23,9 +23,10 @@ private final class Uploader: SyncableServer {
     typealias Zone = String?
     static let defaultZone: String? = nil
     typealias Token = Int
+    typealias Tag = String
     typealias Snapshot = Database<Uploader>.Snapshot
 
-    let tag: Data?
+    let tag: String?
     let accepts: Bool
     /// Runs while the upload is in flight, before the server answers.
     let inFlight = Mutex<(@Sendable () throws -> Void)?>(nil)
@@ -34,7 +35,7 @@ private final class Uploader: SyncableServer {
     /// Everything handed to `send`, in order.
     let sent = Mutex<[Snapshot]>([])
 
-    init(tag: Data? = Data([7]), accepts: Bool = true) {
+    init(tag: String? = "07", accepts: Bool = true) {
         self.tag = tag
         self.accepts = accepts
     }
@@ -56,10 +57,10 @@ private final class Uploader: SyncableServer {
     }
 }
 private extension Database {
-    /// The stored value, patch and tag in hex for `key`, or `nil` when there is no row.
+    /// The stored value, patch and text tag for `key`, or `nil` when there is no row.
     func stored(_ key: String) throws -> (value: JSONRepresentation?, patch: String?, tag: String?)? {
         try text(
-            #"SELECT value, patch, CASE WHEN tag IS NULL THEN NULL ELSE hex(tag) END FROM "values" WHERE id ->> '$.id' = ?"#, [key]
+            #"SELECT value, patch, CAST(tag AS TEXT) ->> '$' FROM "values" WHERE id ->> '$.id' = ?"#, [key]
         ).first.map { ($0[0].flatMap(JSONRepresentation.init(text:)), $0[1], $0[2]) }
     }
 
@@ -95,12 +96,12 @@ struct SendTests {
     @Test func sendsPendingValuesWithTheirTags() async throws {
         let server = Uploader()
         let database = try Database(for: [], server: server, file: nil)
-        try database.save(server: [serverRow("1", type: "Note", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: Data([1]))])
+        try database.save(server: [serverRow("1", type: "Note", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: "01")])
         try database.transaction { $0.insert([Note(id: "1", title: "B"), Note(id: "2", title: "C")]) }
         try await database.sync()
         let sent = server.sent.withLock { $0 }
         #expect(sent.map(\.id.id) == ["1", "2"])
-        #expect(sent.map(\.tag) == [Data([1]), nil])
+        #expect(sent.map(\.tag) == ["01", nil])
         #expect(sent.map { $0.json.flatMap(JSONRepresentation.init(data:)) } == [json(#"{"id":"1","title":"B"}"#), json(#"{"id":"2","title":"C"}"#)])
     }
 
@@ -126,11 +127,11 @@ struct SendTests {
     @Test func aConfirmedRemovalLeavesNothing() async throws {
         let server = Uploader()
         let database = try Database(for: [], server: server, file: nil)
-        try database.save(server: [serverRow("1", type: "Note", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: Data([1]))])
+        try database.save(server: [serverRow("1", type: "Note", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: "01")])
         try database.transaction { $0.delete(Note(id: "1", title: "A")) }
         try await database.sync()
         let sent = try #require(server.sent.withLock { $0 }.first)
-        #expect(sent.id == Uploader.Snapshot.ID(type: "Note", id: "1", zone: nil) && sent.json == nil && sent.tag == Data([1]))
+        #expect(sent.id == Uploader.Snapshot.ID(type: "Note", id: "1", zone: nil) && sent.json == nil && sent.tag == "01")
         #expect(sent.patch != nil, "A removal reverts to the synced value.")
         #expect(try database.stored("1") == nil)
     }
@@ -168,13 +169,13 @@ struct SendTests {
         #expect(row.tag == "07")
         let pending = try database.pending()
         #expect(pending.map(\.id) == [Uploader.Snapshot.ID(type: "Note", id: "1", zone: nil)])
-        #expect(pending.first?.json == nil && pending.first?.tag == Data([7]) && pending.first?.patch != nil)
+        #expect(pending.first?.json == nil && pending.first?.tag == "07" && pending.first?.patch != nil)
     }
 
     @Test func aRecreationDuringARemovalsUploadIsSentAsNew() async throws {
         let server = Uploader()
         let database = try Database(for: [], server: server, file: nil)
-        try database.save(server: [serverRow("1", type: "Note", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: Data([1]))])
+        try database.save(server: [serverRow("1", type: "Note", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: "01")])
         try database.transaction { $0.delete(Note(id: "1", title: "A")) }
         server.inFlight.withLock { $0 = { try database.transaction { $0.insert(Note(id: "1", title: "B")) } } }
         try await database.sync()
@@ -187,12 +188,12 @@ struct SendTests {
     @Test func anIncrementDuringTheUploadIsNeverCountedTwice() async throws {
         let server = Uploader()
         let database = try Database(for: [Post.self], server: server, file: nil)
-        try database.save(server: [serverRow("1", type: "Post", json: Data(#"{"id":"1","views":10}"#.utf8), tag: Data([1]))])
+        try database.save(server: [serverRow("1", type: "Post", json: Data(#"{"id":"1","views":10}"#.utf8), tag: "01")])
         try database.transaction { $0.insert(Post(id: "1", views: Count(rawValue: 11))) }
         server.inFlight.withLock { $0 = { try database.transaction { $0.insert(Post(id: "1", views: Count(rawValue: 12))) } } }
         try await database.sync()
         // Our own upload comes back from the server on the next fetch.
-        try database.save(server: [serverRow("1", type: "Post", json: Data(#"{"id":"1","views":11}"#.utf8), tag: Data([7]))])
+        try database.save(server: [serverRow("1", type: "Post", json: Data(#"{"id":"1","views":11}"#.utf8), tag: "07")])
         #expect(try database.stored("1")?.value == json(#"{"id":"1","views":12}"#))
         #expect(try database.synced("1") == json(#"{"id":"1","views":11}"#))
     }

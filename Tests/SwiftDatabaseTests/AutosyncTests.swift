@@ -9,6 +9,7 @@ private final class CountingServer: SyncableServer {
     typealias Zone = String?
     static let defaultZone: String? = nil
     typealias Token = Int
+    typealias Tag = String
     typealias Snapshot = Database<CountingServer>.Snapshot
     struct Failure: Error, Codable, Hashable {}
 
@@ -25,7 +26,7 @@ private final class CountingServer: SyncableServer {
     func sendChanges(from session: Database<CountingServer>.Session) async throws {
         let rows = try session.pending()
         try session.transaction { batch in
-            for row in rows { batch.rebase(snapshot: Snapshot(id: row.id, json: row.json, tag: Data([1]))) }
+            for row in rows { batch.rebase(snapshot: Snapshot(id: row.id, json: row.json, tag: "01")) }
         }
     }
 
@@ -58,7 +59,7 @@ struct AutosyncTests {
         let server = CountingServer()
         let database = try Database(for: [Note.self], server: server, file: nil)
         database.autosync = .whenIdle(for: .milliseconds(50))
-        try database.save(server: [serverRow("1", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: Data([1]))])
+        try database.save(server: [serverRow("1", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: "01")])
         database.waitForObservers()
         try await Task.sleep(for: .milliseconds(200))
         #expect(server.syncs == 0)

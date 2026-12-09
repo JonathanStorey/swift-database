@@ -216,8 +216,9 @@ extension Database {
         public let id: ID
         /// The value encoded as JSON, or `nil` for a removal.
         public let json: Data?
-        /// Opaque bytes from the server, such as an eTag or sync metadata, or `nil` when there are none.
-        public let tag: Data?
+        /// The server's version of the last synced value, such as an eTag or CloudKit system fields, or `nil` when the
+        /// value never synced.
+        public let tag: Server.Tag?
         /// Why the server last refused this value, as it saved it with `save(failure:for:)`, or `nil` when it has not
         /// or it can no longer be decoded. Any other write to the row clears it.
         public let failure: Server.Failure?
@@ -229,7 +230,7 @@ extension Database {
         /// A snapshot a server builds from what it fetched, such as in `decode(_:using:)`, to hand to a session's
         /// `merge(snapshot:)` or `rebase(snapshot:)`: `json` is `nil` for a removal, and `tag` is the service's version
         /// of the value.
-        public init(id: ID, json: Data?, tag: Data?, failure: Server.Failure? = nil) {
+        public init(id: ID, json: Data?, tag: Server.Tag?, failure: Server.Failure? = nil) {
             self.id = id
             self.json = json
             self.tag = tag
