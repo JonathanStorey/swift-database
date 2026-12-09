@@ -157,7 +157,7 @@ extension Scene {
     if case .success = result {
         database.autosync = autosync
         Task { [database] in
-            do { try await database.start() } catch { database.log("start failed, tried again by the next sync: \(error)") }
+            do { try await database.start() } catch { database.log(error, "start failed, tried again by the next sync") }
         }
     }
     openedDatabases[key] = database

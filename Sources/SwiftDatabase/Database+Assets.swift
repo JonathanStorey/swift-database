@@ -54,7 +54,7 @@ extension Database {
     private func adopt(_ text: String) -> String {
         if text.isAssetName { return text }
         guard let url = URL(string: text), url.isFileURL else {
-            log("asset \(text) is not a file URL, kept as given")
+            warn("asset \(text) is not a file URL, kept as given: an @Asset points at a file on this device")
             return text
         }
         // A value read from this database, saved again.

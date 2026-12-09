@@ -30,6 +30,22 @@ struct ContextTests {
         #expect(try context.fetch(Note.self, id: "1") == Note(id: "1", title: "A"), "Read from the database once saved.")
     }
 
+    @Test func insertingATypeNotRegisteredStopsTheApp() async {
+        await #expect(processExitsWith: .failure) {
+            try await MainActor.run {
+                LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil)).insert(Code(id: "1"))
+            }
+        }
+    }
+
+    @Test func insertingAValueThatIsNotAJSONObjectStopsTheApp() async {
+        await #expect(processExitsWith: .failure) {
+            try await MainActor.run {
+                LocalDatabase.Context(try LocalDatabase(for: [Note.self, Code.self], file: nil)).insert(Code(id: "1"))
+            }
+        }
+    }
+
     @Test func insertingAgainReplacesTheDraft() throws {
         let context = try context()
         context.insert(Note(id: "1", title: "A"))
@@ -1064,4 +1080,13 @@ struct ContextAutosaveTests {
         #expect(manual.hasChanges, "Saves only when the app calls save().")
     }
     #endif
+}
+
+/// A value that encodes as a single string, which no stored value can be.
+private struct Code: Codable, Identifiable {
+    var id: String
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(id)
+    }
 }

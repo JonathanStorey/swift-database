@@ -11,6 +11,25 @@ import os
 
 private let logger = Logger(subsystem: "SwiftDatabase", category: "Database")
 #endif
+#if canImport(MachO)
+import MachO
+#endif
+
+#if DEBUG && canImport(os) && canImport(MachO)
+/// The log Xcode shows as runtime warnings, purple in the issue navigator, when a fault reaches it from a system
+/// framework's image.
+nonisolated(unsafe) private let runtimeIssues: OSLog = OSLog(subsystem: "com.apple.runtime-issues", category: "SwiftDatabase")
+/// SwiftUI's image, which faults name as theirs so Xcode shows them, found once, or this module's when SwiftUI is not
+/// loaded, which logs them as plain faults.
+nonisolated(unsafe) private let runtimeIssueImage: UnsafeRawPointer = {
+    for index in 0..<_dyld_image_count() {
+        guard let name = _dyld_get_image_name(index), String(cString: name).hasSuffix("/SwiftUI"),
+              let header = _dyld_get_image_header(index) else { continue }
+        return UnsafeRawPointer(header)
+    }
+    return UnsafeRawPointer(#dsohandle)
+}()
+#endif
 
 /// A SQLite database that stores Swift values and syncs them with `Server`.
 ///
@@ -274,6 +293,29 @@ extension Database {
         logger.debug("\(text, privacy: .public)")
         #else
         FileHandle.standardError.write(Data((text + "\n").utf8))
+        #endif
+    }
+
+    /// Reports `error`, caught doing what `text` says, such as `@Records could not fetch Note`: a mistake in the app's
+    /// code, which fails the same way on every run, such as a type not registered, a zone of another type or a
+    /// predicate SQLite cannot run, with `warn(_:)`, and anything else, such as a full disk or the network, with
+    /// `log(_:)`, since what failed tries again or the next save throws it too.
+    func log(_ error: any Swift.Error, _ text: String) {
+        let message: String = "\(text): \(error.localizedDescription)"
+        switch error as? DatabaseError {
+        case .schema?, .predicate?, .unsupportedPredicate?: warn(message)
+        default: log(message)
+        }
+    }
+
+    /// Reports a mistake in the app's or the server's code that the database can work around, such as a value it
+    /// cannot read: an Xcode runtime warning in a debug build, purple in the issue navigator as SwiftUI reports its own
+    /// misuse, and `log(_:)` otherwise.
+    func warn(_ text: String) {
+        #if DEBUG && canImport(os) && canImport(MachO)
+        os_log(.fault, dso: runtimeIssueImage, log: runtimeIssues, "%@", text)
+        #else
+        log(text)
         #endif
     }
 }

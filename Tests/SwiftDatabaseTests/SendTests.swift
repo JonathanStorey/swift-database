@@ -80,7 +80,7 @@ private func json(_ text: String) -> JSONRepresentation? {
 struct SendTests {
     @Test func fetchesBeforeSending() async throws {
         let server = Uploader()
-        let database = try Database(for: [], server: server, file: nil)
+        let database = try Database(for: [Note.self], server: server, file: nil)
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         try await database.sync()
         #expect(server.calls.withLock { $0 } == ["fetch", "send"])
@@ -95,7 +95,7 @@ struct SendTests {
 
     @Test func sendsPendingValuesWithTheirTags() async throws {
         let server = Uploader()
-        let database = try Database(for: [], server: server, file: nil)
+        let database = try Database(for: [Note.self], server: server, file: nil)
         try database.save(server: [serverRow("1", type: "Note", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: "01")])
         try database.transaction { $0.insert([Note(id: "1", title: "B"), Note(id: "2", title: "C")]) }
         try await database.sync()
@@ -106,7 +106,7 @@ struct SendTests {
     }
 
     @Test func aConfirmedValueIsInSyncWithItsNewTag() async throws {
-        let database = try Database(for: [], server: Uploader(), file: nil)
+        let database = try Database(for: [Note.self], server: Uploader(), file: nil)
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         try await database.sync()
         let row = try #require(try database.stored("1"))
@@ -116,7 +116,7 @@ struct SendTests {
     }
 
     @Test func aServerWithoutTagsStillConfirms() async throws {
-        let database = try Database(for: [], server: Uploader(tag: nil), file: nil)
+        let database = try Database(for: [Note.self], server: Uploader(tag: nil), file: nil)
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         try await database.sync()
         let row = try #require(try database.stored("1"))
@@ -126,7 +126,7 @@ struct SendTests {
 
     @Test func aConfirmedRemovalLeavesNothing() async throws {
         let server = Uploader()
-        let database = try Database(for: [], server: server, file: nil)
+        let database = try Database(for: [Note.self], server: server, file: nil)
         try database.save(server: [serverRow("1", type: "Note", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: "01")])
         try database.transaction { $0.delete(Note(id: "1", title: "A")) }
         try await database.sync()
@@ -137,7 +137,7 @@ struct SendTests {
     }
 
     @Test func rejectedChangesStayPending() async throws {
-        let database = try Database(for: [], server: Uploader(accepts: false), file: nil)
+        let database = try Database(for: [Note.self], server: Uploader(accepts: false), file: nil)
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         try await database.sync()
         #expect(try database.pending().count == 1)
@@ -146,7 +146,7 @@ struct SendTests {
 
     @Test func anEditDuringTheUploadStaysPendingAgainstWhatWasSent() async throws {
         let server = Uploader()
-        let database = try Database(for: [], server: server, file: nil)
+        let database = try Database(for: [Note.self], server: server, file: nil)
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         server.inFlight.withLock { $0 = { try database.transaction { $0.insert(Note(id: "1", title: "B")) } } }
         try await database.sync()
@@ -159,7 +159,7 @@ struct SendTests {
 
     @Test func aRemovalDuringTheUploadIsSentNext() async throws {
         let server = Uploader()
-        let database = try Database(for: [], server: server, file: nil)
+        let database = try Database(for: [Note.self], server: server, file: nil)
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         // Never synced, so the app's removal deletes the row outright, but the server is about to have it.
         server.inFlight.withLock { $0 = { try database.transaction { $0.delete(Note(id: "1", title: "A")) } } }
@@ -174,7 +174,7 @@ struct SendTests {
 
     @Test func aRecreationDuringARemovalsUploadIsSentAsNew() async throws {
         let server = Uploader()
-        let database = try Database(for: [], server: server, file: nil)
+        let database = try Database(for: [Note.self], server: server, file: nil)
         try database.save(server: [serverRow("1", type: "Note", json: Data(#"{"id":"1","title":"A"}"#.utf8), tag: "01")])
         try database.transaction { $0.delete(Note(id: "1", title: "A")) }
         server.inFlight.withLock { $0 = { try database.transaction { $0.insert(Note(id: "1", title: "B")) } } }

@@ -74,9 +74,12 @@ Without `in:`, a list reads the server's `defaultZone`. `@Records(in: sharedZone
 with the user, from the same context, whose drafts in every zone stay until it saves.
 
 > [!IMPORTANT]
-> A query that fails, such as one whose predicate names a computed property, shows no values and logs the error,
-> as SwiftData's `@Query` does. An empty list that should not be empty is the sign to check the log for
-> `unsupportedPredicate`. [Query values](Context.md#query-values) lists what a predicate can say.
+> A query that fails, such as one whose predicate names a computed property, shows no values. Since that is a mistake
+> in the code, which fails the same way on every run, a debug build reports it as an Xcode runtime warning, purple in
+> the issue navigator, as SwiftUI reports its own misuse. So do `@Referenced` and `@DataStorage`, for a type not
+> registered or a zone of another type. A failure of the file itself, such as a full disk, is only logged, since the
+> next save throws it too, as [Catch mistakes while you build](Setup.md#catch-mistakes-while-you-build) lists.
+> [Query values](Context.md#query-values) lists what a predicate can say.
 
 ## Show a long list in batches
 

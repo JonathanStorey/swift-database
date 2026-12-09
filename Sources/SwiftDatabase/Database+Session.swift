@@ -225,7 +225,7 @@ extension Database {
                     var data: Data? = nil
                     if let failure {
                         guard let encoded: Data = try? JSONEncoder().encode(failure) else {
-                            log("failure cannot be encoded, not saved", for: id)
+                            warn("\(id.text) failure cannot be encoded as JSON, not saved")
                             continue
                         }
                         data = encoded
@@ -238,7 +238,7 @@ extension Database {
                         continue
                     }
                     guard let text = try? JSONRepresentation(token).text else {
-                        log("token \(key) cannot be encoded, not saved")
+                        warn("token \(key) cannot be encoded as JSON, not saved")
                         continue
                     }
                     try connection.execute("INSERT OR REPLACE INTO sync (name, value) VALUES (?, ?)", [tokenName(key), text])
@@ -267,7 +267,7 @@ extension Database {
         var incompatible: Set<String> = []
         if let schema = olderSchemas[row.id.type] {
             incompatible = schema.incompatibleKeys(in: theirs)
-            if !incompatible.isEmpty { log("kept \(incompatible.sorted()) as the server sent them, since this app cannot read them", for: row.id) }
+            if !incompatible.isEmpty { warn("\(row.id.text) kept \(incompatible.sorted()) as the server sent them, since \(row.id.type) here cannot read what another version wrote there") }
         } else {
             log("unregistered item saved", for: row.id)
         }

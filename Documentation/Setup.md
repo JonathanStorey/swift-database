@@ -98,6 +98,11 @@ as the database opens, rather than at the first save:
 - A property the database cannot describe, such as an enum that does not conform to `CaseIterable`, as [What a stored type can hold](Models.md#what-a-stored-type-can-hold) lists.
 - A type the server refuses in `schema(for:)`, such as one whose name its service cannot use.
 
+Inserting a value of a type the database was not opened with stops the app, at `context.insert(_:in:)` or as a batch's
+transaction applies it, as SwiftData's `insert` does for a model not in its schema. So does a value that does not
+encode as a JSON object, such as a type whose `encode(to:)` writes a single value. Neither could ever be stored, and
+both fail the same way on every run, so the first run finds them.
+
 > [!IMPORTANT]
 > A type's bare name is part of every stored address. Renaming `Note` to `Memo` leaves every saved note under `Note`,
 > where `Memo` never reads it. Renaming a property leaves the old key in each saved value and gives the new property its
@@ -259,6 +264,19 @@ Devices update at different times, so a value saved by one version is read by ot
 
 [Add a property in a later version](Models.md#add-a-property-in-a-later-version) shows which properties need a
 default.
+
+## Catch mistakes while you build
+
+The database sorts what goes wrong by who can fix it:
+
+| What went wrong | What happens |
+|---|---|
+| A mistake that would lose data, such as inserting a type not registered | Stops the app with a precondition failure, at the line that made it. |
+| A mistake the app survives, such as a predicate SQLite cannot run in `@Records`, a zone of another type, or an `@Asset` set to a URL that is not a file | An Xcode runtime warning in a debug build, purple in the issue navigator, as SwiftUI reports its own misuse. The view shows no values or the default. |
+| A value this version cannot read, such as after a property's type changed | A runtime warning in a debug build, since it means a change older or newer versions cannot take. The value reads as missing, and the keys it cannot read are kept as they were. |
+| Something outside the code, such as a full disk or no network | Logged. The next save, or the next sync, throws it or tries again. |
+
+Release builds only log, so a shipped app never shows any of it.
 
 ## Test with an in-memory database
 

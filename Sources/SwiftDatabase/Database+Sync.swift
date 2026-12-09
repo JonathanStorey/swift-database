@@ -203,7 +203,7 @@ extension Database {
         let finished = DispatchSemaphore(value: 0)
         let task = Task { [weak self] in
             defer { finished.signal() }
-            do { try await self?.sync() } catch { self?.log("autosync failed, tried again at the next change or activation: \(error)") }
+            do { try await self?.sync() } catch { self?.log(error, "autosync failed, tried again at the next change or activation") }
         }
         // The activity lasts while its block runs, so the block waits for the sync. When the time runs out, the block
         // runs again, with `expired`, and ends the wait.
@@ -217,7 +217,7 @@ extension Database {
         }
         #else
         Task { [weak self] in
-            do { try await self?.sync() } catch { self?.log("autosync failed, tried again at the next change or activation: \(error)") }
+            do { try await self?.sync() } catch { self?.log(error, "autosync failed, tried again at the next change or activation") }
         }
         #endif
     }

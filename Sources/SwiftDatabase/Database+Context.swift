@@ -144,9 +144,15 @@ extension Database {
         /// A value does not know the zone it was fetched from, so one from another zone is saved back with `in:`, and
         /// without it is a new value in `Server.defaultZone`.
         ///
-        /// - Precondition: `value` encodes as a JSON object.
+        /// - Precondition: `T` is registered, and `value` encodes as a JSON object, unlike a type whose `encode(to:)`
+        ///   writes a single value. Either mistake stops the app here, as SwiftData's `insert` does for a model not in
+        ///   its schema, since no value of the type could ever be stored.
         public func insert<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone = Server.defaultZone) where T.ID: Codable & Sendable {
-            write(Snapshot(value, zone: zone).json.flatMap(JSONRepresentation.init(data:)), to: T.self, id: value.id, in: zone)
+            precondition(database.types[String(describing: T.self)] != nil, "\(T.self) is not registered, so no value of it can be stored. Add it to Database(for:).")
+            guard let json: JSONRepresentation = Snapshot(value, zone: zone).json.flatMap(JSONRepresentation.init(object:)) else {
+                preconditionFailure("\(T.self) does not encode as a JSON object, so no value of it can be stored.")
+            }
+            write(json, to: T.self, id: value.id, in: zone)
         }
 
         /// Deletes the value of `type` with `id` from `zone` with every reference touching it, follows each delete rule,
@@ -656,7 +662,7 @@ extension Database {
         private func saveAutomatically() {
             guard hasChanges else { return }
             do { try save() } catch {
-                database.log("autosave failed, every draft kept: \(error)")
+                database.log(error, "autosave failed, every draft kept")
             }
         }
 
@@ -1081,8 +1087,8 @@ extension Database.Context: RecordsContext {
         return isCurrent
     }
 
-    func log(_ text: String) {
-        database.log(text)
+    func log(_ error: DatabaseError, _ text: String) {
+        database.log(error, text)
     }
 
     /// `read` with what the list depends on, and each value its own id, as they are now.

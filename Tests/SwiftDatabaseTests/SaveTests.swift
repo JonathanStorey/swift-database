@@ -177,7 +177,7 @@ struct SaveTests {
     // MARK: App
 
     @Test func appInsertIsPendingFromNothing() throws {
-        let database = try TaggedDatabase(for: [], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"A"}"#))
@@ -186,7 +186,7 @@ struct SaveTests {
     }
 
     @Test func appEditKeepsTagAndMeasuresFromSynced() throws {
-        let database = try TaggedDatabase(for: [], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         try database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: tag)])
         try database.transaction { $0.insert(Note(id: "1", title: "B")) }
         var row = try database.row("1")
@@ -201,14 +201,14 @@ struct SaveTests {
     }
 
     @Test func appRemovalOfUnsyncedValueDeletesIt() throws {
-        let database = try TaggedDatabase(for: [], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         try database.transaction { $0.delete(Note(id: "1", title: "A")) }
         #expect(try database.text(#"SELECT * FROM "values""#).isEmpty)
     }
 
     @Test func appRemovalOfSyncedValueLeavesDeletion() throws {
-        let database = try TaggedDatabase(for: [], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         try database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: tag)])
         try database.transaction { $0.delete(Note(id: "1", title: "stale")) }
         let row = try database.row("1")
@@ -220,7 +220,7 @@ struct SaveTests {
     // MARK: Removing all
 
     @Test func removingAllButValuesMakesEveryValuePendingAsNew() throws {
-        let database = try TaggedDatabase(for: [], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         try database.save(server: [
             server(#"{"id":"1","title":"A"}"#, tag: tag),
             server(#"{"id":"2","title":"A"}"#, tag: tag),
@@ -253,7 +253,7 @@ struct SaveTests {
     }
 
     @Test func aTagOnlyRowGivesWayToAnyLaterSave() throws {
-        let database = try TaggedDatabase(for: [], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         let bad: Database<Tagged>.Snapshot = serverRow("1", type: "Note", json: Data("oops".utf8), tag: tag)
 
         try database.save(server: [bad])
@@ -266,7 +266,7 @@ struct SaveTests {
         #expect(try synced(row) == .null)
         #expect(row.tag == "010203")
 
-        let fresh = try TaggedDatabase(for: [], file: nil)
+        let fresh = try TaggedDatabase(for: [Note.self], file: nil)
         try fresh.save(server: [bad, server(#"{"id":"1","title":"B"}"#, tag: "09")])
         row = try fresh.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B"}"#) && row.patch == nil && row.tag == "09")
@@ -276,7 +276,7 @@ struct SaveTests {
     }
 
     @Test func serverBodiesThatAreNotObjectsKeepLocalValuesAndTakeTheTag() throws {
-        let database = try TaggedDatabase(for: [], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         try database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: tag)])
         try database.transaction { $0.insert(Note(id: "1", title: "B")) }
         let before = try database.row("1")
@@ -304,7 +304,7 @@ struct SaveTests {
     }
 
     @Test func removesAServerValueByItsID() throws {
-        let database = try TaggedDatabase(for: [], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         try database.save(server: [serverRow("42", type: "Note", json: Data(#"{"id":"42"}"#.utf8), tag: tag)])
         try database.transaction { $0.delete(Note.self, id: "42") }
         #expect(try database.row("42").value == nil)
@@ -369,7 +369,7 @@ struct SaveTests {
     }
 
     @Test func mergesWithAValueCreatedLocallyThatNeverSynced() throws {
-        let database = try TaggedDatabase(for: [], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         try database.transaction { $0.insert(Note(id: "1", title: "Ours")) }
         try database.save(server: [server(#"{"id":"1","title":"Theirs"}"#, tag: tag)])
         let row = try database.row("1")
@@ -392,7 +392,7 @@ struct SaveTests {
     }
 
     @Test func serverRemovalKeepsAValueTheServerNeverHad() throws {
-        let database = try TaggedDatabase(for: [], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         try database.transaction { $0.insert(Note(id: "1", title: "New")) }
         try database.save(server: [removal("1", type: "Note")])
         let row = try database.row("1")
@@ -442,7 +442,7 @@ struct SaveTests {
     }
 
     @Test func appEditReplacesAnUnreadableStoredValueAsNew() throws {
-        let database = try TaggedDatabase(for: [], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         for (key, value) in [("1", "oops"), ("2", "5"), ("3", "[1]")] {
             try database.execute(#"INSERT INTO "values" (id, tag, value) VALUES (json_object('id', ?, 'type', 'Note', 'zone', 'Default'), CAST('"01"' AS BLOB), ?)"#, [key, value])
             try database.transaction { $0.insert(Note(id: key, title: "B")) }
@@ -454,7 +454,7 @@ struct SaveTests {
     }
 
     @Test func appEditOverUnreadableChangesMeasuresFromTheStoredValue() throws {
-        let database = try TaggedDatabase(for: [], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES ('{"id":"1","type":"Note","zone":"Default"}', '{"id":"1","title":"A"}', 'garbage')"#)
         try database.transaction { $0.insert(Note(id: "1", title: "B")) }
         let row = try database.row("1")
@@ -463,14 +463,14 @@ struct SaveTests {
     }
 
     @Test func appRemovalOfAnUnreadableValueDeletesIt() throws {
-        let database = try TaggedDatabase(for: [], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         try database.execute(#"INSERT INTO "values" (id, tag, value) VALUES ('{"id":"1","type":"Note","zone":"Default"}', X'01', 'oops')"#)
         try database.transaction { $0.delete(Note(id: "1", title: "A")) }
         #expect(try database.text(#"SELECT * FROM "values""#).isEmpty)
     }
 
     @Test func appRemovalOverUnreadableChangesLeavesADeletion() throws {
-        let database = try TaggedDatabase(for: [], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES ('{"id":"1","type":"Note","zone":"Default"}', '{"id":"1","title":"A"}', 'garbage')"#)
         try database.transaction { $0.delete(Note(id: "1", title: "A")) }
         let row = try database.row("1")
@@ -479,7 +479,7 @@ struct SaveTests {
     }
 
     @Test func appRemovalOfAMissingOrDeletedValueDoesNothing() throws {
-        let database = try TaggedDatabase(for: [], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         try database.transaction { $0.delete(Note(id: "1", title: "A")) }
         #expect(try database.text(#"SELECT * FROM "values""#).isEmpty)
 
@@ -492,18 +492,15 @@ struct SaveTests {
 
     // MARK: Bad app data and older apps
 
-    @Test func ignoresAppChangesThatAreNotObjects() throws {
-        let database = try TaggedDatabase(for: [], file: nil)
-        try database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: tag)])
-        for text in notObjects {
-            try database.apply([.row(serverRow("1", type: "Note", json: Data(text.utf8), tag: nil))])
+    @Test func appChangesThatAreNotObjectsStopTheApp() async {
+        await #expect(processExitsWith: .failure) {
+            let database = try TaggedDatabase(for: [Note.self], file: nil)
+            try database.apply([.row(serverRow("1", type: "Note", json: Data("[]".utf8), tag: nil))])
         }
-        let row = try database.row("1")
-        #expect(row.value == json(#"{"id":"1","title":"A"}"#) && row.patch == nil)
     }
 
     @Test func appSavesAreIdempotent() throws {
-        let database = try TaggedDatabase(for: [], file: nil)
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
         try database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: tag)])
         try database.transaction { $0.insert(Note(id: "1", title: "B")) }
         let once = try database.row("1")
@@ -541,18 +538,18 @@ struct SaveTests {
         #expect(try database.pending().count == 1)
     }
 
-    @Test func appSavesOverAnUnregisteredValueStillApply() throws {
-        let unregistered = try TaggedDatabase(for: [], file: nil)
-        try unregistered.save(server: [server(#"{"id":"1","title":7}"#, tag: tag)])
-        try unregistered.transaction { $0.insert(Note(id: "1", title: "B")) }
-        #expect(try unregistered.row("1").value == json(#"{"id":"1","title":"B"}"#))
+    @Test func appInsertsOfAnUnregisteredTypeStopTheApp() async {
+        await #expect(processExitsWith: .failure) {
+            let database = try TaggedDatabase(for: [], file: nil)
+            try database.transaction { $0.insert(Note(id: "1", title: "B")) }
+        }
     }
 
-    @Test func unregisteredAppTypesReplaceTheWholeValue() throws {
+    @Test func appDeletesOfAnUnregisteredTypeStillApply() throws {
         let database = try TaggedDatabase(for: [], file: nil)
         try database.save(server: [server(#"{"id":"1","title":"A","color":"red"}"#, tag: tag)])
-        try database.transaction { $0.insert(Note(id: "1", title: "B")) }
-        #expect(try database.row("1").value == json(#"{"id":"1","title":"B"}"#))
+        try database.transaction { $0.delete(Note.self, id: "1") }
+        #expect(try database.row("1").value == nil)
     }
 
     @Test func appCanClearAnOptionalItsTypeDeclares() throws {

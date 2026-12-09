@@ -42,7 +42,9 @@ import Foundation
     /// Whether nothing `stamp` names changed since it was read, observing each part for the view reading it when
     /// `observing`.
     func isCurrent(_ stamp: Stamp, observing: Bool) -> Bool
-    func log(_ text: String)
+    /// Reports `error`, caught doing what `text` says, as `Database.log(_:_:)` does: a mistake in the app's code as an
+    /// Xcode runtime warning, anything else in the log.
+    func log(_ error: DatabaseError, _ text: String)
 }
 
 /// What a read depended on, each part with how many times it had changed then, which only the context that read it
@@ -175,7 +177,7 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
     /// zone's.
     ///
     /// `zone` must be the server's `Zone` type, which only the context knows, so a zone of another type shows no
-    /// values and logs why.
+    /// values and is an Xcode runtime warning.
     public init<Zone: Hashable & Codable & Sendable>(where predicate: Predicate<Value>? = nil, sortBy: [SortDescriptor<Value>] = [], batchSize: Int? = nil, in zone: Zone) {
         self.predicate = predicate
         self.sortBy = sortBy
@@ -237,7 +239,7 @@ extension Records {
         /// The first `batches` batches of the values of `Value` in `zone` that `predicate` accepts, sorted by `sortBy`,
         /// as `context` has them, read through `last`, which keeps them for `key`, so a body run reads again only what
         /// changed, and observing each value too with `observingValues`. A fetch that fails, such as one whose predicate
-        /// SQLite cannot run, is logged and shows no values, as SwiftData's `@Query` does, and without a context there
+        /// SQLite cannot run, shows no values and is an Xcode runtime warning, as SwiftData's `@Query` does, and without a context there
         /// are none.
         @MainActor init(
             where predicate: Predicate<Value>?, sortBy: [SortDescriptor<Value>], batchSize: Int?, zone: (any Sendable)?, batches: Int,
@@ -255,7 +257,7 @@ extension Records {
                         try context.fetch(Value.self, where: predicate, sortBy: sortBy, limit: limit, zone: zone)
                     }
                 } catch {
-                    context.log("@Records could not fetch \(Value.self): \(error)")
+                    context.log(error, "@Records could not fetch \(Value.self)")
                 }
             }
             self.observed = observed
@@ -293,7 +295,7 @@ extension Records {
         /// puts it, which may be past the values loaded.
         @MainActor public func insert(_ value: Value) {
             do { try context?.insert(value, zone: zone) } catch {
-                context?.log("@Records could not insert \(Value.self): \(error)")
+                context?.log(error, "@Records could not insert \(Value.self)")
             }
         }
 
