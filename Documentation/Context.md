@@ -212,12 +212,20 @@ contexts. A draft nobody edited takes the new value, an edit is merged onto it a
 drafted reference to a value deleted elsewhere is dropped.
 
 Because the context is `@Observable` and every read tells Observation what it read, code outside SwiftUI can follow a
-query with `Observations`:
+query with `withObservationTracking`, reading again after each change:
 
 ```swift
-let titles = Observations { try context.fetch(Note.self, sortBy: [SortDescriptor(\.title)]).map(\.title) }
-for try await list in titles { print(list) }
+@MainActor func followTitles(in context: LocalDatabase.Context) {
+    withObservationTracking {
+        print((try? context.fetch(Note.self, sortBy: [SortDescriptor(\.title)]).map(\.title)) ?? [])
+    } onChange: {
+        Task { @MainActor in followTitles(in: context) }
+    }
+}
 ```
+
+From iOS 26 and macOS 26, `Observations` does the reading again for you:
+`for await titles in Observations({ (try? context.fetch(Note.self).map(\.title)) ?? [] }) { print(titles) }`.
 
 A read observes exactly what it depends on. A query hears values of its type coming and going, edits to the
 properties its predicate and sort read, and edits to the values it returned. A `fetch(_:id:)` hears that one value.
