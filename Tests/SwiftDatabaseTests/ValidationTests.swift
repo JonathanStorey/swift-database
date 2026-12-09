@@ -30,6 +30,7 @@ struct ValidationTests {
         var words: [String]
         var labels: Set<String>
         var scores: [String: Int]
+        var layers: [Int: String]
         var mood: Mood
         var detail: Detail
         @Asset var attachment: Data? = nil
@@ -83,6 +84,9 @@ struct ValidationTests {
         #expect(specimens.contains { $0["price"] == .number("12345678901234567890.123456789") })
         #expect(specimens.contains { $0["note"] == nil })
         #expect(specimens.contains { $0["words"] == .array([]) })
+        // An `Int` key is sampled as the text of a number, which `[Int: String]` can read.
+        let layerKeys: [[String]] = specimens.compactMap { if case .object(let pairs)? = $0["layers"] { pairs.map(\.key) } else { nil } }
+        #expect(layerKeys.contains { !$0.isEmpty } && layerKeys.joined().allSatisfy { Int($0) != nil })
         #expect(specimens.contains { $0["attachment"]?.description.contains(".asset") == true })
 
         // A relationship's reference names both properties, and a one-sided reference names none at its target.
@@ -113,15 +117,19 @@ struct ValidationTests {
         #expect(lines.allSatisfy { $0.contains(#""type":"Reference""#) && $0.hasSuffix(" did not come back") })
     }
 
-    @Test func aSampleLeavesOutWhatItsTypeCannotRead() throws {
-        // Drawing.mood's samples are no case of Mood, Drawing.shape and .shapes stand in with Shape's default, and
-        // Drawing.layers is keyed by Int, so a sample as written rarely decodes. Leaving those out still checks the rest.
+    @Test func theSamplesCoverEachEnumCaseAndIntKey() throws {
+        // Drawing.mood and .shape list their cases, and Drawing.layers is keyed by Int, so each sample takes the next
+        // case and keys that read as numbers.
         let server = RecordingServer()
         #expect(disagreements(try Database(for: [StoredShapeTests.Drawing.self], server: server, file: nil)).isEmpty)
         let samples: [JSONRepresentation] = server.recorder.snapshots.withLock { $0 }.compactMap { $0.json.flatMap(JSONRepresentation.init(data:)) }
-        #expect(samples.count == 12, "Six in each zone.")
         #expect(samples.contains { $0["title"] == .string("Zoe\u{0308}") })
-        #expect(samples.allSatisfy { $0["mood"] == .string("calm") && $0["shape"] == (try? JSONRepresentation(StoredShapeTests.Shape.defaultValue)) })
+        #expect(samples.contains { $0["mood"] == .string("calm") } && samples.contains { $0["mood"] == .string("busy") })
+        #expect(samples.contains { $0["shape"]?["circle"] != nil } && samples.contains { $0["shape"]?["square"] != nil })
+        #expect(samples.allSatisfy { sample in
+            guard case .object(let layers)? = sample["layers"] else { return false }
+            return layers.allSatisfy { Int($0.key) != nil }
+        })
     }
 
     @Test func aServerWhoseDecodeThrowsIsReportedOnce() throws {
