@@ -22,8 +22,10 @@ extension Relationship {
     /// A property that is its own other side, such as `Contact.friends`, is both source and target, so its reference
     /// puts the lesser id first, and references from either end are the same row.
     ///
-    /// It is registered like any other type, so its schema and rows are named `Reference`. It is nested in
-    /// ``Relationship`` so that its name does not clash with `Reference<Target>`, the value a property reads from it.
+    /// It is registered like any other type, so its schema and rows are named `Reference`, and both ends are
+    /// `@Indexed` like any type's properties, so finding a value's references, from either end, reads only those. It is
+    /// nested in ``Relationship`` so that its name does not clash with `Reference<Target>`, the value a property reads
+    /// from it.
     struct Reference: Identifiable, Codable, Sendable {
         /// One value in a reference, and the property that holds it.
         struct Path: Codable, Hashable, Sendable {
@@ -51,9 +53,9 @@ extension Relationship {
         /// The checksum of the source, then the target.
         let id: UUID
         /// The value whose property is answered, or answers nothing.
-        let source: Path
+        @Indexed private(set) var source: Path
         /// The value the source points at.
-        let target: Path
+        @Indexed private(set) var target: Path
         /// When the reference was made, which orders it among the references on a to-many side.
         let timestamp: Timestamp
 
@@ -70,9 +72,11 @@ extension Relationship {
         /// The reference from `source` to `target`, as ``init(source:target:timestamp:)`` makes it, without its checks.
         private init(unchecked source: Path, target: Path, timestamp: Timestamp) {
             let isOneProperty: Bool = source.type == target.type && source.path == target.path
-            (self.source, self.target) = isOneProperty && target.id < source.id ? (target, source) : (source, target)
+            let ends: [Path] = isOneProperty && target.id < source.id ? [target, source] : [source, target]
+            self.source = ends[0]
+            self.target = ends[1]
             self.timestamp = timestamp
-            id = [self.source, self.target].checksum().uuid
+            id = ends.checksum().uuid
         }
     }
 }
@@ -91,11 +95,13 @@ extension Relationship.Reference {
     /// read only so the schema declares it.
     ///
     /// The paths are not checked, since recording a schema decodes placeholders for both. Whoever reads a reference
-    /// checks that it holds the value it reads from, as ``Reference`` does.
+    /// checks that it holds the value it reads from, as ``Reference`` does. Each is read through `@Indexed`, so the
+    /// schema records its index.
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         _ = try container.decode(UUID.self, forKey: .id)
-        self.init(unchecked: try container.decode(Path.self, forKey: .source), target: try container.decode(Path.self, forKey: .target),
+        self.init(unchecked: try container.decode(Indexed<Path>.self, forKey: .source).wrappedValue,
+                  target: try container.decode(Indexed<Path>.self, forKey: .target).wrappedValue,
                   timestamp: try container.decode(Timestamp.self, forKey: .timestamp))
     }
 

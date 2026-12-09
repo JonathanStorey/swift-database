@@ -99,7 +99,9 @@ struct NoteList: View {
 ```
 
 The loaded values are always the first in sort order, so rows keep their places as batches load, and a value added or
-deleted elsewhere shifts the rest by one. `totalCount` counts every value the query finds, loaded or not.
+deleted elsewhere shifts the rest by one. `totalCount` counts every value the query finds, loaded or not. Mark the
+property the list sorts by `@Indexed`, here `created`, so each batch reads only its own values, as
+[Modeling data](Models.md#index-what-a-large-list-filters-and-sorts-by) shows.
 
 > [!NOTE]
 > The view remembers how many batches it loaded, so a new predicate, such as a new search, keeps them. Give the view a

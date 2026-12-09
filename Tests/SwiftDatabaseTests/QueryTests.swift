@@ -265,10 +265,10 @@ struct ReferenceReadTests {
         try database.execute("ANALYZE")
         let note = JSONRepresentation(identifier: path("Note", "tags", .string("n1")))
         let plan = try database.text(
-            #"EXPLAIN QUERY PLAN SELECT id FROM "values" WHERE id ->> '$.type' = 'Reference' AND value IS NOT NULL AND (value -> '$.source' IS json(?))"#,
+            #"EXPLAIN QUERY PLAN SELECT id FROM "values" WHERE id ->> '$.type' = 'Reference' AND id -> '$.zone' = json('"Default"') AND value IS NOT NULL AND (value ->> '$.source' IS json(?))"#,
             [try #require(note.storedText)]
         ).map { $0.compactMap(\.self).joined(separator: " ") }.joined(separator: "\n")
-        #expect(plan.contains("values_source"), "\(plan)")
+        #expect(plan.contains("Reference.source"), "\(plan)")
     }
 }
 

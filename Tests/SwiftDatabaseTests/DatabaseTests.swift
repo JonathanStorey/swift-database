@@ -110,7 +110,7 @@ struct DatabaseTests {
         let database = try LocalDatabase(for: [], file: nil)
         #expect(try database.text(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#) == [["id"], ["value"], ["patch"], ["tag"], ["error"]])
         #expect(try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'values' AND sql IS NOT NULL ORDER BY name"#)
-            == [["values_pending"], ["values_source"], ["values_target"], ["values_type"], ["values_zone"]])
+            == [["values_pending"], ["values_type"], ["values_zone_type"]])
         #expect(try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'view'"#) == [["references"]])
     }
 
@@ -119,7 +119,9 @@ struct DatabaseTests {
         let byType = try database.text(#"EXPLAIN QUERY PLAN SELECT value FROM "values" WHERE id ->> '$.type' = 'Note'"#)
         let byZone = try database.text(#"EXPLAIN QUERY PLAN DELETE FROM "values" WHERE id -> '$.zone' = json('"work"')"#)
         #expect(byType.contains { $0.last??.contains("values_type") == true })
-        #expect(byZone.contains { $0.last??.contains("values_zone") == true })
+        let byTypeInZone = try database.text(#"EXPLAIN QUERY PLAN SELECT value FROM "values" WHERE id ->> '$.type' = 'Note' AND id -> '$.zone' = json('"work"')"#)
+        #expect(byZone.contains { $0.last??.contains("values_zone_type") == true })
+        #expect(byTypeInZone.contains { $0.last??.contains("values_zone_type (<expr>=? AND <expr>=?)") == true }, "\(byTypeInZone)")
     }
 
     @Test func keepsSchemasInMemoryOnly() throws {
