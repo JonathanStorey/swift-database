@@ -52,6 +52,8 @@ public final class Database<Server: SyncableServer>: Sendable {
     let delivery = DispatchQueue(label: "SwiftDatabase.observers")
     /// The server's start, once it has begun, until it fails.
     let started = Mutex<Task<Void, any Swift.Error>?>(nil)
+    /// When the database syncs on its own, and what it follows to know when.
+    let autosyncing = Mutex(Autosync())
     /// `mainContext`, once made. It holds the database too, so both live as long as either is used.
     let _mainContext = Mutex<Context?>(nil)
 
@@ -120,6 +122,9 @@ public final class Database<Server: SyncableServer>: Sendable {
 
     deinit {
         if removesAssets { try? FileManager.default.removeItem(at: assets) }
+        autosyncing.withLock { autosync in
+            for activation in autosync.activations { NotificationCenter.default.removeObserver(activation) }
+        }
     }
 
     /// Opens the database in `file`, or in memory when `file` is `nil`, registers `types`, and syncs with `server`.

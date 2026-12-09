@@ -344,9 +344,11 @@ One undo takes back everything one event changed, such as a delete with everythi
 
 ## Sync and show what the server refused
 
+The database `.database(for:server:)` opens syncs on its own, as its `autosync:` says, so a view only adds pull to
+refresh:
+
 ```swift
 List { … }
-    .task { try? await context.database.start() }
     .refreshable { try? await context.refresh() }
 ```
 
