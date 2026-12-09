@@ -80,7 +80,7 @@ extension References.Collection where Target: Codable, Target.ID: Codable & Send
     public func append(_ value: Target) -> Bool {
         guard let context, !observed.values.contains(where: { $0.id == value.id }) else { return false }
         do { try change(to: observed.values + [value]) } catch {
-            context.log("@Referenced could not append \(Target.self) \(value.id) to \(references.source?.name ?? "?"): \(error)")
+            context.log(error, "@Referenced could not append \(Target.self) \(value.id) to \(references.source?.name ?? "?")")
             return false
         }
         return true
@@ -218,7 +218,7 @@ where Value.Element: Codable & Identifiable, Value.Element.ID: Codable & Sendabl
                         try context?.apply(target.difference(from: current) { $0.id == $1.id }, to: references)
                     }
                 } catch {
-                    context?.log("@Referenced could not set \(references.source?.name ?? "?"): \(error)")
+                    context?.log(error, "@Referenced could not set \(references.source?.name ?? "?")")
                 }
             })
         }
@@ -231,7 +231,7 @@ where Value.Element: Codable & Identifiable, Value.Element.ID: Codable & Sendabl
             let zone: any Sendable = try context.zone(of: references)
             return (try last.read(from: context, for: key, zone: zone, observingValues: observingValues, fetch: fetch), zone)
         } catch {
-            context.log("@Referenced could not fetch \(references.source?.name ?? "?"): \(error)")
+            context.log(error, "@Referenced could not fetch \(references.source?.name ?? "?")")
             return (Observed(), nil)
         }
     }
@@ -260,7 +260,7 @@ extension References.Collection where Target: Codable, Target.ID: Codable & Send
     @MainActor func binding(at position: Int) -> Binding<Target> {
         Binding(get: { @MainActor in self[position] }, set: { @MainActor (value: Target) in
             do { try context?.insert(value, zone: zone) } catch {
-                context?.log("@Referenced could not edit \(Target.self) \(value.id): \(error)")
+                context?.log(error, "@Referenced could not edit \(Target.self) \(value.id)")
             }
         })
     }

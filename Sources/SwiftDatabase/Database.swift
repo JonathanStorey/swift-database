@@ -11,6 +11,25 @@ import os
 
 private let logger = Logger(subsystem: "SwiftDatabase", category: "Database")
 #endif
+#if canImport(MachO)
+import MachO
+#endif
+
+#if DEBUG && canImport(os) && canImport(MachO)
+/// The log Xcode shows as runtime warnings, purple in the issue navigator, when a fault reaches it from a system
+/// framework's image.
+nonisolated(unsafe) private let runtimeIssues: OSLog = OSLog(subsystem: "com.apple.runtime-issues", category: "SwiftDatabase")
+/// SwiftUI's image, which faults name as theirs so Xcode shows them, found once, or this module's when SwiftUI is not
+/// loaded, which logs them as plain faults.
+nonisolated(unsafe) private let runtimeIssueImage: UnsafeRawPointer = {
+    for index in 0..<_dyld_image_count() {
+        guard let name = _dyld_get_image_name(index), String(cString: name).hasSuffix("/SwiftUI"),
+              let header = _dyld_get_image_header(index) else { continue }
+        return UnsafeRawPointer(header)
+    }
+    return UnsafeRawPointer(#dsohandle)
+}()
+#endif
 
 /// A SQLite database that stores Swift values and syncs them with `Server`.
 ///
@@ -275,6 +294,26 @@ extension Database {
         #else
         FileHandle.standardError.write(Data((text + "\n").utf8))
         #endif
+    }
+
+    /// Reports `error`, which a view wrapper caught doing what `text` says, such as `@Records could not fetch Note`.
+    ///
+    /// A mistake in the app's code, which fails the same way on every run, such as a type not registered, a zone of
+    /// another type or a predicate SQLite cannot run, is an Xcode runtime warning in a debug build: purple, in the issue
+    /// navigator, as SwiftUI reports its own misuse. Anything else, such as a full disk, is logged, since the next
+    /// save throws it too.
+    func log(_ error: DatabaseError, _ text: String) {
+        let message: String = "\(text): \(error.localizedDescription)"
+        switch error {
+        case .schema, .predicate, .unsupportedPredicate:
+            #if DEBUG && canImport(os) && canImport(MachO)
+            os_log(.fault, dso: runtimeIssueImage, log: runtimeIssues, "%@", message)
+            #else
+            log(message)
+            #endif
+        default:
+            log(message)
+        }
     }
 }
 

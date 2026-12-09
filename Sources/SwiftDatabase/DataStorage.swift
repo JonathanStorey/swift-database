@@ -24,8 +24,8 @@ public import SwiftUI
 ///
 /// A view reading it refreshes when that value changes, here or anywhere it syncs, and for no other. The context is
 /// the one the nearest `database` modifier put in the environment. Without one, as in a preview without the modifier,
-/// it reads its default and a change goes nowhere. A read or write that fails, such as of a type not registered, is
-/// logged and reads the default.
+/// it reads its default and a change goes nowhere. A read or write that fails reads the default. One that fails
+/// from a mistake in the app's code, such as a type not registered, is an Xcode runtime warning in a debug build.
 #if canImport(SwiftUI)
 @MainActor @propertyWrapper
 public struct DataStorage<Value: Codable>: DynamicProperty {
@@ -40,13 +40,13 @@ public struct DataStorage<Value: Codable>: DynamicProperty {
         get {
             guard let context else { return defaultValue }
             do { return try context.fetch(forKey: key, default: defaultValue, zone: zone) } catch {
-                context.log("@DataStorage could not read \(Value.self) under \"\(key)\": \(error)")
+                context.log(error, "@DataStorage could not read \(Value.self) under \"\(key)\"")
                 return defaultValue
             }
         }
         nonmutating set {
             do { try context?.insert(newValue, forKey: key, zone: zone) } catch {
-                context?.log("@DataStorage could not store \(Value.self) under \"\(key)\": \(error)")
+                context?.log(error, "@DataStorage could not store \(Value.self) under \"\(key)\"")
             }
         }
     }
@@ -67,7 +67,7 @@ public struct DataStorage<Value: Codable>: DynamicProperty {
     /// The value of `Value` stored under `key` in `zone`, as `init(wrappedValue:_:)` reads it in the default zone.
     ///
     /// `zone` must be the server's `Zone` type, which only the context knows, so a zone of another type reads the
-    /// default and logs why.
+    /// default and is an Xcode runtime warning.
     public init<Zone: Hashable & Codable & Sendable>(wrappedValue: Value, _ key: String, in zone: Zone) {
         defaultValue = wrappedValue
         self.key = key

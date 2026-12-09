@@ -1081,8 +1081,8 @@ extension Database.Context: RecordsContext {
         return isCurrent
     }
 
-    func log(_ text: String) {
-        database.log(text)
+    func log(_ error: DatabaseError, _ text: String) {
+        database.log(error, text)
     }
 
     /// `read` with what the list depends on, and each value its own id, as they are now.
