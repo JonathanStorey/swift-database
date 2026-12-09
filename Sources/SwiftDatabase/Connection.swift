@@ -117,7 +117,11 @@ extension Connection {
             sqlite3_result_int64(context, Int64(string.count))
         }, nil, nil, nil)
         guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
-        try execute(#"CREATE TABLE IF NOT EXISTS "values" (id TEXT PRIMARY KEY, value TEXT, patch TEXT, tag BLOB, error BLOB) STRICT, WITHOUT ROWID"#)
+        try execute(#"CREATE TABLE IF NOT EXISTS "values" (id TEXT PRIMARY KEY, value TEXT, patch TEXT, tag BLOB, error BLOB, modified REAL) STRICT, WITHOUT ROWID"#)
+        // `modified` came later, so a file made before gains it, empty.
+        if try execute(#"SELECT 1 FROM pragma_table_info('values') WHERE name = 'modified'"#).isEmpty {
+            try execute(#"ALTER TABLE "values" ADD COLUMN modified REAL"#)
+        }
         try execute(#"CREATE INDEX IF NOT EXISTS values_type ON "values" (id ->> '$.type')"#)
         // By zone, then type, which serves a query on a zone alone and one on a type within a zone, as each fetch is.
         try execute(#"CREATE INDEX IF NOT EXISTS values_zone_type ON "values" (id -> '$.zone', id ->> '$.type')"#)
@@ -213,10 +217,11 @@ private extension OpaquePointer {
 /// `SQLITE_TRANSIENT` is a C macro Swift cannot import. It tells SQLite to copy bound text.
 private var SQLITE_TRANSIENT: sqlite3_destructor_type { unsafeBitCast(-1, to: sqlite3_destructor_type.self) }
 
-/// A stored row's value and patch, as text.
+/// A stored row's value and patch, as text, and when its value was last modified.
 struct Stored {
     let value: String?
     let patch: String?
+    var modified: Date? = nil
 
     /// The current value, `null` for a deletion, or `nil` when the stored text is not a JSON object.
     var current: JSONRepresentation? {
@@ -235,16 +240,16 @@ struct Stored {
 /// Each function takes the identifier's stored text as `key`.
 extension Connection {
     func stored(_ key: String) throws(DatabaseError) -> Stored? {
-        try execute(#"SELECT value, patch FROM "values" WHERE id = ?"#, [key])
-            .first.map { Stored(value: $0[0] as? String, patch: $0[1] as? String) }
+        try execute(#"SELECT value, patch, modified FROM "values" WHERE id = ?"#, [key])
+            .first.map { Stored(value: $0[0] as? String, patch: $0[1] as? String, modified: Date(stored: $0[2])) }
     }
 
-    /// Stores `value` and `patch`, keeping any stored tag and clearing any error.
-    func update(_ key: String, value: String?, patch: String?) throws(DatabaseError) {
+    /// Stores `value`, `patch` and `modified`, keeping any stored tag and clearing any error.
+    func update(_ key: String, value: String?, patch: String?, modified: Date?) throws(DatabaseError) {
         try execute(#"""
-            INSERT INTO "values" (id, value, patch) VALUES (?, ?, ?)
-            ON CONFLICT (id) DO UPDATE SET value = excluded.value, patch = excluded.patch, error = NULL
-            """#, [key, value, patch])
+            INSERT INTO "values" (id, value, patch, modified) VALUES (?, ?, ?, ?)
+            ON CONFLICT (id) DO UPDATE SET value = excluded.value, patch = excluded.patch, modified = excluded.modified, error = NULL
+            """#, [key, value, patch, modified?.timeIntervalSince1970])
     }
 
     /// Stores `tag`, keeping any stored value and patch and clearing any error.
@@ -261,9 +266,9 @@ extension Connection {
         !(try execute(#"UPDATE "values" SET error = ? WHERE id = ? AND error IS NOT ? RETURNING id"#, [failure, key, failure])).isEmpty
     }
 
-    /// Stores `tag`, `value` and `patch`, clearing any error.
-    func replace(_ key: String, tag: Data?, value: String?, patch: String?) throws(DatabaseError) {
-        try execute(#"INSERT OR REPLACE INTO "values" (id, tag, value, patch) VALUES (?, ?, ?, ?)"#, [key, tag, value, patch])
+    /// Stores `tag`, `value`, `patch` and `modified`, clearing any error.
+    func replace(_ key: String, tag: Data?, value: String?, patch: String?, modified: Date?) throws(DatabaseError) {
+        try execute(#"INSERT OR REPLACE INTO "values" (id, tag, value, patch, modified) VALUES (?, ?, ?, ?, ?)"#, [key, tag, value, patch, modified?.timeIntervalSince1970])
     }
 
     func delete(_ key: String) throws(DatabaseError) {
@@ -317,5 +322,13 @@ extension JSONDifference {
         encoder.outputFormatting = .sortedKeys
         guard !isEmpty, let data = try? encoder.encode(self) else { return nil }
         return String(decoding: data, as: UTF8.self)
+    }
+}
+
+extension Date {
+    /// The date a `modified` column holds, as seconds since 1970, or `nil` for `NULL`.
+    init?(stored column: (any Sendable)?) {
+        guard let text = column as? String, let seconds = Double(text) else { return nil }
+        self.init(timeIntervalSince1970: seconds)
     }
 }

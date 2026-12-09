@@ -48,12 +48,6 @@ public protocol SyncableServer: Sendable {
     /// `SubSequence` to `Slice<Self>`.
     associatedtype Entity: Sendable = Database<Self>.Snapshot
 
-    /// The side kept wherever a value the server sent and an unsent local change both changed a key differently.
-    ///
-    /// It applies to every type. A type or property that conforms to `Mergeable` settles its own conflicts first.
-    /// `.ours`, the default, keeps the local change, which the next sync sends.
-    var mergeStrategy: KeepMerge<JSONRepresentation> { get }
-
     /// The zone every call means when it names none, from `Database.fetch` to `@Records`, as
     /// `CKRecordZone.ID.default` is CloudKit's.
     ///
@@ -124,9 +118,6 @@ public protocol SyncableServer: Sendable {
 }
 
 extension SyncableServer {
-    /// Each conflict keeps the local change.
-    public var mergeStrategy: KeepMerge<JSONRepresentation> { .ours }
-
     /// Nothing to start: the server works only when the database syncs.
     public func start(session: Database<Self>.Session) async throws {}
 

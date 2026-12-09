@@ -222,6 +222,13 @@ extension Database {
         /// Why the server last refused this value, as it saved it with `save(failure:for:)`, or `nil` when it has not
         /// or it can no longer be decoded. Any other write to the row clears it.
         public let failure: Server.Failure?
+        /// When the value was last modified, on the device that saved it, or `nil` when no one knows.
+        ///
+        /// The database sets it whenever the app saves a change, and a server that can store it beside the value
+        /// sends it and hands it back, so where both sides changed one property the later one wins. A server that
+        /// cannot store it may give its own modification time instead, so the later sync wins. Without it on either
+        /// side, the local change wins.
+        public let modified: Date?
         /// The patch that takes `json` back to the last synced value, or `nil` when there is nothing to send, or the
         /// snapshot was built by a server. Its paths name what changed: a value never synced patches back to nothing,
         /// so a patch at the root names every key.
@@ -229,11 +236,12 @@ extension Database {
 
         /// A snapshot a server builds from what it fetched, such as in `decode(_:using:)`, to hand to a session's
         /// `merge(snapshot:)` or `rebase(snapshot:)`: `json` is `nil` for a removal, and `tag` is the service's version
-        /// of the value.
-        public init(id: ID, json: Data?, tag: Server.Tag?, failure: Server.Failure? = nil) {
+        /// of the value, and `modified` is when it was last modified, when the service knows.
+        public init(id: ID, json: Data?, tag: Server.Tag?, modified: Date? = nil, failure: Server.Failure? = nil) {
             self.id = id
             self.json = json
             self.tag = tag
+            self.modified = modified
             self.failure = failure
         }
     }

@@ -96,7 +96,6 @@ public struct Local: SyncableServer {
 | `associatedtype Schema` | `JSONSchema` | The server works out a record layout once per type. |
 | `associatedtype Entity` | `Snapshot` | The server keeps values in its own form, such as a `CKRecord`. |
 | `static var defaultZone: Zone` | `.default` where `Zone` is `DefaultZone` | The server has zones. |
-| `var mergeStrategy` | `.ours` | Conflicts should keep the server's side. |
 | `func schema(for:) throws -> Schema` | the type's `JSONSchema` | The server must refuse a type it can never sync. |
 | `func encode(_:using:) throws -> [Entity]` | the snapshots | `Entity` is not `Snapshot`. |
 | `func decode(_:using:) throws -> [Snapshot]` | the entities | `Entity` is not `Snapshot`. |
@@ -152,6 +151,10 @@ A server reads and writes `Database.Snapshot`s. A snapshot is one stored value o
   system fields or when the value last synced. The database stores it as JSON and never reads it, and the app reads it
   with `context.tag(of:)`. One that no longer decodes, such as after the server changed its `Tag` type, reads as `nil`,
   so the next upload goes as if the value never synced.
+- **`modified: Date?`** is when the value was last saved, on the device that saved it. The database sets it on every
+  app save. A server that stores it beside the value, such as in a CloudKit record field, and hands it back on fetch
+  lets the later edit win a conflict. One that cannot store it may hand back its own modification time, so the later
+  sync wins, or `nil`, so the local change wins.
 - **`patch: JSONDifference?`** is read-only. On a pending snapshot, its paths name every key that changed since the last
   sync, so a server can upload changed fields only. A value that never synced patches back to nothing, so its patch
   names every key.
@@ -198,12 +201,14 @@ Each method uses the database's own name for the same thing.
 
 ### What a stored value holds
 
-Each stored value is one row, with three columns that matter to a server:
+Each stored value is one row, with four columns that matter to a server:
 
 - **`value`** is the current JSON, the app's latest. It is empty for a removal waiting to be sent.
 - **`patch`** is the difference that takes `value` back to its **base**, the last JSON the service confirmed. A value
   with a patch is **pending**, and a value that never synced patches back to nothing.
 - **`tag`** is the service's version of that base, such as an eTag or `CKRecord` system fields.
+- **`modified`** is when `value` was last saved: by the app on this device, or as the service handed it back. A merge
+  that keeps the local change keeps the later of the two dates.
 
 ```text
 base (last synced) ──patch──▶ value (current)          tag: the service's version of the base
@@ -382,7 +387,8 @@ invisible to the app.
 - A snapshot without JSON is a removal.
 - JSON equal to the local value, such as our own upload coming back, ends the pending change without merging.
 - Otherwise the server's JSON becomes the base and local changes merge on top. Types and properties that conform to
-  `Mergeable` settle their own conflicts, and `mergeStrategy` settles the rest.
+  `Mergeable` settle their own conflicts, and the side modified later wins the rest, or the local change when either
+  `modified` is missing.
 - JSON that is not an object is dropped, but its tag is kept.
 
 ## Sending

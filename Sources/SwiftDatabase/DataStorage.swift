@@ -20,7 +20,7 @@ public import SwiftUI
 /// `insert(_:forKey:in:)` on a context, or `Batch.insert(_:forKey:in:)`.
 ///
 /// Like every value, it merges by key on its type's rules: two devices changing different properties keep both, and
-/// a property both changed goes to the server's `mergeStrategy`, `.ours` by default.
+/// a property both changed keeps the side modified later, or the local one when either date is missing.
 ///
 /// A view reading it refreshes when that value changes, here or anywhere it syncs, and for no other. The context is
 /// the one the nearest `database` modifier put in the environment. Without one, as in a preview without the modifier,

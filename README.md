@@ -88,8 +88,9 @@ switcher.
 
 | Guide | Covers |
 |---|---|
-| [Setting up a database](Documentation/Setup.md) | Opening the database, choosing a server, starting to sync, moving from local to a server, zones, and how changes merge. |
+| [Setting up a database](Documentation/Setup.md) | Opening the database, choosing a server, starting to sync, moving from local to a server, and zones. |
 | [Modeling data](Documentation/Models.md) | Why structs, what a type can hold, ids, versions, custom merges, `@Asset`, `@Transient`, `@Indexed`, references and relationships. |
+| [How changes merge](Documentation/Merging.md) | Server and draft three-way merges, what each kind of property does by default, and `Mergeable`. |
 | [Working with a context](Documentation/Context.md) | Editing, saving, queries, deletes, undo, autosave, following changes, and writing from the background. |
 | [Building views](Documentation/SwiftUI.md) | `@Records`, `@Referenced` and `@DataStorage`, editors with Cancel, detail views, previews, and how views stay current. |
 | [Building a server](Documentation/Servers.md) | The `SyncableServer` protocol, the session, tokens, zones, references, validating the round trip, and what needs special care. |

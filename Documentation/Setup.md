@@ -236,49 +236,16 @@ Zones follow three rules:
 
 ## Understand how changes merge
 
-Each stored value keeps three things: its current JSON, the **base** it changed from, which is the last version the
-server confirmed, and the server's **tag** for that base. Because the base is kept, a merge always knows what each side
-changed, as `git` does.
+Each stored value keeps the **base** it changed from, the last version the server confirmed, so every merge knows what
+each side changed, as `git` does. A merge goes property by property: changes to different properties combine, and only
+a property both sides changed needs a rule.
 
-Merges happen in three places:
+Two kinds of merge use that base. A **server merge** settles a local change against another device's, and where both
+changed one property, the one saved later wins, or the local one when the server keeps no dates. A **draft merge**
+settles an unsaved edit against a save made elsewhere while the context held it, and the draft always wins.
 
-- **When the server sends a value** that also has unsent local changes, the server's version becomes the new base, and
-  the local changes merge on top.
-- **When a context saves**, each draft merges onto whatever was saved since the draft opened, such as a value that
-  synced while the user typed. The draft wins where both changed one key.
-- **While a context holds drafts**, a value saved elsewhere is merged into each draft at once, so an untouched draft
-  shows the new value and an edited one keeps its edit.
-
-A merge goes key by key, at every depth:
-
-| Both sides changed | The merge |
-|---|---|
-| Different keys, such as `title` here and `isArchived` there | Keeps both changes. |
-| One key, of a type that conforms to `Mergeable` | Merges it by the type's own rules, such as a counter that adds both increments. |
-| An array of `Identifiable` elements | Merges element by element, matched by `id`. |
-| A dictionary | Merges value by value, matched by key. |
-| One key, any other way | Keeps the side the server's `mergeStrategy` names. |
-| A value, which one side deleted | Deletes it. A deletion wins over an edit from either side. |
-
-`mergeStrategy` is `.ours` unless the server says otherwise: the device that has not yet sent its change keeps it and
-sends it, so the device that syncs last wins. `.theirs` keeps the server's version, so the change that reached the
-server first wins.
-
-> [!NOTE]
-> The one exception to "a deletion wins" is an edit still unsaved in a context. When another device deletes a value
-> that a context holds a draft of, the draft is kept, and saving it brings the value back as new.
-
-A type, or a type used by one of its properties, takes its own rules by conforming to `Mergeable`, as
-[Merge a property your own way](Models.md#merge-a-property-your-own-way) shows. A type that declares nothing merges
-key by key as above.
-
-A merge never throws. What it cannot settle, it handles and logs:
-
-- A key the registered type cannot read, such as another app version's change of type or an enum case this version
-  does not know, keeps the server's value, so an app never uploads its own shape over another version's data.
-- A top-level key the registered type does not declare, such as a newer version's property, is kept when the app saves
-  the value, so an older version never removes a newer version's data.
-- A body that is not a JSON object is ignored.
+[How changes merge](Merging.md) explains both, shows what each kind of property does by default, and covers
+`Mergeable` for types that know better.
 
 ## Keep older and newer versions working together
 

@@ -24,15 +24,6 @@ private struct Draft: Codable, Identifiable {
     var subtitle: String?
 }
 
-/// A server whose conflicts keep its own side.
-private struct TheirsServer: SyncableServer {
-    typealias Zone = String?
-    typealias Tag = String
-    static let defaultZone: String? = nil
-
-    var mergeStrategy: KeepMerge<JSONRepresentation> { .theirs }
-}
-
 /// Every server body that is not a JSON object.
 private let notObjects = ["", "not json", "{", "null", "[]", #"[{"id":"1"}]"#, #""text""#, "5", "true"]
 
@@ -75,18 +66,52 @@ struct SaveTests {
         #expect(try synced(row) == json(#"{"id":"1","title":"A","body":"y"}"#))
     }
 
-    @Test func conflictsKeepTheMergeStrategySide() throws {
-        let database = try TaggedDatabase(for: [], file: nil)
-        try database.seed(synced: #"{"id":"1","title":"A"}"#, local: #"{"id":"1","title":"Ours"}"#)
-        try database.save(server: [server(#"{"id":"1","title":"Theirs"}"#, tag: tag)])
-        #expect(try database.row("1").value == json(#"{"id":"1","title":"Ours"}"#))
+    @Test func conflictsKeepTheLocalChangeWithoutBothDates() throws {
+        let earlier = Date(timeIntervalSince1970: 1_000), later = Date(timeIntervalSince1970: 2_000)
+        for (oursModified, theirsModified) in [(nil, nil), (earlier, nil), (nil, later), (later, later)] as [(Date?, Date?)] {
+            let database = try TaggedDatabase(for: [], file: nil)
+            try database.seed(synced: #"{"id":"1","title":"A"}"#, local: #"{"id":"1","title":"Ours"}"#, modified: oursModified)
+            try database.save(server: [server(#"{"id":"1","title":"Theirs"}"#, tag: tag, modified: theirsModified)])
+            #expect(try database.row("1").value == json(#"{"id":"1","title":"Ours"}"#))
+        }
+    }
 
-        let theirs = try Database(for: [], server: TheirsServer(), file: nil)
-        try theirs.seed(synced: #"{"id":"2","title":"A"}"#, local: #"{"id":"2","title":"Ours"}"#)
-        try theirs.save(server: [server(#"{"id":"2","title":"Theirs"}"#, tag: tag)])
-        let row = try theirs.row("2")
-        #expect(row.value == json(#"{"id":"2","title":"Theirs"}"#))
+    @Test func conflictsKeepTheSideModifiedLater() throws {
+        let earlier = Date(timeIntervalSince1970: 1_000), later = Date(timeIntervalSince1970: 2_000)
+        // The server's change is later: it wins the title, and the local body, which no one fought over, stays pending
+        // with the later date, so a third device's change made in between loses to it too.
+        let database = try TaggedDatabase(for: [], file: nil)
+        try database.seed(synced: #"{"id":"1","title":"A","body":"x"}"#, local: #"{"id":"1","title":"Ours","body":"y"}"#, modified: earlier)
+        try database.save(server: [server(#"{"id":"1","title":"Theirs","body":"x"}"#, tag: tag, modified: later)])
+        var row = try database.row("1")
+        #expect(row.value == json(#"{"id":"1","title":"Theirs","body":"y"}"#))
+        #expect(try database.modified("1") == later)
+        #expect(row.patch != nil)
+
+        // The local change is later: it wins.
+        try database.seed(synced: #"{"id":"2","title":"A"}"#, local: #"{"id":"2","title":"Ours"}"#, modified: later)
+        try database.save(server: [server(#"{"id":"2","title":"Theirs"}"#, tag: tag, modified: earlier)])
+        row = try database.row("2")
+        #expect(row.value == json(#"{"id":"2","title":"Ours"}"#))
+
+        // Every conflict went to the server's side, so nothing is left to send, and the row takes its date.
+        try database.seed(synced: #"{"id":"3","title":"A"}"#, local: #"{"id":"3","title":"Ours"}"#, modified: earlier)
+        try database.save(server: [server(#"{"id":"3","title":"Theirs"}"#, tag: tag, modified: later)])
+        row = try database.row("3")
         #expect(row.patch == nil)
+        #expect(try database.modified("3") == later)
+    }
+
+    @Test func appSavesRecordWhenTheValueWasModified() throws {
+        let database = try TaggedDatabase(for: [Draft.self], file: nil)
+        let before = Date.now
+        try database.transaction { batch in batch.insert(Draft(id: "1", title: "A")) }
+        let modified = try #require(try database.pending().first?.modified)
+        #expect(modified >= before.addingTimeInterval(-0.001) && modified <= .now.addingTimeInterval(0.001))
+
+        // Our own upload coming back without a date keeps ours.
+        try database.save(server: [server(#"{"id":"1","title":"A"}"#, type: "Draft", tag: tag)])
+        #expect(try database.modified("1") == modified)
     }
 
     @Test func registeredTypesMergeByTheirMergeableRules() throws {

@@ -272,21 +272,29 @@ extension Database {
             log("unregistered item saved", for: row.id)
         }
 
-        var value = theirs, patch: JSONDifference? = nil
+        var value = theirs, patch: JSONDifference? = nil, modified: Date? = row.modified
         if let stored = try connection.stored(key), stored.patch != nil {
             if stored.value == nil {
                 // A local removal stands, and still reverts to the server's latest value.
                 value = .null
                 patch = theirs.difference(from: .null)
+                modified = stored.modified
             } else if stored.current == theirs {
                 // The server already has our value, usually our own upload coming back. Merging it would apply our
                 // changes twice, such as a sum counting our increment again.
+                modified = row.modified ?? stored.modified
             } else if var ours = stored.current, var base = stored.synced {
                 // The server's keys this app cannot read are the same on every side, so they stay as it sent them.
                 ours = ours.replacing(incompatible, from: theirs)
                 base = base.replacing(incompatible, from: theirs)
                 var strategy = merges[row.id.type] ?? DefaultMerge<JSONRepresentation>(using: nil)
-                strategy.favoring = server.mergeStrategy
+                // Where both changed a key, the later modification wins, and the local change wins without both dates
+                // or with equal ones, as a draft does.
+                if let theirsModified = row.modified, let oursModified = stored.modified, theirsModified > oursModified {
+                    strategy.favoring = .theirs
+                } else {
+                    strategy.favoring = .ours
+                }
                 // A value created locally and never synced has no common ancestor.
                 // With a side, the strategy settles every conflict, so keeping ours is only a guard.
                 // Assets merge by their files, so each side names its file by URL, and a merged file is adopted.
@@ -298,11 +306,14 @@ extension Database {
                     .map { adoptingAssets(in: $0, type: type) } ?? ours
                 value = merged
                 patch = theirs.difference(from: merged)
+                // A merged value still pending holds both sides' changes, so it was modified as late as either. Sent
+                // with that date, it is not mistaken for an older change on a third device.
+                if patch != nil { modified = [stored.modified, row.modified].compactMap(\.self).max() }
             } else {
                 log("unreadable local changes, kept server", for: row.id)
             }
         }
-        try connection.replace(key, tag: row.storedTag, value: value.storedText, patch: patch?.text)
+        try connection.replace(key, tag: row.storedTag, value: value.storedText, patch: patch?.text, modified: modified)
     }
 
     /// Every change the server has not confirmed, as it is sent: a row with the JSON of each pending value, and
@@ -324,7 +335,7 @@ extension Database {
 
     /// Each stored row matching `condition`, in identifier order, with its stored tag and patch.
     func rows(where condition: String, _ arguments: [(any Sendable)?] = []) throws(Error) -> [Snapshot] {
-        let rows = try execute(#"SELECT id, value, tag, error, patch FROM "values" WHERE \#(condition) ORDER BY id"#, arguments)
+        let rows = try execute(#"SELECT id, value, tag, error, patch, modified FROM "values" WHERE \#(condition) ORDER BY id"#, arguments)
         return rows.compactMap { columns -> Snapshot? in
             guard let key = columns[0] as? String else { return nil }
             guard let id = Snapshot.ID(text: key) else {
@@ -344,7 +355,7 @@ extension Database {
                     return nil
                 }
             }
-            var row = Snapshot(id: id, json: json, tag: tag, failure: failure)
+            var row = Snapshot(id: id, json: json, tag: tag, modified: Date(stored: columns[5]), failure: failure)
             row.patch = (columns[4] as? String).flatMap(JSONDifference.init(text:))
             return row
         }
@@ -371,7 +382,7 @@ extension Database {
         }
         guard let stored = try connection.stored(key) else {
             // A value removed here before the server had it: the server's copy must be removed next.
-            if base != .null { try connection.replace(key, tag: row.storedTag, value: nil, patch: base.difference(from: .null).text) }
+            if base != .null { try connection.replace(key, tag: row.storedTag, value: nil, patch: base.difference(from: .null).text, modified: row.modified) }
             return true
         }
         guard let current = stored.current else {
@@ -379,7 +390,7 @@ extension Database {
             if base == .null {
                 try connection.delete(key)
             } else {
-                try connection.replace(key, tag: row.storedTag, value: base.storedText, patch: nil)
+                try connection.replace(key, tag: row.storedTag, value: base.storedText, patch: nil, modified: row.modified)
             }
             ids.insert(row.id)
             return true
@@ -389,12 +400,12 @@ extension Database {
             if base == .null {
                 try connection.delete(key)
             } else {
-                try connection.replace(key, tag: row.storedTag, value: stored.value, patch: nil)
+                try connection.replace(key, tag: row.storedTag, value: stored.value, patch: nil, modified: stored.modified)
             }
             return true
         }
         // Pending against the new base. With no base, the server has no record, so no tag applies.
-        try connection.replace(key, tag: base == .null ? nil : row.storedTag, value: stored.value, patch: base.difference(from: current).text)
+        try connection.replace(key, tag: base == .null ? nil : row.storedTag, value: stored.value, patch: base.difference(from: current).text, modified: stored.modified)
         return true
     }
 
@@ -402,7 +413,7 @@ extension Database {
     /// new, and each local removal or unreadable value among them is deleted, since the server has nothing left for
     /// it, adding those to `ids`.
     private func rebase(where condition: String, _ arguments: [(any Sendable)?], in connection: borrowing Connection, changing ids: inout Set<Snapshot.ID>) throws(Error) {
-        for columns in try connection.execute(#"SELECT id, value FROM "values" WHERE "# + condition, arguments) {
+        for columns in try connection.execute(#"SELECT id, value, modified FROM "values" WHERE "# + condition, arguments) {
             guard let key = columns[0] as? String else { continue }
             let value = columns[1] as? String
             guard let current = Stored(value: value, patch: nil).current, current != .null else {
@@ -411,7 +422,7 @@ extension Database {
                 if let id = Snapshot.ID(text: key) { ids.insert(id) }
                 continue
             }
-            try connection.replace(key, tag: nil, value: value, patch: JSONRepresentation.null.difference(from: current).text)
+            try connection.replace(key, tag: nil, value: value, patch: JSONRepresentation.null.difference(from: current).text, modified: Date(stored: columns[2]))
         }
     }
 
@@ -432,7 +443,8 @@ extension Database {
         if synced == .null {
             try connection.delete(key)
         } else {
-            try connection.update(key, value: synced.storedText, patch: nil)
+            // The base's own date is not kept, so the reverted value has none.
+            try connection.update(key, value: synced.storedText, patch: nil, modified: nil)
         }
         return true
     }
@@ -465,7 +477,8 @@ extension Database.Session {
         /// changes are merged on top, which may change `value`. A snapshot without JSON is a removal, as `delete(id:)`.
         ///
         /// Each type and property that conforms to `Mergeable` settles its own conflicts, and every remaining conflict
-        /// keeps the server's `mergeStrategy` side. A local removal stands against a server edit. JSON equal to
+        /// keeps the side modified later, by `snapshot.modified` and the date of the local change, or the local change
+        /// when either date is missing. A local removal stands against a server edit. JSON equal to
         /// `value`, such as our own upload coming back, ends the pending change without merging. A key the registered
         /// type cannot read, such as another version's change of type, keeps the server's value, and the rest merges.
         /// JSON that is not an object is dropped, but its tag is kept.

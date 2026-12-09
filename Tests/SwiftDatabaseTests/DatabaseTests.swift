@@ -108,10 +108,23 @@ struct DatabaseTests {
 
     @Test func createsTheValuesTableAndItsIndexes() throws {
         let database = try LocalDatabase(for: [], file: nil)
-        #expect(try database.text(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#) == [["id"], ["value"], ["patch"], ["tag"], ["error"]])
+        #expect(try database.text(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#) == [["id"], ["value"], ["patch"], ["tag"], ["error"], ["modified"]])
         #expect(try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'values' AND sql IS NOT NULL ORDER BY name"#)
             == [["values_pending"], ["values_type"], ["values_zone_type"]])
         #expect(try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'view'"#) == [["references"]])
+    }
+
+    @Test func aFileMadeBeforeTheModifiedColumnGainsIt() throws {
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".sqlite")
+        defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(at: URL(filePath: file.path + suffix)) } }
+        do {
+            let older = try LocalDatabase(for: [], file: file)
+            try older.execute(#"ALTER TABLE "values" DROP COLUMN modified"#)
+            try older.execute(#"INSERT INTO "values" (id, value) VALUES ('{"id":"1","type":"Note"}', '{"id":"1"}')"#)
+        }
+        let database = try LocalDatabase(for: [], file: file)
+        #expect(try database.text(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#).last == ["modified"])
+        #expect(try database.text(#"SELECT value, modified FROM "values""#) == [[#"{"id":"1"}"#, nil]])
     }
 
     @Test func queriesByTypeAndZoneUseTheirIndexes() throws {
