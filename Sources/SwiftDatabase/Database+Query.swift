@@ -84,7 +84,7 @@ extension Database {
     /// accepts, binding its constants onto `arguments`.
     ///
     /// - Throws: `.unsupportedPredicate` when SQLite cannot run part of `predicate`.
-    private func condition<T: Decodable>(
+    func condition<T: Decodable>(
         of name: String, where predicate: Predicate<T>?, excluding excluded: Set<Snapshot.ID>, in zone: Server.Zone, arguments: inout [(any Sendable)?]
     ) throws(Error) -> String {
         let (zoneCondition, zoneArguments) = Self.condition(for: zone)
@@ -105,7 +105,14 @@ extension Database {
     /// saved reference touching it, and its id. Empty for a type without any.
     func referenceInfo(for id: Snapshot.ID) throws(Error) -> [CodingUserInfoKey: any Sendable] {
         guard schemas[id.type]?.referenceNames.isEmpty == false else { return [:] }
-        return [.references: try references(of: id), .holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
+        return try connection.withLock { (connection) throws(Error) in try referenceInfo(for: id, in: connection) }
+    }
+
+    /// What decoding the value `id` needs in `userInfo`, as `referenceInfo(for:)` describes, through `connection`, such
+    /// as inside a write.
+    func referenceInfo(for id: Snapshot.ID, in connection: borrowing Connection) throws(Error) -> [CodingUserInfoKey: any Sendable] {
+        guard schemas[id.type]?.referenceNames.isEmpty == false else { return [:] }
+        return [.references: try references(of: id, in: connection), .holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
     }
 
     /// Every saved reference touching the value `id`, through any of its `@Reference` and `@References` properties or
