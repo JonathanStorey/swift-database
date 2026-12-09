@@ -492,17 +492,11 @@ struct SaveTests {
 
     // MARK: Bad app data and older apps
 
-    @Test func appChangesThatAreNotObjectsThrowAndChangeNothing() throws {
-        let database = try TaggedDatabase(for: [Note.self], file: nil)
-        try database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: tag)])
-        for text in notObjects {
-            let error = #expect(throws: DatabaseError.self, "\(text)") {
-                try database.apply([.row(serverRow("1", type: "Note", json: Data(text.utf8), tag: nil))])
-            }
-            #expect(error?.schemaMessage == "Note does not encode as a JSON object, so no value of it can be stored.")
+    @Test func appChangesThatAreNotObjectsStopTheApp() async {
+        await #expect(processExitsWith: .failure) {
+            let database = try TaggedDatabase(for: [Note.self], file: nil)
+            try database.apply([.row(serverRow("1", type: "Note", json: Data("[]".utf8), tag: nil))])
         }
-        let row = try database.row("1")
-        #expect(row.value == json(#"{"id":"1","title":"A"}"#) && row.patch == nil)
     }
 
     @Test func appSavesAreIdempotent() throws {
@@ -544,19 +538,16 @@ struct SaveTests {
         #expect(try database.pending().count == 1)
     }
 
-    @Test func appInsertsOfAnUnregisteredTypeThrowAndChangeNothing() throws {
+    @Test func appInsertsOfAnUnregisteredTypeStopTheApp() async {
+        await #expect(processExitsWith: .failure) {
+            let database = try TaggedDatabase(for: [], file: nil)
+            try database.transaction { $0.insert(Note(id: "1", title: "B")) }
+        }
+    }
+
+    @Test func appDeletesOfAnUnregisteredTypeStillApply() throws {
         let database = try TaggedDatabase(for: [], file: nil)
         try database.save(server: [server(#"{"id":"1","title":"A","color":"red"}"#, tag: tag)])
-        let error = #expect(throws: DatabaseError.self) {
-            try database.transaction { batch in
-                batch.insert(Note(id: "2", title: "C"))
-                batch.insert(Note(id: "1", title: "B"))
-            }
-        }
-        #expect(error?.schemaMessage == "Note is not registered, so no value of it can be stored. Add it to Database(for:).")
-        #expect(try database.row("1").value == json(#"{"id":"1","title":"A","color":"red"}"#))
-        #expect(try database.ids().count == 1, "The whole transaction rolls back.")
-        // Deleting one by id is harmless, so it still applies.
         try database.transaction { $0.delete(Note.self, id: "1") }
         #expect(try database.row("1").value == nil)
     }

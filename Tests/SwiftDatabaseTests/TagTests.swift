@@ -82,13 +82,13 @@ struct TagTests {
         let context = Database<VersionedServer>.Context(database)
         try session.transaction { $0.merge(snapshot: fetched("A", tag: first)) }
         #expect(try !context.isPending(note), "As the server sent it.")
-        try context.insert(Note(id: "1", title: "B"))
+        context.insert(Note(id: "1", title: "B"))
         #expect(try context.isPending(note), "A draft.")
         context.rollback()
         #expect(try !context.isPending(note), "Rolled back.")
-        try context.insert(Note(id: "1", title: "A"))
+        context.insert(Note(id: "1", title: "A"))
         #expect(try !context.isPending(note), "A draft that changes nothing.")
-        try context.insert(Note(id: "1", title: "B"))
+        context.insert(Note(id: "1", title: "B"))
         try context.save()
         #expect(try context.isPending(note), "Saved, not yet sent.")
         let sent: Snapshot = try #require(try session.pending().first)
@@ -109,13 +109,13 @@ struct TagTests {
         } onChange: {
             changed.withLock { $0 = true }
         }
-        try context.insert(Note(id: "1", title: "B"))
+        context.insert(Note(id: "1", title: "B"))
         #expect(changed.withLock { $0 }, "An edit.")
     }
 
     @Test func aValueOfAServerThatNeverSyncsIsAlwaysPending() throws {
         let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
-        try context.insert(note)
+        context.insert(note)
         try context.save()
         #expect(try context.isPending(note))
         #expect(try context.tag(of: note) == nil)

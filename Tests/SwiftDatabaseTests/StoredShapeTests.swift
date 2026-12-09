@@ -61,7 +61,7 @@ struct StoredShapeTests {
         var ours: Drawing = drawing
         ours.shape = .square(side: 5)
         ours.layers[3] = "Top"
-        try context.insert(ours)
+        context.insert(ours)
 
         // The database changes keys under the context, which keeps its own where both changed one, such as the shape,
         // which conflicts whole.

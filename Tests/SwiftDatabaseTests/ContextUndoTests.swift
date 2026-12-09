@@ -29,8 +29,8 @@ struct ContextUndoTests {
 
     @Test func undoPutsBackAnEditAndRedoMakesItAgain() throws {
         let context = try context(for: [Card.self])
-        try step(context) { try context.insert(Card(id: "c1", title: "A", body: "1")) }
-        try step(context) { try context.insert(Card(id: "c1", title: "B", body: "1")) }
+        step(context) { context.insert(Card(id: "c1", title: "A", body: "1")) }
+        step(context) { context.insert(Card(id: "c1", title: "B", body: "1")) }
         context.undoManager?.undo()
         #expect(try context.fetch(Card.self, id: "c1")?.title == "A")
         context.undoManager?.undo()
@@ -59,7 +59,7 @@ struct ContextUndoTests {
     @Test func oneUndoBringsBackADeletedZone() throws {
         let context = try context(for: [Note.self, Tag.self, Folder.self])
         try step(context) {
-            try context.insert(Note(id: "n1"), in: "work")
+            context.insert(Note(id: "n1"), in: "work")
             try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
         }
         try context.save()
@@ -73,7 +73,7 @@ struct ContextUndoTests {
     @Test func undoAfterASaveKeepsWhatWasSavedSince() throws {
         let context = try context(for: [Card.self])
         try context.database.transaction { $0.insert(Card(id: "c1", title: "A", body: "1")) }
-        try step(context) { try context.insert(Card(id: "c1", title: "Ours", body: "1")) }
+        step(context) { context.insert(Card(id: "c1", title: "Ours", body: "1")) }
         try context.save()
         try context.database.transaction { $0.insert(Card(id: "c1", title: "Ours", body: "Theirs")) }
         context.undoManager?.undo()
@@ -85,7 +85,7 @@ struct ContextUndoTests {
 
     @Test func rollbackForgetsWhatItCouldUndo() throws {
         let context = try context(for: [Card.self])
-        try step(context) { try context.insert(Card(id: "c1", title: "A", body: "1")) }
+        step(context) { context.insert(Card(id: "c1", title: "A", body: "1")) }
         #expect(context.undoManager?.canUndo == true)
         context.rollback()
         #expect(context.undoManager?.canUndo == false)
@@ -97,12 +97,12 @@ struct ContextUndoTests {
         do {
             let context = LocalDatabase.Context(try LocalDatabase(for: [Card.self], file: nil))
             context.undoManager = manager
-            try step(context) { try context.insert(Card(id: "c1", title: "A", body: "1")) }
+            step(context) { context.insert(Card(id: "c1", title: "A", body: "1")) }
             #expect(manager.canUndo)
             context.undoManager = UndoManager()
             #expect(!manager.canUndo, "The old manager forgets this context.")
             context.undoManager = manager
-            try step(context) { try context.insert(Card(id: "c1", title: "B", body: "1")) }
+            step(context) { context.insert(Card(id: "c1", title: "B", body: "1")) }
             #expect(manager.canUndo)
         }
         #expect(!manager.canUndo, "A released context leaves nothing behind to undo.")
@@ -115,9 +115,9 @@ struct ContextUndoTests {
         let manager = UndoManager()
         context.undoManager = manager
         try context.database.transaction { $0.insert(Card(id: "c1", title: "A", body: "1")) }
-        try context.insert(Card(id: "c1", title: "A", body: "1"))
+        context.insert(Card(id: "c1", title: "A", body: "1"))
         #expect(manager.groupingLevel == 0, "Nothing was recorded.")
-        try context.insert(Card(id: "c1", title: "B", body: "1"))
+        context.insert(Card(id: "c1", title: "B", body: "1"))
         #expect(manager.groupingLevel == 1, "A change is.")
     }
 }

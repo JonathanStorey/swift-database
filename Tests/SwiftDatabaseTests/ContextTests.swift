@@ -20,7 +20,7 @@ struct ContextTests {
 
     @Test func aDraftIsReadBeforeTheDatabase() throws {
         let context = try context()
-        try context.insert(Note(id: "1", title: "A"))
+        context.insert(Note(id: "1", title: "A"))
         #expect(try context.fetch(Note.self, id: "1") == Note(id: "1", title: "A"))
         #expect(try context.database.fetch(Note.self, id: "1") == nil, "Nothing is written before save.")
         #expect(context.hasChanges)
@@ -30,38 +30,26 @@ struct ContextTests {
         #expect(try context.fetch(Note.self, id: "1") == Note(id: "1", title: "A"), "Read from the database once saved.")
     }
 
-    /// A value that encodes as a single string, which no stored value can be.
-    private struct Code: Codable, Identifiable {
-        var id: String
-        func encode(to encoder: any Encoder) throws {
-            var container = encoder.singleValueContainer()
-            try container.encode(id)
+    @Test func insertingATypeNotRegisteredStopsTheApp() async {
+        await #expect(processExitsWith: .failure) {
+            try await MainActor.run {
+                LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil)).insert(Code(id: "1"))
+            }
         }
     }
 
-    @Test func insertingATypeNotRegisteredThrows() throws {
-        let context = try context()
-        #expect(throws: DatabaseError.self) { try context.insert(Code(id: "1")) }
-        #expect(!context.hasChanges)
-        let error = #expect(throws: DatabaseError.self) {
-            try context.database.transaction { $0.insert(Code(id: "1")) }
+    @Test func insertingAValueThatIsNotAJSONObjectStopsTheApp() async {
+        await #expect(processExitsWith: .failure) {
+            try await MainActor.run {
+                LocalDatabase.Context(try LocalDatabase(for: [Note.self, Code.self], file: nil)).insert(Code(id: "1"))
+            }
         }
-        #expect(error?.schemaMessage?.contains("is not registered") == true, "\(String(describing: error))")
-    }
-
-    @Test func insertingAValueThatIsNotAJSONObjectThrows() throws {
-        let context = try context(for: [Note.self, Code.self])
-        let error = #expect(throws: DatabaseError.self) { try context.insert(Code(id: "1")) }
-        #expect(error?.schemaMessage?.contains("does not encode as a JSON object") == true, "\(String(describing: error))")
-        #expect(!context.hasChanges)
-        #expect(throws: DatabaseError.self) { try context.database.transaction { $0.insert(Code(id: "1")) } }
-        #expect(try context.database.text(#"SELECT count(*) FROM "values""#) == [["0"]])
     }
 
     @Test func insertingAgainReplacesTheDraft() throws {
         let context = try context()
-        try context.insert(Note(id: "1", title: "A"))
-        try context.insert(Note(id: "1", title: "B"))
+        context.insert(Note(id: "1", title: "A"))
+        context.insert(Note(id: "1", title: "B"))
         #expect(try context.fetch(Note.self, id: "1")?.title == "B")
         try context.save()
         #expect(try context.database.fetch(Note.self, id: "1")?.title == "B")
@@ -81,7 +69,7 @@ struct ContextTests {
         let context = try context()
         #expect(try context.delete(Note.self, id: "1") == nil)
         #expect(!context.hasChanges)
-        try context.insert(Note(id: "2", title: "New"))
+        context.insert(Note(id: "2", title: "New"))
         #expect(try context.delete(Note(id: "2", title: "New")) == Note(id: "2", title: "New"))
         #expect(!context.hasChanges, "A value inserted and deleted before saving was never there.")
     }
@@ -99,13 +87,13 @@ struct ContextTests {
     @Test func theMainContextIsMadeOnce() throws {
         let database = try LocalDatabase(for: [Note.self], file: nil)
         #expect(database.mainContext === database.mainContext)
-        try database.mainContext.insert(Note(id: "1", title: "A"))
+        database.mainContext.insert(Note(id: "1", title: "A"))
         #expect(database.mainContext.hasChanges)
     }
 
     @Test func everyCallWorksInTheZoneItNames() throws {
         let context = try context()
-        try context.insert(Note(id: "1", title: "Work"), in: "work")
+        context.insert(Note(id: "1", title: "Work"), in: "work")
         #expect(try context.fetch(Note.self, id: "1") == nil, "Not in the default zone.")
         #expect(try context.fetch(Note.self, id: "1", in: "work")?.title == "Work")
         #expect(try context.refresh(Note(id: "1", title: "Old"), in: "work")?.title == "Work")
@@ -118,8 +106,8 @@ struct ContextTests {
 
     @Test func eachZoneHasItsOwnDrafts() throws {
         let context = try context()
-        try context.insert(Note(id: "1", title: "Home"))
-        try context.insert(Note(id: "1", title: "Work"), in: "work")
+        context.insert(Note(id: "1", title: "Home"))
+        context.insert(Note(id: "1", title: "Work"), in: "work")
         #expect(try context.fetch(Note.self, id: "1", in: "work")?.title == "Work")
         #expect(try context.fetch(Note.self, in: "work").map(\.title) == ["Work"])
         #expect(try context.fetch(Note.self, id: "1")?.title == "Home", "Each zone keeps its own drafts.")
@@ -136,8 +124,8 @@ struct ContextTests {
         context.database.waitForObservers()
         let transactions = Mutex<[LocalDatabase.Transaction]>([])
         let observer = context.database.observe { transaction in transactions.withLock { $0.append(transaction) } }
-        try context.insert(Note(id: "1", title: "A"))
-        try context.insert(Note(id: "2", title: "B"))
+        context.insert(Note(id: "1", title: "A"))
+        context.insert(Note(id: "2", title: "B"))
         try context.delete(Note.self, id: "old")
         try context.save()
         context.database.waitForObservers()
@@ -155,7 +143,7 @@ struct ContextTests {
         let transactions = Mutex(0)
         let observer = context.database.observe { _ in transactions.withLock { $0 += 1 } }
         try context.save()
-        try context.insert(Note(id: "1", title: "A"))
+        context.insert(Note(id: "1", title: "A"))
         #expect(!context.hasChanges, "A value inserted as it was saved is no change.")
         try context.save()
         context.database.waitForObservers()
@@ -167,8 +155,8 @@ struct ContextTests {
     @Test func aFailedSaveKeepsEveryDraft() throws {
         let context = try context()
         try context.database.execute(#"CREATE TEMP TRIGGER refuse BEFORE INSERT ON "values" BEGIN SELECT RAISE(ABORT, 'refused'); END"#)
-        try context.insert(Note(id: "1", title: "A"))
-        try context.insert(Note(id: "2", title: "B"))
+        context.insert(Note(id: "1", title: "A"))
+        context.insert(Note(id: "2", title: "B"))
         #expect(throws: DatabaseError.self) { try context.save() }
         #expect(try context.database.ids().isEmpty, "All or nothing.")
         #expect(context.hasChanges)
@@ -181,8 +169,8 @@ struct ContextTests {
     @Test func rollbackDiscardsEveryDraft() throws {
         let context = try context()
         try context.database.transaction { $0.insert(Note(id: "1", title: "A")) }
-        try context.insert(Note(id: "1", title: "Edited"))
-        try context.insert(Note(id: "2", title: "New"))
+        context.insert(Note(id: "1", title: "Edited"))
+        context.insert(Note(id: "2", title: "New"))
         context.rollback()
         #expect(!context.hasChanges)
         #expect(try context.fetch(Note.self, id: "1")?.title == "A")
@@ -192,7 +180,7 @@ struct ContextTests {
     @Test func aSaveKeepsAChangeSavedSinceTheDraftOpened() throws {
         let context = try context(for: [Card.self])
         try context.database.transaction { $0.insert(Card(id: "c1", title: "A", body: "B")) }
-        try context.insert(Card(id: "c1", title: "Ours", body: "B"))
+        context.insert(Card(id: "c1", title: "Ours", body: "B"))
         try context.database.transaction { $0.insert(Card(id: "c1", title: "A", body: "Theirs")) }
         try context.save()
         #expect(try context.database.fetch(Card.self, id: "c1") == Card(id: "c1", title: "Ours", body: "Theirs"))
@@ -202,10 +190,10 @@ struct ContextTests {
         let context = LocalDatabase.Context(try ReferenceReadTests().database())
         let note = try #require(try context.fetch(ReferenceReadTests.Note.self, id: "n1"))
         #expect(note.tags.ids == [1, 2])
-        try context.insert(note)
+        context.insert(note)
         #expect(try context.fetch(ReferenceReadTests.Note.self, id: "n1").map { $0.tags.ids } == [1, 2], "Read from the draft.")
         #expect(try context.fetch(ReferenceReadTests.Note.self, id: "n1")?.folder.id == "f1")
-        try context.insert(ReferenceReadTests.Note(id: "n3"))
+        context.insert(ReferenceReadTests.Note(id: "n3"))
         #expect(try context.fetch(ReferenceReadTests.Note.self, id: "n3")?.tags.isEmpty == true)
     }
 
@@ -217,7 +205,7 @@ struct ContextTests {
         } onChange: {
             changed.withLock { $0 = true }
         }
-        try context.insert(Note(id: "1", title: "A"))
+        context.insert(Note(id: "1", title: "A"))
         let didChange: Bool = changed.withLock { $0 }
         #expect(didChange)
     }
@@ -265,7 +253,7 @@ struct ContextReferenceTests {
     @Test func aReferenceFetchesItsTargetsFromItsOwnZone() throws {
         let context = try context(for: [Note.self, Tag.self, Folder.self])
         // A value made in code is related in the zone this context inserted it in.
-        try context.insert(Folder(id: "f1"), in: "work")
+        context.insert(Folder(id: "f1"), in: "work")
         try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
         try context.insert(Tag(id: 2), into: Note(id: "n1"), at: \.tags)
         try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
@@ -608,7 +596,7 @@ struct ContextDeleteRuleTests {
         try context.insert(Note(id: "n2"), into: Folder(id: "f2"), at: \.notes)
         try context.insert(Note(id: "n3"), into: Folder(id: "f3"), at: \.notes)
         try context.save()
-        try context.insert(Folder(id: "f4"))
+        context.insert(Folder(id: "f4"))
         let deleted: [Folder] = try context.delete(Folder.self, where: #Predicate { $0.id != "f2" })
         #expect(deleted.map(\.id) == ["f1", "f3", "f4"], "A value drafted here is deleted too.")
         #expect(try context.fetch(Folder.self).map(\.id) == ["f2"])
@@ -633,14 +621,14 @@ struct ContextDeleteRuleTests {
 
     @Test func deletingAZoneEmptiesItUntilRollbackOrSave() throws {
         let context = try context(for: [Note.self, Tag.self, Folder.self])
-        try context.insert(Note(id: "n1"), in: "work")
+        context.insert(Note(id: "n1"), in: "work")
         try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
         try context.save()
         try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
         try context.save()
-        try context.insert(Note(id: "n2"), in: "work")
+        context.insert(Note(id: "n2"), in: "work")
         try context.insert(Folder(id: "f1"), into: Note(id: "n2"), at: \.folder)
-        try context.insert(Folder(id: "f9"))
+        context.insert(Folder(id: "f9"))
 
         try context.delete(zone: "work")
         #expect(try context.fetch(Note.self, in: "work").isEmpty)
@@ -706,7 +694,7 @@ struct ContextFollowTests {
     @Test func refreshReturnsOnceTheContextFollowedEveryCommit() async throws {
         let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
         try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: nil)])
-        try context.insert(Note(id: "1", title: "A"))
+        context.insert(Note(id: "1", title: "A"))
         let changed = Mutex(false)
         withObservationTracking {
             _ = try? context.fetch(Note.self, id: "1")
@@ -725,7 +713,7 @@ struct ContextFollowTests {
         let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
         let note = Note(id: "1", title: "A")
         #expect(try context.refresh(note) == nil, "Never saved.")
-        try context.insert(Note(id: "1", title: "B"))
+        context.insert(Note(id: "1", title: "B"))
         #expect(try context.refresh(note)?.title == "B")
         try context.save()
         try context.delete(note)
@@ -737,7 +725,7 @@ struct ContextFollowTests {
     @Test func anUntouchedDraftTakesTheSavedValue() async throws {
         let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
         try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: nil)])
-        try context.insert(Note(id: "1", title: "A"))
+        context.insert(Note(id: "1", title: "A"))
         try await followed(context, reading: { _ = try? context.fetch(Note.self, id: "1") }) {
             try context.database.save(server: [server(#"{"id":"1","title":"B"}"#, tag: nil)])
         }
@@ -748,7 +736,7 @@ struct ContextFollowTests {
     @Test func aSaveBetweenAnEditAndItsSaveIsMerged() async throws {
         let context = LocalDatabase.Context(try LocalDatabase(for: [Card.self], file: nil))
         try context.database.save(server: [server(#"{"id":"c1","title":"A","body":"B"}"#, type: "Card", tag: nil)])
-        try context.insert(Card(id: "c1", title: "Ours", body: "B"))
+        context.insert(Card(id: "c1", title: "Ours", body: "B"))
         try await followed(context, reading: { _ = try? context.fetch(Card.self, id: "c1") }) {
             try context.database.save(server: [server(#"{"id":"c1","title":"A","body":"Theirs"}"#, type: "Card", tag: nil)])
         }
@@ -761,7 +749,7 @@ struct ContextFollowTests {
     @Test func anEditOfAValueDeletedElsewhereIsKept() async throws {
         let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
         try context.database.save(server: [server(#"{"id":"1","title":"A"}"#, tag: nil)])
-        try context.insert(Note(id: "1", title: "Edited"))
+        context.insert(Note(id: "1", title: "Edited"))
         try await followed(context, reading: { _ = try? context.fetch(Note.self, id: "1") }) {
             try context.database.save(server: [removal("1")])
         }
@@ -799,7 +787,7 @@ struct ContextFollowTests {
         do {
             let context = LocalDatabase.Context(database)
             released = context
-            try context.insert(Note(id: "1", title: "A"))
+            context.insert(Note(id: "1", title: "A"))
             try context.save()
         }
         for _ in 0..<100 { await Task.yield() }
@@ -843,10 +831,10 @@ struct ContextObservationTests {
     @Test func aValuesReaderHearsOnlyThatValue() throws {
         let context = try cards()
         let card: () -> Void = { _ = try? context.fetch(Card.self, id: "c1") }
-        #expect(try !tells(reading: card) { try context.insert(Card(id: "c2", title: "B", body: "edited")) }, "Another value.")
-        #expect(try !tells(reading: card) { try context.insert(Card(id: "c3", title: "C", body: "z")) }, "A new value.")
-        #expect(try !tells(reading: card) { try context.insert(Card(id: "c1", title: "A", body: "x")) }, "Inserted as it is.")
-        #expect(try tells(reading: card) { try context.insert(Card(id: "c1", title: "A", body: "edited")) })
+        #expect(!tells(reading: card) { context.insert(Card(id: "c2", title: "B", body: "edited")) }, "Another value.")
+        #expect(!tells(reading: card) { context.insert(Card(id: "c3", title: "C", body: "z")) }, "A new value.")
+        #expect(!tells(reading: card) { context.insert(Card(id: "c1", title: "A", body: "x")) }, "Inserted as it is.")
+        #expect(tells(reading: card) { context.insert(Card(id: "c1", title: "A", body: "edited")) })
         #expect(tells(reading: card) { _ = try? context.delete(Card.self, id: "c1") })
         #expect(tells(reading: card) { context.rollback() })
     }
@@ -854,37 +842,37 @@ struct ContextObservationTests {
     @Test func aListHearsValuesComingAndGoing() throws {
         let context = try cards()
         let list: () -> Void = { _ = try? context.fetch(Card.self, where: #Predicate { $0.title == "A" }) }
-        #expect(try tells(reading: list) { try context.insert(Card(id: "c3", title: "C", body: "z")) }, "Any new value, which it may hold.")
+        #expect(tells(reading: list) { context.insert(Card(id: "c3", title: "C", body: "z")) }, "Any new value, which it may hold.")
         #expect(tells(reading: list) { _ = try? context.delete(Card.self, id: "c2") }, "Any value gone, which it may have held.")
     }
 
     @Test func aListHearsEditsToThePropertiesItFiltersOn() throws {
         let context = try cards()
         let list: () -> Void = { _ = try? context.fetch(Card.self, where: #Predicate { $0.title == "A" }) }
-        #expect(try !tells(reading: list) { try context.insert(Card(id: "c2", title: "B", body: "edited")) }, "Neither its value nor its filter.")
-        #expect(try tells(reading: list) { try context.insert(Card(id: "c2", title: "A", body: "edited")) }, "Now one of its values.")
-        #expect(try tells(reading: list) { try context.insert(Card(id: "c1", title: "A", body: "edited")) }, "One of its values.")
+        #expect(!tells(reading: list) { context.insert(Card(id: "c2", title: "B", body: "edited")) }, "Neither its value nor its filter.")
+        #expect(tells(reading: list) { context.insert(Card(id: "c2", title: "A", body: "edited")) }, "Now one of its values.")
+        #expect(tells(reading: list) { context.insert(Card(id: "c1", title: "A", body: "edited")) }, "One of its values.")
     }
 
     @Test func aListHearsEditsToThePropertiesItSortsOn() throws {
         let context = try cards()
         let sorted: () -> Void = { _ = try? context.fetch(Card.self, where: #Predicate { $0.title == "A" }, sortBy: [SortDescriptor(\.body)]) }
-        #expect(try tells(reading: sorted) { try context.insert(Card(id: "c2", title: "B", body: "edited")) })
+        #expect(tells(reading: sorted) { context.insert(Card(id: "c2", title: "B", body: "edited")) })
         let computed: () -> Void = { _ = try? context.fetch(Card.self, where: #Predicate { $0.title == "A" }, sortBy: [SortDescriptor(\.bodyLength)]) }
-        #expect(try tells(reading: computed) { try context.insert(Card(id: "c2", title: "B", body: "again")) }, "A property it cannot name: every edit.")
+        #expect(tells(reading: computed) { context.insert(Card(id: "c2", title: "B", body: "again")) }, "A property it cannot name: every edit.")
     }
 
     @Test func aCountHearsWhatItsListWould() throws {
         let context = try cards()
         let count: () -> Void = { _ = try? context.count(Card.self, where: #Predicate { $0.title == "A" }) }
-        #expect(try !tells(reading: count) { try context.insert(Card(id: "c2", title: "B", body: "edited")) })
-        #expect(try tells(reading: count) { try context.insert(Card(id: "c2", title: "A", body: "edited")) })
+        #expect(!tells(reading: count) { context.insert(Card(id: "c2", title: "B", body: "edited")) })
+        #expect(tells(reading: count) { context.insert(Card(id: "c2", title: "A", body: "edited")) })
     }
 
     @Test func hasChangesHearsEachDraftAndSave() throws {
         let context = try cards()
         let unsaved: () -> Void = { _ = context.hasChanges }
-        #expect(try tells(reading: unsaved) { try context.insert(Card(id: "c1", title: "A", body: "edited")) })
+        #expect(tells(reading: unsaved) { context.insert(Card(id: "c1", title: "A", body: "edited")) })
         #expect(tells(reading: unsaved) { try? context.save() })
     }
 
@@ -899,10 +887,10 @@ struct ContextObservationTests {
             }.values.map(\.body)
         }
         #expect(try read() == ["x", "y"])
-        try context.insert(Card(id: "c2", title: "B", body: "edited"))
+        context.insert(Card(id: "c2", title: "B", body: "edited"))
         #expect(try read() == ["x", "edited"])
         #expect(fetches == 1, "Only the edited value was read again.")
-        try context.insert(Card(id: "c3", title: "C", body: "z"))
+        context.insert(Card(id: "c3", title: "C", body: "z"))
         #expect(try read() == ["x", "edited", "z"])
         #expect(fetches == 2, "A new value reads the list again.")
     }
@@ -930,7 +918,7 @@ struct ContextObservationTests {
         #expect(note.tags.map(\.id) == [1, 2])
         #expect((try context.fetch(note.tags[0]) as Tag?)?.id == 1, "Its own target, not the newest.")
         let first: () -> Void = { _ = try? context.fetch(note.tags[0]) as Tag? }
-        #expect(try !tells(reading: first) { try context.insert(Tag(id: 2)) }, "Another tag, unchanged.")
+        #expect(!tells(reading: first) { context.insert(Tag(id: 2)) }, "Another tag, unchanged.")
         #expect(tells(reading: first) { try? context.remove(Tag(id: 1), from: Note(id: "n1"), at: \.tags) })
         #expect(try context.fetch(note.tags[0]) as Tag? == nil, "Gone once its reference is.")
         #expect((try context.fetch(note.tags[1]) as Tag?)?.id == 2)
@@ -955,8 +943,8 @@ struct ContextQueryTests {
 
     @Test func draftsShowInQueries() throws {
         let context = try context()
-        try context.insert(Note(id: "10", title: "bb"))
-        try context.insert(Note(id: "4", title: "z"))
+        context.insert(Note(id: "10", title: "bb"))
+        context.insert(Note(id: "4", title: "z"))
         try context.delete(Note.self, id: "2")
         let sort = [SortDescriptor(\Note.title, comparator: .lexical)]
         #expect(try context.fetch(Note.self, sortBy: sort).map(\.title) == ["bb", "c", "d", "e", "f", "g", "h", "i", "z"])
@@ -968,8 +956,8 @@ struct ContextQueryTests {
 
     @Test func pagingMatchesSwiftOverTheDraftedValues() throws {
         let context = try context()
-        try context.insert(Note(id: "10", title: "a"))
-        try context.insert(Note(id: "5", title: "a"))
+        context.insert(Note(id: "10", title: "a"))
+        context.insert(Note(id: "5", title: "a"))
         try context.delete(Note.self, id: "8")
         let all: [Note] = try (1...10).compactMap { try context.fetch(Note.self, id: "\($0)") }
             .sorted { LocalDatabase.Snapshot.ID(Note.self, id: $0.id).text < LocalDatabase.Snapshot.ID(Note.self, id: $1.id).text }
@@ -1003,7 +991,7 @@ struct ContextQueryTests {
         } onChange: {
             changed.withLock { $0 = true }
         }
-        try context.insert(Note(id: "4", title: "y"))
+        context.insert(Note(id: "4", title: "y"))
         let didChange: Bool = changed.withLock { $0 }
         #expect(didChange)
     }
@@ -1032,7 +1020,7 @@ struct ContextAutosaveTests {
 
     @Test func whenIdleSavesAfterAPause() async throws {
         let context = try context(autosave: .whenIdle(for: .milliseconds(50)))
-        try context.insert(Note(id: "1", title: "A"))
+        context.insert(Note(id: "1", title: "A"))
         #expect(try context.database.ids().isEmpty, "Nothing is written before the pause.")
         try await saved(context)
         #expect(!context.hasChanges)
@@ -1043,9 +1031,9 @@ struct ContextAutosaveTests {
         let context = try context(autosave: .whenIdle(for: .milliseconds(500)))
         let transactions = Mutex(0)
         let observer = context.database.observe { _ in transactions.withLock { $0 += 1 } }
-        try context.insert(Note(id: "1", title: "A"))
+        context.insert(Note(id: "1", title: "A"))
         try await Task.sleep(for: .milliseconds(100))
-        try context.insert(Note(id: "2", title: "B"))
+        context.insert(Note(id: "2", title: "B"))
         try await saved(context)
         context.database.waitForObservers()
         let count: Int = transactions.withLock { $0 }
@@ -1056,7 +1044,7 @@ struct ContextAutosaveTests {
 
     @Test func turningAutosaveOffCancelsAPendingSave() async throws {
         let context = try context(autosave: .whenIdle(for: .milliseconds(50)))
-        try context.insert(Note(id: "1", title: "A"))
+        context.insert(Note(id: "1", title: "A"))
         context.autosave = nil
         try await Task.sleep(for: .milliseconds(200))
         #expect(try context.database.ids().isEmpty)
@@ -1066,12 +1054,12 @@ struct ContextAutosaveTests {
     @Test func aFailedAutosaveKeepsEveryDraftAndTriesAgain() async throws {
         let context = try context(autosave: .whenIdle(for: .milliseconds(20)))
         try context.database.execute(#"CREATE TEMP TRIGGER refuse BEFORE INSERT ON "values" BEGIN SELECT RAISE(ABORT, 'refused'); END"#)
-        try context.insert(Note(id: "1", title: "A"))
+        context.insert(Note(id: "1", title: "A"))
         try await Task.sleep(for: .milliseconds(200))
         #expect(context.hasChanges)
         #expect(try context.database.ids().isEmpty)
         try context.database.execute("DROP TRIGGER refuse")
-        try context.insert(Note(id: "2", title: "B"))
+        context.insert(Note(id: "2", title: "B"))
         try await saved(context)
         #expect(try context.database.ids().count == 2, "The next autosave saved both.")
     }
@@ -1082,7 +1070,7 @@ struct ContextAutosaveTests {
         let inactive = try context(autosave: .whenInactive)
         let manual = try context(autosave: nil)
         for context in [waiting, inactive, manual] {
-            try context.insert(Note(id: "1", title: "A"))
+            context.insert(Note(id: "1", title: "A"))
         }
         NotificationCenter.default.post(name: NSApplication.willResignActiveNotification, object: nil)
         try await saved(waiting)
@@ -1092,4 +1080,13 @@ struct ContextAutosaveTests {
         #expect(manual.hasChanges, "Saves only when the app calls save().")
     }
     #endif
+}
+
+/// A value that encodes as a single string, which no stored value can be.
+private struct Code: Codable, Identifiable {
+    var id: String
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(id)
+    }
 }

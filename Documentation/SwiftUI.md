@@ -195,7 +195,7 @@ struct NoteEditor: View {
     var body: some View {
         Form { TextField("Title", text: $note.title) }
             .toolbar {
-                Button("Save") { try? context.insert(note); dismiss() }
+                Button("Save") { context.insert(note); dismiss() }
                 Button("Cancel", role: .cancel) { dismiss() }   // the edit was only ever a copy
             }
     }

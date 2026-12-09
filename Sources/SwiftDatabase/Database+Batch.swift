@@ -48,8 +48,8 @@ extension Database {
         /// another version's change of type or a case this app does not know, so this app never uploads its own shape
         /// over it. The rest is saved and sent.
         ///
-        /// The transaction throws `DatabaseError.schema` when `T` is not registered, or `value` does not encode as a JSON
-        /// object, such as a type whose `encode(to:)` writes a single value.
+        /// - Precondition: `T` is registered, and `value` encodes as a JSON object, unlike a type whose `encode(to:)`
+        ///   writes a single value. Either mistake stops the app as the transaction applies it.
         public mutating func insert<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone = Server.defaultZone) where T.ID: Codable & Sendable {
             changes.append(.row(Snapshot(value, zone: zone)))
         }
@@ -185,8 +185,9 @@ extension Database {
         /// try database.transaction { $0.insert(preferences, forKey: "preferences") }
         /// ```
         ///
-        /// The transaction throws `DatabaseError.schema` when `T` is not registered, or `value` does not encode as a JSON
-        /// object, such as a type whose `encode(to:)` writes a single value.
+        /// The transaction throws `DatabaseError.schema` when `T` is not registered.
+        ///
+        /// - Precondition: `value` encodes as a JSON object, unlike a type whose `encode(to:)` writes a single value.
         public mutating func insert<T: Codable>(_ value: T, forKey key: String, in zone: Server.Zone = Server.defaultZone) {
             changes.append(.row(Snapshot(value, forKey: key, zone: zone)))
         }
@@ -351,13 +352,13 @@ extension Database {
                 switch change {
                 case .row(let row):
                     // A value of a type that is not registered has no schema to be saved by, whether stored under a key
-                    // or as itself. Deleting one by id is harmless, so only a value to store is refused.
+                    // or as itself. Deleting one by id is harmless, so only a value to store is refused: under a key
+                    // as `fetch(forKey:)` refuses it, and as itself as a mistake in the code, as `Context.insert` does.
                     if row.id.type.isStorageName, schemas[row.id.type] == nil {
                         throw .schema("\(row.id.type.dropFirst(String(storageOf: "").count)) is not registered, so no value of it can be stored under \(row.id.id.text).")
                     }
-                    if row.json != nil, !row.id.type.isStorageName, types[row.id.type] == nil {
-                        throw .schema("\(row.id.type) is not registered, so no value of it can be stored. Add it to Database(for:).")
-                    }
+                    precondition(row.json == nil || row.id.type.isStorageName || types[row.id.type] != nil,
+                                 "\(row.id.type) is not registered, so no value of it can be stored. Add it to Database(for:).")
                     guard let json = row.json else {
                         let deletion = try Self.deletion(of: row.id, following: relationships) { (id) throws(Error) in try references(of: id, in: connection) }
                         let removed: [Snapshot.ID] = deletion.values + deletion.references.map { Snapshot.ID(Relationship.Reference.self, id: $0.id, zone: row.id.zone) }
@@ -610,7 +611,7 @@ extension Database {
     /// app does not know, stays as it is, so this app never writes its own shape over it.
     private func store(_ row: Snapshot, json: Data, in connection: borrowing Connection) throws(Error) {
         guard var value = JSONRepresentation(object: json) else {
-            throw .schema("\(row.id.type) does not encode as a JSON object, so no value of it can be stored.")
+            preconditionFailure("\(row.id.type) does not encode as a JSON object, so no value of it can be stored.")
         }
         value = adoptingAssets(in: value, type: row.id.type)
         let key = row.id.text
