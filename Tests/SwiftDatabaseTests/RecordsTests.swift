@@ -106,16 +106,17 @@ struct RecordsTests {
         #expect(try context.fetch(ReferenceTests.Note.self, id: "n1") == nil, "Its notes cascade.")
     }
 
-    @Test func aZoneReadsAndWritesThereWhateverTheContextsZone() throws {
+    @Test func aZoneReadsAndWritesThereAndTheDefaultZoneOtherwise() throws {
         let context = try context()
         context.insert(Note(id: "w1", title: "work"), in: "work")
-        let work = records(in: context, batchSize: nil, zone: "work" as String?)
+        let work = records(in: context, batchSize: nil, zone: "work")
         #expect(work.map(\.title) == ["work"])
         work.insert(Note(id: "w2", title: "more work"))
         #expect(try context.fetch(Note.self, sortBy: [SortDescriptor(\.title)], in: "work").map(\.title) == ["more work", "work"])
         #expect(try context.count(Note.self, in: "work") == 2)
-        #expect(try context.count(Note.self) == 5, "The context's own zone is untouched.")
-        #expect(records(in: context, batchSize: nil, zone: String?.none as String?).count == 5, "A nil zone of the server's type is its default zone.")
+        #expect(try context.count(Note.self) == 5, "The default zone is untouched.")
+        #expect(records(in: context, batchSize: nil).count == 5, "No zone is the server's default zone.")
+        #expect(records(in: context, batchSize: nil, zone: Local.defaultZone).count == 5)
     }
 
     @Test func aZoneOfAnotherTypeIsRefused() throws {

@@ -16,8 +16,8 @@ public import SwiftUI
 /// and `@References` properties, which need it to be `Identifiable`, though its `id` names nothing. Setting it, or a
 /// property of it through `$preferences`, saves it at once, as `UserDefaults` does, in one transaction, so `save()`,
 /// `rollback()` and `hasChanges` never touch it, and setting what it already holds saves nothing. The default is never
-/// written until it is first set. Code outside a view writes it with `Batch.insert(_:forKey:in:)` and reads it with
-/// `fetch(forKey:default:)` on the database or a context.
+/// written until it is first set. Code outside a view reads it with `fetch(forKey:default:in:)` and writes it with
+/// `insert(_:forKey:in:)` on a context, or `Batch.insert(_:forKey:in:)`.
 ///
 /// Like every value, it merges by key on its type's rules: two devices changing different properties keep both, and
 /// a property both changed goes to the server's `mergeStrategy`, `.ours` by default.
@@ -32,7 +32,7 @@ public struct DataStorage<Value: Codable>: DynamicProperty {
     @Environment(\.recordsContext) private var context: (any RecordsContext)?
     private let key: String
     private let defaultValue: Value
-    /// The zone the value is in, or `nil` for the context's own `zone`, which a view follows as it changes.
+    /// The zone the value is in, or `nil` for the server's `defaultZone`.
     private let zone: (any Sendable)?
 
     /// The value stored under the key, or the default, observing it.
@@ -56,7 +56,7 @@ public struct DataStorage<Value: Codable>: DynamicProperty {
         Binding(get: { @MainActor in wrappedValue }, set: { @MainActor (value: Value) in wrappedValue = value })
     }
 
-    /// The value of `Value` stored under `key` in the context's `zone`, or `wrappedValue` until one is set, as
+    /// The value of `Value` stored under `key` in the server's `defaultZone`, or `wrappedValue` until one is set, as
     /// `@AppStorage(wrappedValue:_:)` reads one.
     public init(wrappedValue: Value, _ key: String) {
         defaultValue = wrappedValue
@@ -64,15 +64,14 @@ public struct DataStorage<Value: Codable>: DynamicProperty {
         zone = nil
     }
 
-    /// The value of `Value` stored under `key` in `zone`, whatever the context's `zone`, as `init(wrappedValue:_:)`
-    /// reads it.
+    /// The value of `Value` stored under `key` in `zone`, as `init(wrappedValue:_:)` reads it in the default zone.
     ///
     /// `zone` must be the server's `Zone` type, which only the context knows, so a zone of another type reads the
     /// default and logs why.
     public init<Zone: Hashable & Codable & Sendable>(wrappedValue: Value, _ key: String, in zone: Zone) {
         defaultValue = wrappedValue
         self.key = key
-        // Boxed as itself, so a `nil` zone, such as `String?.none`, stays the server's default zone.
+        // Boxed as itself, so a zone that is itself `nil`, such as `String?.none`, stays that zone, not the default.
         self.zone = .some(zone as any Sendable)
     }
 }

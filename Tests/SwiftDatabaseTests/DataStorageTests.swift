@@ -42,6 +42,22 @@ struct DataStorageTests {
         return changed.withLock { $0 }
     }
 
+    @Test func aContextStoresAndDeletesAValueUnderAKeyAtOnce() throws {
+        let context = try context()
+        typealias Plain = SwiftDatabaseTests.Note
+        let key: () -> Void = { _ = try? context.fetch(forKey: "draft", default: Plain(id: "1", title: "Default")) }
+        #expect(try tells(reading: key) { try context.insert(Plain(id: "1", title: "Stored"), forKey: "draft") })
+        #expect(!context.hasChanges, "Saved at once, never drafted.")
+        #expect(try context.database.fetch(forKey: "draft", default: Plain(id: "1", title: "Default")).title == "Stored")
+        try context.insert(Plain(id: "1", title: "Work"), forKey: "draft", in: "work")
+        #expect(try context.fetch(forKey: "draft", default: Plain(id: "1", title: "Default"), in: "work").title == "Work")
+        #expect(try tells(reading: key) { try context.delete(Plain.self, forKey: "draft") })
+        #expect(try context.fetch(forKey: "draft", default: Plain(id: "1", title: "Default")).title == "Default")
+        #expect(try context.fetch(forKey: "draft", default: Plain(id: "1", title: "Default"), in: "work").title == "Work", "Another zone keeps its own.")
+        #expect(throws: DatabaseError.self) { try context.insert(Wallpaper(), forKey: "unregistered") }
+        #expect(throws: DatabaseError.self) { try context.delete(Wallpaper.self, forKey: "unregistered") }
+    }
+
     @Test func aStoredValueIsApartFromEveryQuery() throws {
         let context = try context()
         typealias Plain = SwiftDatabaseTests.Note
@@ -52,9 +68,9 @@ struct DataStorageTests {
         #expect(try context.fetch(Plain.self).isEmpty, "No query reads it.")
         #expect(try context.fetch(Plain.self, id: "1") == nil, "Nor does its id name it.")
         #expect(try context.count(Plain.self) == 0)
-        #expect(try context.database.fetch(Plain.self, in: nil).isEmpty)
+        #expect(try context.database.fetch(Plain.self, in: "Default").isEmpty)
         let rows: [[String?]] = try context.database.text(#"SELECT id FROM "values""#)
-        #expect(rows == [[#"{"id":"draft","type":"DataStorage_Note"}"#]])
+        #expect(rows == [[#"{"id":"draft","type":"DataStorage_Note","zone":"Default"}"#]])
     }
 
     @Test func keysArePerTypeAndZone() throws {

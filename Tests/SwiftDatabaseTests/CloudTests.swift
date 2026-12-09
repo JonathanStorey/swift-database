@@ -29,6 +29,7 @@ private struct Memo: Codable, Identifiable, Equatable {
 /// sequence number.
 private final class FakeCloud: SyncableServer {
     typealias Zone = String?
+    static let defaultZone: String? = nil
     typealias Identifier = Database<FakeCloud>.Snapshot.ID
     typealias Token = Int
     typealias Snapshot = Database<FakeCloud>.Snapshot

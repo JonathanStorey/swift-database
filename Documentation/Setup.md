@@ -109,7 +109,7 @@ as the database opens, rather than at the first save:
 
 | Server | Syncs | Zones |
 |---|---|---|
-| `Local` | Never. `sync()` does nothing. | `String?`, with `nil` as the default zone. |
+| `Local` | Never. `sync()` does nothing. | `String`, with `"Default"` as the default zone. |
 | Your own `SyncableServer` | With any service: a REST API, a document store, another database. | Whatever its `Zone` type names. |
 | `CKRecordServer`, from [swift-record](https://github.com/JonathanStorey/swift-record) | With the user's private and shared iCloud databases, through `CKSyncEngine`. | CloudKit record zones, with their owners. |
 
@@ -193,7 +193,8 @@ As the file opens with a new server:
   holds, then sends everything local. A value the server already holds merges with the local one on the way in, so it
   is not uploaded twice.
 - **Zones that encode as a plain string are kept**, such as `Local`'s `"work"`, when the new server's own zones encode
-  the same way. Values with no zone move to the server's `defaultZone` when its `Zone` is not optional.
+  the same way. Values with no zone move to the server's `defaultZone` when its `Zone` cannot be `nil`, as `Local`'s
+  cannot. A server that names its own default zone `"Default"`, as `Local` does, keeps them in its default zone too.
 - **Another server's tags and tokens are dropped** when the file last synced with a different server. Every value then
   waits to be sent again, and values in a zone the new server cannot name, such as one shared from another account,
   are deleted.
@@ -210,10 +211,9 @@ server brings it back at the first fetch.
 
 Every value lives in a zone. The server's `Zone` type decides how an app names one:
 
-- **`DefaultZone`** means a server without zones. Its only case is `.default`, and `nil` spells it.
-- **An optional zone**, such as `Local`'s `String?`, has `nil` as its default zone.
-- **Any other zone**, such as `String` or a struct holding a CloudKit zone and its owner, names its default with the
-  server's `static var defaultZone`.
+- **`DefaultZone`** means a server without zones. Its only case is `.default`, the server's default zone.
+- **Any other zone**, such as `Local`'s `String` or a struct holding a CloudKit zone and its owner, names its default
+  with the server's `static var defaultZone`. `Local`'s is `"Default"`.
 
 Every database call takes `in zone:`, and leaving it out means the default zone:
 

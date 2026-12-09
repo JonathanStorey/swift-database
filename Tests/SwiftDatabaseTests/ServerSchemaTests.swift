@@ -6,6 +6,7 @@ import Versioning
 /// A server that describes each type by its full name, and refuses a type named `Refused`.
 private struct NamingServer: SyncableServer {
     typealias Zone = String?
+    static let defaultZone: String? = nil
     typealias Token = Int
     struct Refusal: Error {}
 

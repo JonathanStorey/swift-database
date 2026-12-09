@@ -58,13 +58,15 @@ struct ContextUndoTests {
 
     @Test func oneUndoBringsBackADeletedZone() throws {
         let context = try context(for: [Note.self, Tag.self, Folder.self])
-        context.zone = "work"
-        try step(context) { try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags) }
+        try step(context) {
+            context.insert(Note(id: "n1"), in: "work")
+            try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        }
         try context.save()
         try step(context) { try context.delete(zone: "work") }
-        #expect(try context.fetch(Note.self).isEmpty)
+        #expect(try context.fetch(Note.self, in: "work").isEmpty)
         context.undoManager?.undo()
-        #expect(try context.fetch(Note.self, id: "n1").map { $0.tags.ids } == [1])
+        #expect(try context.fetch(Note.self, id: "n1", in: "work").map { $0.tags.ids } == [1])
         #expect(!context.hasChanges)
     }
 
