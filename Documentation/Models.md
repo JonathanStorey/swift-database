@@ -163,10 +163,9 @@ version keeps that key through its own saves, so it never erases the newer versi
 
 ## Merge a property your own way
 
-When two devices change one property, the server's `mergeStrategy` keeps one side, as
-[Understand how changes merge](Setup.md#understand-how-changes-merge) describes. A type that knows better conforms to
-`Mergeable`, and the database uses its merge wherever it appears, at any depth. Versioning, which `SwiftDatabase`
-re-exports, has strategies for common cases:
+When two devices change one property, the server's `mergeStrategy` keeps one side. A type that knows better, such as a
+counter that should add both devices' increments, conforms to `Mergeable`, and the database uses its merge wherever it
+appears, at any depth:
 
 ```swift
 /// How often the note was opened, which adds the opens from every device.
@@ -176,25 +175,10 @@ struct Opens: RawRepresentable, Codable, Mergeable {
         try merging(with: theirs, from: base, using: .rawValue(.sum()))
     }
 }
-
-struct Note: Codable, Identifiable {
-    var id: UUID = UUID()
-    var opens: Opens = Opens(rawValue: 0)
-}
 ```
 
-| Strategy | Merges |
-|---|---|
-| `.sum()` | Numbers, adding each side's change, such as counters. |
-| `.maximum()` | Comparable values, keeping the greater, such as a last-opened date. |
-| `.trueWins()` | A `Bool` that either side can set, such as "read". |
-| `.byMembership()` | Sets and option sets, keeping what either side added and dropping what either side removed. |
-| `.byWord()` | Text, word by word, so edits to different words combine. |
-| `.byID()` | Arrays of `Identifiable` elements, element by element. |
-| `.byKey()` | Dictionaries, value by value. |
-
-A merge that throws `MergeConflict` falls back to the server's `mergeStrategy`. Arrays of `Identifiable` elements and
-dictionaries already merge element by element without a conformance.
+[How changes merge](Merging.md) lists what each kind of property does without a conformance, the strategies Versioning
+provides, and what to consider when writing your own.
 
 ## Store a large file beside a value
 
