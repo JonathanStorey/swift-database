@@ -843,10 +843,10 @@ struct ContextObservationTests {
     @Test func aValuesReaderHearsOnlyThatValue() throws {
         let context = try cards()
         let card: () -> Void = { _ = try? context.fetch(Card.self, id: "c1") }
-        #expect(!tells(reading: card) { try context.insert(Card(id: "c2", title: "B", body: "edited")) }, "Another value.")
-        #expect(!tells(reading: card) { try context.insert(Card(id: "c3", title: "C", body: "z")) }, "A new value.")
-        #expect(!tells(reading: card) { try context.insert(Card(id: "c1", title: "A", body: "x")) }, "Inserted as it is.")
-        #expect(tells(reading: card) { try context.insert(Card(id: "c1", title: "A", body: "edited")) })
+        #expect(try !tells(reading: card) { try context.insert(Card(id: "c2", title: "B", body: "edited")) }, "Another value.")
+        #expect(try !tells(reading: card) { try context.insert(Card(id: "c3", title: "C", body: "z")) }, "A new value.")
+        #expect(try !tells(reading: card) { try context.insert(Card(id: "c1", title: "A", body: "x")) }, "Inserted as it is.")
+        #expect(try tells(reading: card) { try context.insert(Card(id: "c1", title: "A", body: "edited")) })
         #expect(tells(reading: card) { _ = try? context.delete(Card.self, id: "c1") })
         #expect(tells(reading: card) { context.rollback() })
     }
@@ -854,37 +854,37 @@ struct ContextObservationTests {
     @Test func aListHearsValuesComingAndGoing() throws {
         let context = try cards()
         let list: () -> Void = { _ = try? context.fetch(Card.self, where: #Predicate { $0.title == "A" }) }
-        #expect(tells(reading: list) { try context.insert(Card(id: "c3", title: "C", body: "z")) }, "Any new value, which it may hold.")
+        #expect(try tells(reading: list) { try context.insert(Card(id: "c3", title: "C", body: "z")) }, "Any new value, which it may hold.")
         #expect(tells(reading: list) { _ = try? context.delete(Card.self, id: "c2") }, "Any value gone, which it may have held.")
     }
 
     @Test func aListHearsEditsToThePropertiesItFiltersOn() throws {
         let context = try cards()
         let list: () -> Void = { _ = try? context.fetch(Card.self, where: #Predicate { $0.title == "A" }) }
-        #expect(!tells(reading: list) { try context.insert(Card(id: "c2", title: "B", body: "edited")) }, "Neither its value nor its filter.")
-        #expect(tells(reading: list) { try context.insert(Card(id: "c2", title: "A", body: "edited")) }, "Now one of its values.")
-        #expect(tells(reading: list) { try context.insert(Card(id: "c1", title: "A", body: "edited")) }, "One of its values.")
+        #expect(try !tells(reading: list) { try context.insert(Card(id: "c2", title: "B", body: "edited")) }, "Neither its value nor its filter.")
+        #expect(try tells(reading: list) { try context.insert(Card(id: "c2", title: "A", body: "edited")) }, "Now one of its values.")
+        #expect(try tells(reading: list) { try context.insert(Card(id: "c1", title: "A", body: "edited")) }, "One of its values.")
     }
 
     @Test func aListHearsEditsToThePropertiesItSortsOn() throws {
         let context = try cards()
         let sorted: () -> Void = { _ = try? context.fetch(Card.self, where: #Predicate { $0.title == "A" }, sortBy: [SortDescriptor(\.body)]) }
-        #expect(tells(reading: sorted) { try context.insert(Card(id: "c2", title: "B", body: "edited")) })
+        #expect(try tells(reading: sorted) { try context.insert(Card(id: "c2", title: "B", body: "edited")) })
         let computed: () -> Void = { _ = try? context.fetch(Card.self, where: #Predicate { $0.title == "A" }, sortBy: [SortDescriptor(\.bodyLength)]) }
-        #expect(tells(reading: computed) { try context.insert(Card(id: "c2", title: "B", body: "again")) }, "A property it cannot name: every edit.")
+        #expect(try tells(reading: computed) { try context.insert(Card(id: "c2", title: "B", body: "again")) }, "A property it cannot name: every edit.")
     }
 
     @Test func aCountHearsWhatItsListWould() throws {
         let context = try cards()
         let count: () -> Void = { _ = try? context.count(Card.self, where: #Predicate { $0.title == "A" }) }
-        #expect(!tells(reading: count) { try context.insert(Card(id: "c2", title: "B", body: "edited")) })
-        #expect(tells(reading: count) { try context.insert(Card(id: "c2", title: "A", body: "edited")) })
+        #expect(try !tells(reading: count) { try context.insert(Card(id: "c2", title: "B", body: "edited")) })
+        #expect(try tells(reading: count) { try context.insert(Card(id: "c2", title: "A", body: "edited")) })
     }
 
     @Test func hasChangesHearsEachDraftAndSave() throws {
         let context = try cards()
         let unsaved: () -> Void = { _ = context.hasChanges }
-        #expect(tells(reading: unsaved) { try context.insert(Card(id: "c1", title: "A", body: "edited")) })
+        #expect(try tells(reading: unsaved) { try context.insert(Card(id: "c1", title: "A", body: "edited")) })
         #expect(tells(reading: unsaved) { try? context.save() })
     }
 
@@ -930,7 +930,7 @@ struct ContextObservationTests {
         #expect(note.tags.map(\.id) == [1, 2])
         #expect((try context.fetch(note.tags[0]) as Tag?)?.id == 1, "Its own target, not the newest.")
         let first: () -> Void = { _ = try? context.fetch(note.tags[0]) as Tag? }
-        #expect(!tells(reading: first) { try context.insert(Tag(id: 2)) }, "Another tag, unchanged.")
+        #expect(try !tells(reading: first) { try context.insert(Tag(id: 2)) }, "Another tag, unchanged.")
         #expect(tells(reading: first) { try? context.remove(Tag(id: 1), from: Note(id: "n1"), at: \.tags) })
         #expect(try context.fetch(note.tags[0]) as Tag? == nil, "Gone once its reference is.")
         #expect((try context.fetch(note.tags[1]) as Tag?)?.id == 2)

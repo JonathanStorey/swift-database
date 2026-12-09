@@ -111,7 +111,7 @@ struct DataStorageTests {
         let context = try context(for: [SwiftDatabaseTests.Note.self, Pinned.self])
         let main: () -> Void = { _ = try? context.fetch(forKey: "main", default: Pinned()) }
         #expect(!tells(reading: main) { try? context.insert(Pinned(isCompact: true), forKey: "other", zone: nil) }, "Another key.")
-        #expect(!tells(reading: main) { try context.insert(SwiftDatabaseTests.Note(id: "1", title: "A")) }, "A value.")
+        #expect(try !tells(reading: main) { try context.insert(SwiftDatabaseTests.Note(id: "1", title: "A")) }, "A value.")
         #expect(tells(reading: main) { try? context.insert(Pinned(isCompact: true), forKey: "main", zone: nil) }, "Told at once.")
         #expect(!tells(reading: main) { try? context.insert(Pinned(isCompact: true), forKey: "main", zone: nil) }, "Stored as it is.")
         let list: () -> Void = { _ = try? context.fetch(SwiftDatabaseTests.Note.self) }
