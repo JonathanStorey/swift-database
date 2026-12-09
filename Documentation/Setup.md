@@ -95,8 +95,7 @@ as the database opens, rather than at the first save:
 - A type whose name begins `DataStorage_`, which is how values stored under a key are named.
 - References that do not pair, such as a `from:` naming a property that does not point back.
 - An `@Asset` below a type's top level.
-- A property the database cannot describe, such as an enum with associated values that does not conform to
-  `JSONDefaultable`, as [What a stored type can hold](Models.md#what-a-stored-type-can-hold) lists.
+- A property the database cannot describe, such as an enum that does not conform to `CaseIterable`, as [What a stored type can hold](Models.md#what-a-stored-type-can-hold) lists.
 - A type the server refuses in `schema(for:)`, such as one whose name its service cannot use.
 
 > [!IMPORTANT]
