@@ -1,0 +1,368 @@
+# Modeling data
+
+Declare the values your app stores as plain structs, relate them with references, and choose how each property
+behaves as versions and devices change it.
+
+## Overview
+
+A model is a `Codable` struct that is `Identifiable`, with a `Codable` id. Nothing else is required: no base class, no
+macro on the type, no schema file. The database reads the type's shape from its `Codable` conformance as it opens, and
+stores each value as a JSON object.
+
+Property wrappers cover what plain properties cannot:
+
+| You need to | Use |
+|---|---|
+| Keep a large file, such as a photo, out of the value's JSON | `@Asset` |
+| Keep something in memory only, such as a cache | `@Transient` |
+| Point at one other value, such as a note's folder | `@Reference` |
+| Point at a list of other values, such as a note's tags | `@References` |
+| Store one value under a key, such as the app's preferences | `@DataStorage`, in a view |
+
+Protocols on a property's type cover the rest: `Mergeable` settles conflicts its own way, and `JSONDefaultable` fills
+a property an older version never wrote.
+
+## Why structs
+
+A struct is a value, and values make the hard parts of a database app simple:
+
+- **An edit is a copy.** A view edits its own copy in `@State`, and nothing else sees the change until the copy is
+  handed to a context with `insert(_:)`. Cancel has nothing to undo, since the stored value never changed.
+- **A value crosses threads freely.** A struct of `Sendable` properties is `Sendable`, so a background task can read,
+  change and save values without an actor, a context per thread or an object id.
+- **What you declare is what syncs.** The `Codable` conformance is the stored form, so there is no second schema to
+  keep in step, and two values are equal exactly when their stored properties are.
+- **Every change can merge.** Because a value is data, the database keeps the version each change started from and
+  merges changes key by key, rather than tracking objects.
+
+The trade is that a copy never updates itself. A value read from the database is the value as it was when it was
+read. To see changes made elsewhere, read it again: with `context.fetch` or `context.refresh(_:)` in code, or with
+`@Records`, `@Referenced` or a `Binding` from `ForEach($notes)` in a view, which read again on their own. A child view
+given `let note: Note` shows that copy until its parent hands it a new one.
+
+## Declare a type
+
+```swift
+struct Note: Codable, Identifiable {
+    var id: UUID = UUID()
+    var title: String = ""
+    var body: String = ""
+    var isArchived: Bool = false
+    var created: Date = .now
+}
+```
+
+Each value is stored as a JSON object with sorted keys and no `null` fields, under its address: the type's bare name,
+its `id` and its zone, such as `{"id":"5C1A…","type":"Note"}`. Every stored property is part of the value. The type
+must encode as a JSON object, which every struct with synthesized `Codable` does.
+
+Register each type when the database opens, as [Register your types](Setup.md#register-your-types) describes.
+
+### What a stored type can hold
+
+As the database opens, it describes each type by running the type's own `init(from:)` against a decoder that records
+what it asks for. That covers most model code as written:
+
+- `String`, `Bool`, every integer and floating-point type, `Decimal`, `Date`, `Data`, `URL` and `UUID`.
+- Optionals, arrays, sets, and dictionaries keyed by `String`, `Int` or a `CodingKeyRepresentable` type.
+- Nested `Codable` structs, and a type that holds itself through an optional or a collection, such as a tree.
+- Enums with raw values.
+- Custom `CodingKeys`, which name the stored keys.
+
+A few types cannot be built from the recorder's empty placeholders. Each one stores, syncs and merges once it conforms
+to `JSONDefaultable`, whose `defaultValue` stands in for it while the database describes it:
+
+- **An enum with associated values**, such as `case circle(radius: Double)`, whose synthesized decoding reads its keys
+  at run time. It merges as one value: when both sides change it, the conflict is settled whole.
+- **A raw-value enum whose empty raw value, `""` or `0`, is not a case.** `CaseIterable` works too, and is better,
+  because the database then describes it by its cases.
+- **A type whose `init(from:)` rejects an empty value**, such as a wrapper that throws on an empty string.
+
+```swift
+enum Shape: Codable, JSONDefaultable {
+    case circle(radius: Double)
+    case square(side: Double)
+
+    static var defaultValue: Shape { .circle(radius: 1) }
+}
+```
+
+Without the conformance, the database refuses to open with `DatabaseError.schema`, naming the type and the fix. So does
+a dictionary keyed by anything else, such as `[UUID: String]`, which `JSONEncoder` writes as an array of keys and values.
+Key it by `String`, or store an array of `Identifiable` elements, which also merges element by element.
+
+> [!IMPORTANT]
+> The database cannot find where a value it described by its default is stored, so a predicate that reads it throws
+> `DatabaseError.unsupportedPredicate`, and a sort by it runs in Swift. Give a raw-value enum `CaseIterable` so SQLite
+> can filter and sort by it.
+
+The JSON is what a default `JSONEncoder()` writes: dates as seconds since 2001, and keys as declared. Encoder strategies,
+such as `.convertToSnakeCase`, play no part.
+
+## Choose an id
+
+The `id` decides which values are the same value, on every device. Any `Codable`, `Hashable` and `Sendable` type works:
+`UUID`, `String`, `Int` or a struct of them.
+
+- **A `UUID`** suits what the user makes many of, such as notes. Two notes made on two devices are two notes.
+- **An id derived from the value** suits what should exist once. Two devices that each make a "Work" tag make the same
+  tag, which merges, rather than two tags with one name:
+
+```swift
+struct Tag: Codable, Identifiable {
+    var id: String   // the name as first given, lowercased: one "Work" tag on every device
+    var name: String
+
+    init(name: String) {
+        id = name.lowercased()
+        self.name = name
+    }
+}
+```
+
+An id is permanent. Renaming the tag later changes `name` and keeps `id`, so every reference to it stays. Values that
+sort the same in a query keep the order of their ids' JSON text.
+
+## Add a property in a later version
+
+Older versions saved values without the new property's key. As a value is read, a missing key is filled with its
+type's empty value: `nil`, `false`, `0`, `""`, `[]` or `[:]`. A property type that conforms to `JSONDefaultable`
+supplies its own:
+
+```swift
+struct Note: Codable, Identifiable {
+    var id: UUID = UUID()
+    var title: String = ""
+    var priority: Priority = .normal   // added in version 2
+    var due: Date? = nil              // added in version 2
+}
+
+enum Priority: String, Codable, CaseIterable, JSONDefaultable {
+    case low, normal, high
+    static var defaultValue: Priority { .normal }
+}
+```
+
+> [!IMPORTANT]
+> A value whose missing key nothing fills is read as missing, so every value saved before the property existed
+> disappears from queries. That is any non-optional property of a type without an empty value and without
+> `JSONDefaultable`, such as a `Date`, a `UUID` or your own enum. The default written in the declaration does not help,
+> because synthesized `Decodable` never reads it. Make such a property optional, or give its type `JSONDefaultable`.
+
+The same rules cover the other changes a type goes through:
+
+- **Removing a property** leaves its key in every saved value, where it does no harm. An older version that still
+  declares it keeps reading it.
+- **Renaming a property** is a removal and an addition. The new property starts empty in every saved value.
+- **Changing a property's type**, such as `Int` to `String`, leaves every saved value unreadable to the new type, so
+  those values read as missing. Add a property with a new name instead.
+
+Each version keeps what it cannot read. When a newer version saves a key an older one does not declare, the older
+version keeps that key through its own saves, so it never erases the newer version's data.
+
+## Merge a property your own way
+
+When two devices change one property, the server's `mergeStrategy` keeps one side, as
+[Understand how changes merge](Setup.md#understand-how-changes-merge) describes. A type that knows better conforms to
+`Mergeable`, and the database uses its merge wherever it appears, at any depth. Versioning, which `SwiftDatabase`
+re-exports, has strategies for common cases:
+
+```swift
+/// How often the note was opened, which adds the opens from every device.
+struct Opens: RawRepresentable, Codable, Mergeable {
+    var rawValue: Int
+    func merging(with theirs: Opens, from base: Opens) throws(MergeConflict) -> Opens {
+        try merging(with: theirs, from: base, using: .rawValue(.sum()))
+    }
+}
+
+struct Note: Codable, Identifiable {
+    var id: UUID = UUID()
+    var opens: Opens = Opens(rawValue: 0)
+}
+```
+
+| Strategy | Merges |
+|---|---|
+| `.sum()` | Numbers, adding each side's change, such as counters. |
+| `.maximum()` | Comparable values, keeping the greater, such as a last-opened date. |
+| `.trueWins()` | A `Bool` that either side can set, such as "read". |
+| `.byMembership()` | Sets and option sets, keeping what either side added and dropping what either side removed. |
+| `.byWord()` | Text, word by word, so edits to different words combine. |
+| `.byID()` | Arrays of `Identifiable` elements, element by element. |
+| `.byKey()` | Dictionaries, value by value. |
+
+A merge that throws `MergeConflict` falls back to the server's `mergeStrategy`. Arrays of `Identifiable` elements and
+dictionaries already merge element by element without a conformance.
+
+## Store a large file beside a value
+
+`@Asset` keeps a file beside the value rather than inside its JSON, as `@Attribute(.externalStorage)` does in SwiftData:
+
+```swift
+struct Note: Codable, Identifiable {
+    var id: UUID = UUID()
+    @Asset var attachment: Data? = nil
+    @Asset var drawing: Drawing? = nil
+}
+
+struct Drawing: RawRepresentable, Mergeable {
+    var rawValue: Data
+    func merging(with theirs: Drawing, from base: Drawing) throws(MergeConflict) -> Drawing { … }
+}
+
+note.attachment = bytes      // writes the bytes to a temporary file
+note.$attachment = fileURL   // or points at a file you own
+```
+
+The property reads as `Data`, or as your own `RawRepresentable` type whose raw value is `Data`, and its projected value
+is the file's URL. Reading maps the file into memory, so its bytes are paged in only as they are used, and a missing
+file reads as `nil`. Setting the value writes a temporary file named for its bytes. Saving copies the file into
+`<file>.assets` beside the database, and a file no value names any more is deleted as the database opens.
+
+Only a top-level property can be an asset, since a server sends each one as a file of its own. Two assets are equal
+when they name the same file. When two devices change one asset, a `Mergeable` value type merges the bytes, and any
+other two different files conflict, which the server's `mergeStrategy` settles.
+
+## Keep a value in memory only
+
+`@Transient` keeps a value only in memory, as it does in SwiftData, such as a thumbnail made from the note's body:
+
+```swift
+struct Note: Codable, Identifiable {
+    var id: UUID = UUID()
+    var body: String = ""
+    @Transient var thumbnail: Image? = nil
+}
+```
+
+It is never encoded, so it never reaches the database or a server, and it is `nil` after every fetch. That is why the
+property is always optional. Its value need not be `Codable`, `Hashable` or `Sendable`, and it takes no part in
+equality, so two copies that differ only in what they cached are equal.
+
+## Relate values
+
+`@Reference` points at one value, and `@References` at a list of them:
+
+```swift
+struct Folder: Codable, Identifiable {
+    var id: UUID = UUID()
+    var name: String = ""
+    @References(to: Note.self, deleteRule: .cascade) var notes: References<Note>
+}
+
+struct Note: Codable, Identifiable {
+    var id: UUID = UUID()
+    var title: String = ""
+    @Reference(from: \Folder.notes) var folder: Reference<Folder>          // answers Folder.notes
+    @References(deleteRule: .deleteOrphans) var tags: References<Tag>       // answered by Tag.notes
+    @References var related: References<Note>                               // answered by nothing
+}
+
+struct Tag: Codable, Identifiable {
+    var id: String
+    var name: String
+    @References(from: \Note.tags) var notes: References<Note>
+}
+```
+
+A reference is **one-sided** unless a property on its target answers it with `from:`. A one-sided reference, such as
+`Note.related`, is invisible from its target. A **two-sided** reference, or relationship, is one the target answers,
+and the two shapes decide its kind:
+
+| This side | The answer | Kind | Example |
+|---|---|---|---|
+| `@References` | `@Reference(from:)` | one-to-many | a folder's notes |
+| `@Reference` | `@Reference(from:)` | one-to-one | a person's passport |
+| `@References` | `@References(from:)` | many-to-many | notes and tags |
+| `@References` on a type pointing at itself | `from: \Contact.self` | the property answers itself | friends |
+
+The macros keep each property in private storage with a default, so the memberwise initializer still works and leaves
+the references out, and the property is read-only. A new value starts with none.
+
+### Read references
+
+A fetched value carries its references as they were saved when it was read, in the order they were added:
+
+```swift
+note.folder.id                          // Folder.ID?, nil when the note is in no folder
+note.folder.isEmpty                     // true when it is in none
+note.tags.count                         // how many tags it has
+note.tags.contains { $0.id == tagID }   // whether it has this one
+```
+
+`References` is a collection of `Reference` values, one for each target, and each holds the target's `id`. To read the
+targets themselves, a context fetches them, live, with its drafts:
+
+```swift
+let folder: Folder? = try context.fetch(note.folder)
+let tags: [Tag] = try context.fetch(note.tags)
+```
+
+In a view, `@Referenced` reads them and refreshes as they change, as [Show a value's references](SwiftUI.md#show-a-values-references)
+describes.
+
+> [!NOTE]
+> `nil` is the empty `Reference`, so `note.folder == nil` asks whether the note is in no folder. Two places keep their
+> own `nil`. Through optional chaining, `context.fetch(Note.self, id: id)?.folder == nil` asks whether the note is
+> missing, so write `?.folder.isEmpty == true`. In a `#Predicate`, whose `nil` is always an `Optional`, write
+> `$0.folder.isEmpty` or `$0.folder.id == nil`.
+
+### Change references
+
+A reference property is read-only, because each reference is a stored value of its own. A context, a
+`@Referenced` property or a batch adds and removes them, from either side:
+
+```swift
+try context.insert(note, into: folder, at: \.notes)   // or: try context.insert(folder, into: note, at: \.folder)
+try context.insert(tag, into: note, at: \.tags)        // inserts the tag too, if it is new
+try context.remove(tag, from: note, at: \.tags)        // both values stay
+```
+
+Each change keeps the relationship's kind. Putting a note in a folder takes it out of its old one, since a note holds
+one folder. Adding a value the context has none of, being new or deleted elsewhere, inserts it as given.
+
+A reference's place in its list is the moment it was added. Removing one and adding it again moves it to the end, and
+there is no `move`, since one timestamp orders both sides of a many-to-many relationship.
+
+### Delete related values
+
+`deleteRule` says what deleting the holder does to its targets. Only the side without `from:` has one:
+
+| Rule | Deleting the holder |
+|---|---|
+| `.nullify`, the default | Deletes its references. The targets stay. |
+| `.cascade` | Deletes its targets too, each by its own rules. Only a reference whose answer holds one can cascade, such as `Folder.notes`, so each target belongs to this holder alone. |
+| `.deleteOrphans` | Deletes each target nothing else still refers to, such as a tag no other note holds. Any reference can have it. |
+
+A relationship counts from either side, so a tag stays while any note holds it. A one-sided reference counts only for
+its target, so a value's own one-sided references never keep it alive. Removing a reference never deletes a target,
+whatever the rule.
+
+### How references sync
+
+Each reference is stored and synced as its own row, never inside its holder's JSON. That has consequences worth
+knowing:
+
+- **Different references never conflict.** Two devices that add different tags to one note both keep theirs.
+- **The same reference is one reference.** Two devices that add one tag to one note make one reference.
+- **The later choice wins a to-one property.** When two devices put one note in different folders, every device keeps
+  the later folder.
+- **References never cross zones.** A reference lives in its holder's zone, so both values must be there too.
+
+## Store one value under a key
+
+Some values exist once per app or per zone rather than once per id, such as preferences or a team's settings. Any
+registered `Codable` type can be stored under a key, which stands in for the id:
+
+```swift
+struct Preferences: Codable {
+    var isCompact: Bool = false
+    var sortOrder: SortOrder = .title
+}
+```
+
+A view reads and writes it with `@DataStorage("preferences")`, and code uses `fetch(forKey:default:)` and
+`Batch.insert(_:forKey:)`. A stored value is apart from every value of its type a query reads. It may hold `@Asset`
+properties and one-sided references, which need the type to be `Identifiable`, though its `id` names nothing.
+[Keep settings that sync](SwiftUI.md#keep-settings-that-sync) covers why a key is the right tool for these values.

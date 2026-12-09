@@ -1,11 +1,16 @@
-# Building a SyncableServer
+# Building a server
+
+Sync a database with any service by conforming a type to `SyncableServer`.
+
+## Overview
 
 A `SyncableServer` is everything a `Database` knows about the place it syncs with. The database owns the SQLite file,
 merging, drafts and queries. The server owns the network: what to fetch, what to send, in what order, and how to retry.
 The two meet only through a `Database.Session`, which the app never sees.
 
-This guide explains what the database expects of a server, the parts that are easy to get wrong, and how a file moves
-from one server to another.
+A server implements two or three methods, owns every policy, and writes only through one atomic transaction whose
+operations are named for what they change. The hard parts are not the API but a handful of meanings, which
+[Pay special attention](#pay-special-attention) gathers in one place before the detail.
 
 ## What the app writes, and what a server sees
 
@@ -65,6 +70,9 @@ through them. That makes the promise checkable without the service, as
 4. **`sync()`** calls `fetchChanges(into:)`, deletes every reference whose value is missing, then calls
    `sendChanges(from:)`. Overlapping calls share runs, so ten calls at once sync at most twice.
 
+Nothing calls `sync()` on a schedule. The app calls it, as [Start syncing](Setup.md#start-syncing) describes, or a
+server that schedules its own work syncs from `start(session:)` on.
+
 `Local` is the smallest server there is. It names its zones and nothing else:
 
 ```swift
@@ -94,6 +102,38 @@ public struct Local: SyncableServer {
 
 Anything else a server offers, such as removing a zone on the server or sharing one, is a method on the server's own
 type, not on the protocol.
+
+## Pay special attention
+
+Most of a server is ordinary network code. These are the places where a reasonable guess loses data, each described in
+full further on:
+
+- **Rebase with the snapshot as it was sent.** When the service accepts an upload, `rebase(snapshot:)` takes the
+  snapshot the server sent, never the current value, so an edit made during the upload stays pending.
+  [Sending](#sending)
+- **Save each page's token in the page's transaction.** A fetch that stops partway then resumes after the last page
+  saved, never skipping one. [Tokens](#tokens)
+- **Never change how a zone encodes.** The zone is part of every stored address, so a new encoding orphans every value
+  stored under the old one. Encode the user's own zones as a bare string, so a file moving from `Local` keeps them.
+  [Zones](#zones)
+- **Hand references back as reference snapshots.** The database rebuilds relationships only from snapshots of type
+  `"Reference"`. A reference the server keeps only as a field of its holder is invisible to the app.
+  [References and relationships](#references-and-relationships)
+- **Sync what you cannot read.** A snapshot whose type `session.schemas` does not know is a newer app version's. Sync
+  it as plain JSON, never drop it. [Snapshots](#snapshots)
+- **Return from `fetchChanges(into:)` only once everything fetched is saved.** The database then deletes every
+  reference whose value is missing, so a reference saved before its value would be deleted.
+  [What the database takes care of](#what-the-database-takes-care-of)
+- **Enforce no delete rule the app lacks.** Delete rules run in the app and reach the server as ordinary removals. A
+  service-side cascade deletes what the app never deleted. [What the database takes care of](#what-the-database-takes-care-of)
+- **Never call `sync()` or `refresh()` from inside the server.** Both wait for the server's own work, so the call never
+  returns. [Servers that sync on their own](#servers-that-sync-on-their-own)
+- **Keep the server type's name.** Tokens are saved under it, so renaming the type looks like a switch of servers and
+  every value is sent again. [Tokens](#tokens)
+- **Make `encode(_:using:)` keep only what the service keeps**, such as dates rounded to the millisecond, so
+  `database.validate()` reports a loss before a real value meets it. [Validating the round trip](#validating-the-round-trip)
+- **Values stored under a key need nothing special.** They are snapshots of type `"DataStorage_<Name>"`, which
+  `session.schemas` already lists. [Snapshots](#snapshots)
 
 ## Snapshots
 
@@ -608,7 +648,9 @@ on the way:
 | References | the first value of each type joined to one target, or three when the property holds many |
 
 An `id`, and everything inside it, gets plain values, so each sample has its own address and the service's name rules
-never refuse it. A sample its type cannot decode is left out, so every sample is a value the app could write.
+never refuse it. A sample its type cannot decode is tried again with the properties it cannot read left out, such as an
+enum whose sample is no case, for the type's defaults to fill. One that still fails is left out, so every sample is a
+value the app could write.
 
 The samples go through `encode`, then `decode`, and each one that comes back is compared with the one sent as the app
 reads them: decoded as `fetch` decodes, with missing keys filled, and encoded again. Key order, `1` against `1.0`, a
@@ -675,25 +717,3 @@ one does closes that gap in tests.
 - [ ] Asset files are uploaded and downloaded, and arrive as file URLs.
 - [ ] An engine-based server enqueues `session.pending()` as it starts.
 - [ ] The server type's name stays stable, since tokens are saved under it.
-
-## Critique and recommendations
-
-Writing this guide, and comparing it with swift-record's `CKRecordServer`, the largest server built on the protocol so
-far, turned up the following. Most of the protocol holds up well: a server implements two or three methods, owns every
-policy, and writes only through one atomic transaction whose operations are named for the columns they change. The
-hard parts of writing a server are the meanings above, not the API: rebasing as sent, saving a token with its page,
-and never changing how a zone encodes.
-
-Fixed since the first draft: undecodable zones are deleted only after a switch of servers, a type named `Reference`
-is refused, references have a schema the server describes, `session.fetch(_:where:in:)` lets a server join, and the
-round trip, the one promise a server must keep, is checkable through `encode`, `decode` and `validate`. Order
-and batching stay the server's, from `pending()`: its one cost is memory, since after a large switch it holds every
-value at once.
-
-Documented above rather than changed:
-
-- **The server's type name is its identity**, so renaming the type resends everything.
-- **A server that synced but never saved a token** cannot be told from one that never synced.
-- **Calling `sync()` or `refresh()` from inside the server never returns.**
-- **A deletion made while the file belonged to another server** does not reach the earlier one when the app switches
-  back, so the value returns on the first fetch.

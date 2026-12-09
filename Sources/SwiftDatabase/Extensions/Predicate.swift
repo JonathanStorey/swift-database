@@ -90,7 +90,7 @@ extension PredicateSQL {
     /// Where `read`'s value is stored: its variable's scope, and its path within the variable's value.
     fileprivate mutating func stored(_ read: Read) throws(DatabaseError) -> (scope: Scope, path: JSONRepresentation.Path) {
         guard let scope = scopes[read.variable], let path = scope.path(read.keyPath), path.starts(with: scope.prefix) else {
-            throw unsupported(because: "reads a computed \(type(of: read.keyPath).valueType) of \(type(of: read.keyPath).rootType)")
+            throw unsupported(because: "reads \(type(of: read.keyPath).valueType) of \(type(of: read.keyPath).rootType), computed or recorded by its JSONDefaultable default")
         }
         // Each scope's path starts at the input's own JSON, so its first key is the property read.
         if case .key(let key)? = path.first { properties.insert(key) }

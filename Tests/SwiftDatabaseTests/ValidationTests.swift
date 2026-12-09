@@ -113,6 +113,17 @@ struct ValidationTests {
         #expect(lines.allSatisfy { $0.contains(#""type":"Reference""#) && $0.hasSuffix(" did not come back") })
     }
 
+    @Test func aSampleLeavesOutWhatItsTypeCannotRead() throws {
+        // Drawing.mood's samples are no case of Mood, Drawing.shape and .shapes stand in with Shape's default, and
+        // Drawing.layers is keyed by Int, so a sample as written rarely decodes. Leaving those out still checks the rest.
+        let server = RecordingServer()
+        #expect(disagreements(try Database(for: [StoredShapeTests.Drawing.self], server: server, file: nil)).isEmpty)
+        let samples: [JSONRepresentation] = server.recorder.snapshots.withLock { $0 }.compactMap { $0.json.flatMap(JSONRepresentation.init(data:)) }
+        #expect(samples.count == 12, "Six in each zone.")
+        #expect(samples.contains { $0["title"] == .string("Zoe\u{0308}") })
+        #expect(samples.allSatisfy { $0["mood"] == .string("calm") && $0["shape"] == (try? JSONRepresentation(StoredShapeTests.Shape.defaultValue)) })
+    }
+
     @Test func aServerWhoseDecodeThrowsIsReportedOnce() throws {
         let lines = disagreements(try Database(for: types, server: FailingServer(), file: nil))
         #expect(lines == ["decode(_:using:) threw \(FailingServer.Failure())"])

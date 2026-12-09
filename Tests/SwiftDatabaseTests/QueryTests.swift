@@ -406,7 +406,7 @@ struct QueryAgreementTests {
         try database.transaction { $0.insert(FilterSQLTests.items) }
         let computed = try #require(#expect(throws: DatabaseError.self) { try database.fetch(Item.self, where: #Predicate { $0.titleLength > 1 }, in: nil) })
         guard case .unsupportedPredicate(let message) = computed else { Issue.record("\(computed)"); return }
-        #expect(message == "A Predicate<Item> reads a computed Int of Item, which SQLite cannot run.")
+        #expect(message == "A Predicate<Item> reads Int of Item, computed or recorded by its JSONDefaultable default, which SQLite cannot run.")
         let subscripted = try #require(#expect(throws: DatabaseError.self) { try database.count(Item.self, where: #Predicate { $0.labels[0] == "A" }, in: nil) })
         #expect(subscripted.localizedDescription == "A Predicate<Item> uses CollectionIndexSubscript, which SQLite cannot run.")
     }
