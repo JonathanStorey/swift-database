@@ -23,7 +23,7 @@ extension Database {
     /// let context = database.mainContext   // or LocalDatabase.Context(database) for drafts kept apart
     /// var note = try context.fetch(Note.self, id: id) ?? Note(id: id)
     /// note.title = "Groceries"
-    /// context.insert(note)
+    /// try context.insert(note)
     /// try context.save()
     /// ```
     @MainActor @Observable
@@ -137,16 +137,24 @@ extension Database {
         ///
         /// ```swift
         /// note.title = "Groceries"
-        /// context.insert(note)
-        /// context.insert(shared, in: sharedZone)
+        /// try context.insert(note)
+        /// try context.insert(shared, in: sharedZone)
         /// ```
         ///
         /// A value does not know the zone it was fetched from, so one from another zone is saved back with `in:`, and
         /// without it is a new value in `Server.defaultZone`.
         ///
-        /// - Precondition: `value` encodes as a JSON object.
-        public func insert<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone = Server.defaultZone) where T.ID: Codable & Sendable {
-            write(Snapshot(value, zone: zone).json.flatMap(JSONRepresentation.init(data:)), to: T.self, id: value.id, in: zone)
+        /// - Throws: `.schema` when `T` is not registered, or `value` does not encode as a JSON object, such as a type
+        ///   whose `encode(to:)` writes a single value, since neither can ever be stored.
+        public func insert<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone = Server.defaultZone) throws(Error) where T.ID: Codable & Sendable {
+            let type: String = String(describing: T.self)
+            guard database.types[type] != nil else {
+                throw .schema("\(T.self) is not registered, so no value of it can be stored. Add it to Database(for:).")
+            }
+            guard let json: JSONRepresentation = Snapshot(value, zone: zone).json.flatMap(JSONRepresentation.init(object:)) else {
+                throw .schema("\(T.self) does not encode as a JSON object, so no value of it can be stored.")
+            }
+            write(json, to: T.self, id: value.id, in: zone)
         }
 
         /// Deletes the value of `type` with `id` from `zone` with every reference touching it, follows each delete rule,
@@ -620,7 +628,7 @@ extension Database {
         /// is written and every draft stays.
         ///
         /// ```swift
-        /// context.insert(note)
+        /// try context.insert(note)
         /// try context.save()
         /// ```
         public func save() throws(Error) {
@@ -656,7 +664,7 @@ extension Database {
         private func saveAutomatically() {
             guard hasChanges else { return }
             do { try save() } catch {
-                database.log("autosave failed, every draft kept: \(error)")
+                database.log(error, "autosave failed, every draft kept")
             }
         }
 
@@ -742,7 +750,7 @@ extension Database {
                 sourceIsHere = try database.rows(where: "id = ?", [sourceID.text]).first?.json != nil
             }
             if !sourceIsHere, let holder = references.holder { write(JSONRepresentation(identifier: holder), to: sourceID) }
-            if try fetch(Target.self, at: Snapshot.ID(Target.self, id: target.id, zone: zone)) == nil { insert(target, in: zone) }
+            if try fetch(Target.self, at: Snapshot.ID(Target.self, id: target.id, zone: zone)) == nil { try insert(target, in: zone) }
             // Added already, so it keeps its timestamp and its place.
             guard try !self.references(of: sourceID).contains(where: { $0.id == found.reference.id }) else { return }
             // Each side holding one value lets go of the one it held, such as the note's old folder.
@@ -751,7 +759,7 @@ extension Database {
                     write(nil, to: Relationship.Reference.self, id: old.id, in: zone)
                 }
             }
-            insert(found.reference, in: zone)
+            try insert(found.reference, in: zone)
         }
 
         /// Removes `target` from the property `references` were read from, as the public overloads describe.
@@ -1034,7 +1042,7 @@ extension Database.Context: RecordsContext {
     }
 
     func insert<T: Codable & Identifiable>(_ value: T, zone: (any Sendable)?) throws(DatabaseError) where T.ID: Codable & Sendable {
-        insert(value, in: try self.zone(zone))
+        try insert(value, in: try self.zone(zone))
     }
 
     func fetch<T: Codable>(forKey key: String, default defaultValue: T, zone given: (any Sendable)?) throws(DatabaseError) -> T {

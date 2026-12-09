@@ -48,7 +48,8 @@ extension Database {
         /// another version's change of type or a case this app does not know, so this app never uploads its own shape
         /// over it. The rest is saved and sent.
         ///
-        /// - Precondition: `value` encodes as a JSON object.
+        /// The transaction throws `DatabaseError.schema` when `T` is not registered, or `value` does not encode as a JSON
+        /// object, such as a type whose `encode(to:)` writes a single value.
         public mutating func insert<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone = Server.defaultZone) where T.ID: Codable & Sendable {
             changes.append(.row(Snapshot(value, zone: zone)))
         }
@@ -184,9 +185,8 @@ extension Database {
         /// try database.transaction { $0.insert(preferences, forKey: "preferences") }
         /// ```
         ///
-        /// The transaction throws `DatabaseError.schema` when `T` is not registered.
-        ///
-        /// - Precondition: `value` encodes as a JSON object.
+        /// The transaction throws `DatabaseError.schema` when `T` is not registered, or `value` does not encode as a JSON
+        /// object, such as a type whose `encode(to:)` writes a single value.
         public mutating func insert<T: Codable>(_ value: T, forKey key: String, in zone: Server.Zone = Server.defaultZone) {
             changes.append(.row(Snapshot(value, forKey: key, zone: zone)))
         }
@@ -334,7 +334,8 @@ extension Database {
         let decoder = JSONDecoder()
         decoder.userInfo = userInfo
         do { return try decoder.decode(type, from: json, defaults: Self.defaults) } catch {
-            log("unreadable, fetched as missing", for: id)
+            // A value this version cannot read means a property's type changed in a way this version cannot take.
+            warn("\(id.text) cannot be read as \(T.self), fetched as missing: \(error)")
             return nil
         }
     }
@@ -349,9 +350,13 @@ extension Database {
             for change in changes {
                 switch change {
                 case .row(let row):
-                    // A value stored under a key, of a type that is not registered, has no schema to be saved by.
+                    // A value of a type that is not registered has no schema to be saved by, whether stored under a key
+                    // or as itself.
                     if row.id.type.isStorageName, schemas[row.id.type] == nil {
                         throw .schema("\(row.id.type.dropFirst(String(storageOf: "").count)) is not registered, so no value of it can be stored under \(row.id.id.text).")
+                    }
+                    if !row.id.type.isStorageName, types[row.id.type] == nil {
+                        throw .schema("\(row.id.type) is not registered, so no value of it can be stored. Add it to Database(for:).")
                     }
                     guard let json = row.json else {
                         let deletion = try Self.deletion(of: row.id, following: relationships) { (id) throws(Error) in try references(of: id, in: connection) }
@@ -604,14 +609,16 @@ extension Database {
     /// Each key of the synced value that this app cannot read, such as another version's change of type or a case this
     /// app does not know, stays as it is, so this app never writes its own shape over it.
     private func store(_ row: Snapshot, json: Data, in connection: borrowing Connection) throws(Error) {
-        guard var value = JSONRepresentation(object: json) else { return log("not a JSON object, ignored", for: row.id) }
+        guard var value = JSONRepresentation(object: json) else {
+            throw .schema("\(row.id.type) does not encode as a JSON object, so no value of it can be stored.")
+        }
         value = adoptingAssets(in: value, type: row.id.type)
         let key = row.id.text
         var synced = JSONRepresentation.null
         let stored = try connection.stored(key)
         if let stored {
             if let base = stored.synced, let keys = olderSchemas[row.id.type]?.incompatibleKeys(in: base), !keys.isEmpty {
-                log("kept \(keys.sorted()) as synced, since this app cannot read them", for: row.id)
+                warn("\(row.id.text) kept \(keys.sorted()) as synced, since \(row.id.type) here cannot read what another version wrote there")
                 value = value.replacing(keys, from: base)
             }
             if let current = stored.current {

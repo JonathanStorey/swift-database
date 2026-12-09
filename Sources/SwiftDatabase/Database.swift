@@ -296,24 +296,27 @@ extension Database {
         #endif
     }
 
-    /// Reports `error`, which a view wrapper caught doing what `text` says, such as `@Records could not fetch Note`.
-    ///
-    /// A mistake in the app's code, which fails the same way on every run, such as a type not registered, a zone of
-    /// another type or a predicate SQLite cannot run, is an Xcode runtime warning in a debug build: purple, in the issue
-    /// navigator, as SwiftUI reports its own misuse. Anything else, such as a full disk, is logged, since the next
-    /// save throws it too.
-    func log(_ error: DatabaseError, _ text: String) {
+    /// Reports `error`, caught doing what `text` says, such as `@Records could not fetch Note`: a mistake in the app's
+    /// code, which fails the same way on every run, such as a type not registered, a zone of another type or a
+    /// predicate SQLite cannot run, with `warn(_:)`, and anything else, such as a full disk or the network, with
+    /// `log(_:)`, since what failed tries again or the next save throws it too.
+    func log(_ error: any Swift.Error, _ text: String) {
         let message: String = "\(text): \(error.localizedDescription)"
-        switch error {
-        case .schema, .predicate, .unsupportedPredicate:
-            #if DEBUG && canImport(os) && canImport(MachO)
-            os_log(.fault, dso: runtimeIssueImage, log: runtimeIssues, "%@", message)
-            #else
-            log(message)
-            #endif
-        default:
-            log(message)
+        switch error as? DatabaseError {
+        case .schema?, .predicate?, .unsupportedPredicate?: warn(message)
+        default: log(message)
         }
+    }
+
+    /// Reports a mistake in the app's or the server's code that the database can work around, such as a value it
+    /// cannot read: an Xcode runtime warning in a debug build, purple in the issue navigator as SwiftUI reports its own
+    /// misuse, and `log(_:)` otherwise.
+    func warn(_ text: String) {
+        #if DEBUG && canImport(os) && canImport(MachO)
+        os_log(.fault, dso: runtimeIssueImage, log: runtimeIssues, "%@", text)
+        #else
+        log(text)
+        #endif
     }
 }
 

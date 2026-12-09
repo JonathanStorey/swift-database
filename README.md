@@ -73,7 +73,7 @@ struct NoteEditor: View {
     var body: some View {
         Form { TextField("Title", text: $note.title) }
             .toolbar {
-                Button("Save") { context.insert(note); dismiss() }
+                Button("Save") { try? context.insert(note); dismiss() }
                 Button("Cancel", role: .cancel) { dismiss() }   // the edit was only ever a copy
             }
     }
@@ -119,7 +119,7 @@ switcher.
 | `.modelContainer(for: [Note.self])` | `.database(for: [Note.self])` |
 | `@Environment(\.modelContext)` | `@Environment(LocalDatabase.Context.self)`, or your server's database type |
 | `@Query(filter:sort:)` | `@Records(where:sortBy:batchSize:)` |
-| `note.title = "New"` on a model | `note.title = "New"`, then `context.insert(note)` |
+| `note.title = "New"` on a model | `note.title = "New"`, then `try context.insert(note)` |
 | `@Bindable var note` | `ForEach($notes) { $note in … }`, and a `Binding<Note>` in a detail view |
 | `@Attribute(.unique)` | an `id` derived from the value, or `@DataStorage` for one value per app or zone |
 | `@AppStorage("key")` beside the store | `@DataStorage("key")`, stored, synced and merged with everything else |

@@ -135,7 +135,7 @@ struct ReferencedTests {
 
     @Test func aFetchedValueKeepsItsZoneEvenWithoutReferences() throws {
         let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self, Tag.self, Folder.self], file: nil))
-        context.insert(Note(id: "w1"), in: "work")
+        try context.insert(Note(id: "w1"), in: "work")
         try context.insert(Tag(id: 9), into: Note(id: "w1"), at: \.tags)
         try context.save()
         let note = try #require(try context.fetch(Note.self, id: "w1", in: "work"))

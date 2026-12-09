@@ -71,7 +71,7 @@ struct RecordsTests {
 
     @Test func draftsAreLoadedInOrder() throws {
         let context = try context()
-        context.insert(Note(id: "6", title: "aa"))
+        try context.insert(Note(id: "6", title: "aa"))
         try context.delete(Note.self, id: "5")
         #expect(records(in: context).map(\.title) == ["a", "aa"])
         let all = records(in: context, batches: 3)
@@ -108,7 +108,7 @@ struct RecordsTests {
 
     @Test func aZoneReadsAndWritesThereAndTheDefaultZoneOtherwise() throws {
         let context = try context()
-        context.insert(Note(id: "w1", title: "work"), in: "work")
+        try context.insert(Note(id: "w1", title: "work"), in: "work")
         let work = records(in: context, batchSize: nil, zone: "work")
         #expect(work.map(\.title) == ["work"])
         work.insert(Note(id: "w2", title: "more work"))
@@ -131,7 +131,7 @@ struct RecordsTests {
         let first = records(in: context, where: short)
         #expect(first.map(\.title) == ["a", "c"])
         #expect(first.totalCount == 3)
-        context.insert(Note(id: "7", title: "b"))
+        try context.insert(Note(id: "7", title: "b"))
         let drafted = records(in: context, where: short, batches: 2)
         #expect(drafted.map(\.title) == ["a", "b", "c", "e"], "A draft sorts in.")
         #expect(drafted.totalCount == 4)

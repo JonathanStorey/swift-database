@@ -230,7 +230,7 @@ struct SessionTests {
         #expect(throws: KeyedServer.Failure(code: 7)) {
             if let failure = try context.failure(of: note) { throw failure }
         }
-        context.insert(Note(id: "1", title: "B"))
+        try context.insert(Note(id: "1", title: "B"))
         #expect(try context.failure(of: note) == KeyedServer.Failure(code: 7), "A draft keeps it.")
         try context.save()
         #expect(try context.failure(of: note) == nil, "Saving clears it.")

@@ -39,7 +39,7 @@ A value is a struct, so an edit is a copy until the context gets it back:
 @MainActor func rename(_ id: Note.ID, to title: String, in context: LocalDatabase.Context) throws {
     guard var note: Note = try context.fetch(Note.self, id: id) else { return }
     note.title = title
-    context.insert(note)
+    try context.insert(note)
     try context.save()
 }
 ```
@@ -63,7 +63,7 @@ do. One context keeps drafts in any number of zones, and `save()`, `rollback()` 
 ```swift
 var agenda: Note = try context.fetch(Note.self, id: id, in: sharedZone) ?? Note(id: id)
 agenda.title = "Agenda"
-context.insert(agenda, in: sharedZone)
+try context.insert(agenda, in: sharedZone)
 try context.save()
 ```
 
@@ -80,7 +80,7 @@ other context until it saves:
     let editor = LocalDatabase.Context(database)
     guard var folder: Folder = try editor.fetch(Folder.self, id: id) else { return editor }
     folder.name = "Archive"
-    editor.insert(folder)
+    try editor.insert(folder)
     try editor.insert(Note(title: "Moved here"), into: folder, at: \.notes)
     return editor   // the caller saves it with try editor.save(), or drops it
 }
@@ -180,7 +180,7 @@ give it a manager of its own:
 let undo = UndoManager()
 context.undoManager = undo
 
-context.insert(renamed)
+try context.insert(renamed)
 undo.undo()   // the draft is back as it was
 ```
 
