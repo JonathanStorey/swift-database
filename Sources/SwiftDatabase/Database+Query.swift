@@ -379,7 +379,7 @@ extension JSONSchema {
             case (.object(let properties, _), .key(let key)):
                 guard let property: JSONSchema = properties.first(where: { $0.key == key })?.value else { return nil }
                 schema = property
-            case (.dictionary(let values), .key):
+            case (.dictionary(let values, _), .key):
                 schema = values
             case (.array(let items), .index), (.set(let items), .index):
                 schema = items

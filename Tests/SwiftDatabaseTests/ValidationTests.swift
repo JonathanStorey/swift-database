@@ -30,6 +30,7 @@ struct ValidationTests {
         var words: [String]
         var labels: Set<String>
         var scores: [String: Int]
+        var layers: [Int: String]
         var mood: Mood
         var detail: Detail
         @Asset var attachment: Data? = nil
@@ -83,6 +84,9 @@ struct ValidationTests {
         #expect(specimens.contains { $0["price"] == .number("12345678901234567890.123456789") })
         #expect(specimens.contains { $0["note"] == nil })
         #expect(specimens.contains { $0["words"] == .array([]) })
+        // An `Int` key is sampled as the text of a number, which `[Int: String]` can read.
+        let layerKeys: [[String]] = specimens.compactMap { if case .object(let pairs)? = $0["layers"] { pairs.map(\.key) } else { nil } }
+        #expect(layerKeys.contains { !$0.isEmpty } && layerKeys.joined().allSatisfy { Int($0) != nil })
         #expect(specimens.contains { $0["attachment"]?.description.contains(".asset") == true })
 
         // A relationship's reference names both properties, and a one-sided reference names none at its target.

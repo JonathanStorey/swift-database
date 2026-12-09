@@ -224,9 +224,17 @@ private extension JSONSchema {
             return .array(elements.reduce(into: []) { unique, element in
                 if !unique.contains(where: { $0.text == element.text }) { unique.append(element) }
             })
-        case .dictionary(let values):
-            return .object(index % 3 == 1 ? [] : [(key: "key", value: values.sample(index, plain: plain)),
-                                                  (key: "Zoe\u{0308}", value: values.sample(index + 1, plain: plain))])
+        case let .dictionary(values, keys):
+            guard index % 3 != 1 else { return .object([]) }
+            // Each key is the text of a sample of the key schema, such as "1" for an `Int` key, kept once if both match.
+            let names: [String] = [keys.sample(index, plain: true), keys.sample(index + 1, plain: plain)].map { key in
+                if case .string(let text) = key { text } else { key.text }
+            }
+            return .object(names.enumerated().reduce(into: []) { pairs, name in
+                if !pairs.contains(where: { $0.key == name.element }) {
+                    pairs.append((key: name.element, value: values.sample(index + name.offset, plain: plain)))
+                }
+            })
         case .object(let properties, _):
             return .object(properties.compactMap { property -> (key: String, value: JSONRepresentation)? in
                 let isReference: Bool = property.value.annotations.contains { if case .keyword("reference", _) = $0 { true } else { false } }
@@ -245,7 +253,7 @@ private extension JSONSchema {
             .array(elements.map { items.sortingSets(in: $0) }.sorted { $0.text < $1.text })
         case (.array(let items), .array(let elements)):
             .array(elements.map { items.sortingSets(in: $0) })
-        case (.dictionary(let values), .object(let object)):
+        case (.dictionary(let values, _), .object(let object)):
             .object(object.map { (key: $0.key, value: values.sortingSets(in: $0.value)) })
         case (.object(let properties, _), .object(let object)):
             .object(object.map { pair in

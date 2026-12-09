@@ -282,7 +282,7 @@ private extension JSONSchema {
         case .optional(let wrapped): .optional(wrapped.allowingMissingKeys)
         case .array(let items): .array(items.allowingMissingKeys)
         case .set(let items): .set(items.allowingMissingKeys)
-        case .dictionary(let values): .dictionary(values.allowingMissingKeys)
+        case let .dictionary(values, keys): .dictionary(values.allowingMissingKeys, keys: keys)
         case .object(let properties, let title):
             .object(properties.map { (key: $0.key, value: JSONSchema.optional($0.value.allowingMissingKeys)) }, title: title)
         default: self
