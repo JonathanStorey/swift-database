@@ -144,9 +144,9 @@ WindowGroup { NoteList() }
     .database(for: [Note.self, Tag.self], server: MyServer(), autosync: .whenActive)
 ```
 
-Only the app's own saves count, never what the server brought in. On Apple platforms each automatic sync asks the
-system for background time, so one that starts as the app leaves can finish. A start or a sync that fails is logged,
-and the next change or activation tries again.
+Only the app's own saves count, never what the server brought in. On iOS, iPadOS, tvOS, visionOS and watchOS each
+automatic sync asks the system for background time, so one that starts as the app leaves can finish. A Mac app keeps
+running when it leaves. A start or a sync that fails is logged, and the next change or activation tries again.
 
 A database you open yourself starts with `autosync` set to `nil`. Set it, and call `start()`, when the app is ready:
 

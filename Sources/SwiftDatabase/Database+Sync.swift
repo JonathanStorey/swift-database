@@ -124,8 +124,9 @@ extension Database {
     /// ```
     ///
     /// Only the app's own changes count, never what the server saved. An automatic sync that fails is logged, and the
-    /// next change or activation tries again. An app that must hear a failure calls `sync()` itself. On Apple platforms
-    /// each automatic sync asks the system for background time, so one that starts as the app leaves can finish.
+    /// next change or activation tries again. An app that must hear a failure calls `sync()` itself. Where the system
+    /// suspends an app that leaves, on iOS, iPadOS, tvOS, visionOS and watchOS, each automatic sync asks it for
+    /// background time, so one that starts as the app leaves can finish. A Mac app keeps running.
     ///
     /// A server whose `Token` is `Never`, such as `Local`, has nothing to sync, so this stays `nil`. A server that
     /// schedules itself, such as one built on `CKSyncEngine`, needs only `start()`, which the modifier calls.
@@ -189,15 +190,16 @@ extension Database {
 
     /// Syncs for `autosync`, ending any `.whenIdle` wait, and logs a failure, so the next trigger tries again.
     ///
-    /// On Apple platforms the sync runs inside an expiring activity, so the system gives the app time to finish it
-    /// after it leaves. When that time runs out, the sync is cancelled, and since every page and confirmation is saved as
-    /// it arrives, the next sync resumes where it stopped.
+    /// Where the system suspends an app that leaves, the sync runs inside an expiring activity, so the system gives the
+    /// app time to finish it. When that time runs out, the sync is cancelled, and since every page and confirmation is
+    /// saved as it arrives, the next sync resumes where it stopped. macOS has no expiring activity, since an inactive
+    /// Mac app keeps running.
     func syncAutomatically() {
         autosyncing.withLock { autosync in
             autosync.wait?.cancel()
             autosync.wait = nil
         }
-        #if canImport(Darwin)
+        #if os(iOS) || os(tvOS) || os(visionOS) || os(watchOS)
         let finished = DispatchSemaphore(value: 0)
         let task = Task { [weak self] in
             defer { finished.signal() }
