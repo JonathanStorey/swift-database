@@ -142,6 +142,6 @@ switcher.
 ## Requirements
 
 - Swift 6.3 or later (Xcode 26.4 or later)
-- macOS, iOS, tvOS, watchOS or visionOS 26, or Linux with `libsqlite3-dev`
+- macOS 15.4, iOS 18.4, tvOS 18.4, watchOS 11.4 or visionOS 2.4 or later, or Linux with `libsqlite3-dev`
 
 CloudKit syncing lives in its own package, [swift-record](https://github.com/JonathanStorey/swift-record).

@@ -21,11 +21,13 @@ let swiftSettings: [SwiftSetting] = [
 let package = Package(
     name: "swift-database",
     platforms: [
-        .macOS(.v26),
-        .iOS(.v26),
-        .tvOS(.v26),
-        .watchOS(.v26),
-        .visionOS(.v26),
+        // The oldest releases with the Swift runtime `isolated deinit` needs. `Mutex` and typed throws need the 18.0
+        // releases, as swift-versioning does.
+        .macOS("15.4"),
+        .iOS("18.4"),
+        .tvOS("18.4"),
+        .watchOS("11.4"),
+        .visionOS("2.4"),
     ],
     products: [
         .library(name: "SwiftDatabase", targets: ["SwiftDatabase"]),
