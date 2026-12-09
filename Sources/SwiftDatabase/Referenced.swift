@@ -154,7 +154,8 @@ extension RecordsContext {
 /// Either needs only the property, or the element, which carries the value it belongs to, so a view can be handed
 /// `note.tags`, `note.folder` or one tag alone. The references are read afresh rather than from the list given, so a
 /// reference added anywhere, by this view, another view or another device, shows at once. They are read from the zone
-/// the value was fetched from, or from the context's `zone` for a value made in code.
+/// the value was fetched from, or for a value made in code, the zone the context inserted it in, else the server's
+/// `defaultZone`.
 ///
 /// The view keeps what it read and refreshes only when that changes: when the property gains or loses a reference,
 /// or when a target it shows changes, which reads that target again rather than the list. `$tags` leaves each target

@@ -6,7 +6,7 @@ import Foundation
 #endif
 
 /// A context `@Records` and `@Referenced` read and change without knowing its server: `@Records` gives each zone as
-/// `any Sendable`, `nil` for the context's own `zone` or a zone the context checks is its server's, and `@Referenced`
+/// `any Sendable`, `nil` for the server's `defaultZone` or a zone the context checks is its server's, and `@Referenced`
 /// gives a property's ``References``, which keep the value they belong to and the zone it was fetched from.
 ///
 /// Its reads observe nothing. Each gives what it depends on as a ``Stamp``, which a view observes, all of it or the
@@ -140,7 +140,7 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
     private let predicate: Predicate<Value>?
     private let sortBy: [SortDescriptor<Value>]
     private let batchSize: Int?
-    /// The zone the values are in, or `nil` for the context's own `zone`, which a view follows as it changes.
+    /// The zone the values are in, or `nil` for the server's `defaultZone`.
     private let zone: (any Sendable)?
 
     /// The values loaded, observing each.
@@ -161,8 +161,9 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
                           last: last, key: made, observingValues: observingValues) { batches.wrappedValue = $0 }
     }
 
-    /// The values of `Value` in the context's `zone` that `predicate` accepts, sorted by `sortBy`, loaded `batchSize`
-    /// at a time, or all at once without a batch size, as `Context.fetch(_:where:sortBy:offset:limit:)` reads them.
+    /// The values of `Value` in the server's `defaultZone` that `predicate` accepts, sorted by `sortBy`, loaded
+    /// `batchSize` at a time, or all at once without a batch size, as `Context.fetch(_:where:sortBy:offset:limit:in:)`
+    /// reads them.
     public init(where predicate: Predicate<Value>? = nil, sortBy: [SortDescriptor<Value>] = [], batchSize: Int? = nil) {
         self.predicate = predicate
         self.sortBy = sortBy
@@ -170,7 +171,8 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
         zone = nil
     }
 
-    /// The values of `Value` in `zone`, whatever the context's `zone`, as `init(where:sortBy:batchSize:)` reads them.
+    /// The values of `Value` in `zone`, such as a shared zone, as `init(where:sortBy:batchSize:)` reads the default
+    /// zone's.
     ///
     /// `zone` must be the server's `Zone` type, which only the context knows, so a zone of another type shows no
     /// values and logs why.
@@ -178,7 +180,7 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
         self.predicate = predicate
         self.sortBy = sortBy
         self.batchSize = batchSize
-        // Boxed as itself, so a `nil` zone, such as `String?.none`, stays the server's default zone.
+        // Boxed as itself, so a zone that is itself `nil`, such as `String?.none`, stays that zone, not the default.
         self.zone = .some(zone as any Sendable)
     }
 }
@@ -227,7 +229,7 @@ extension Records {
         /// The context the values came from and each change goes to, or `nil` when no `database` modifier put one in
         /// the environment, as in a preview without one.
         private let context: (any RecordsContext)?
-        /// The zone the values are in, or `nil` for the context's own `zone`.
+        /// The zone the values are in, or `nil` for the server's `defaultZone`.
         private let zone: (any Sendable)?
         /// Asks the view to load this many batches.
         private let load: @MainActor (Int) -> Void

@@ -8,6 +8,7 @@ import Versioning
 /// A server with a token per key, as a server with several cursors keeps them.
 struct KeyedServer: SyncableServer {
     typealias Zone = String?
+    static let defaultZone: String? = nil
     typealias Token = Int
 
     /// Why the server refused a value.
@@ -294,7 +295,7 @@ struct SessionReferenceTests {
         try context.save()
         let note: String = JSONRepresentation.string("n1").text
         let references = try LocalDatabase.Session(database: database).fetch(
-            "Reference", where: .or(.comparison(["source", "id"], .equal, .string(note)), .comparison(["target", "id"], .equal, .string(note))), in: nil)
+            "Reference", where: .or(.comparison(["source", "id"], .equal, .string(note)), .comparison(["target", "id"], .equal, .string(note))), in: "Default")
         #expect(references.count == 3)
         #expect(Set(try references.map { try JSONDecoder().decode(Relationship.Reference.self, from: #require($0.json)).source.type }) == ["Note", "Folder"])
     }

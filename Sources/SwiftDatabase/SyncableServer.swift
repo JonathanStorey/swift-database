@@ -12,9 +12,9 @@ public protocol SyncableServer: Sendable {
     /// What names a zone, a group of values the server keeps, shares and removes together, such as a CloudKit zone
     /// with its owner.
     ///
-    /// `DefaultZone`, the default, means a server without zones. An optional zone, such as `String?`, has `nil` as
-    /// its `defaultZone`, and any other zone, such as `String`, names its own. Each value's address is a `Snapshot.ID`:
-    /// its type's name, its `Identifiable.id` and its zone.
+    /// `DefaultZone`, the default, means a server without zones. Any other zone, such as `String` or a server's own
+    /// zone type, names its `defaultZone`. Each value's address is a `Snapshot.ID`: its type's name, its
+    /// `Identifiable.id` and its zone.
     associatedtype Zone: Hashable & Codable & Sendable = DefaultZone
     /// The server's bookmark for what it has already fetched, such as a `Date` or a cursor.
     ///
@@ -46,10 +46,14 @@ public protocol SyncableServer: Sendable {
     /// `.ours`, the default, keeps the local change, which the next sync sends.
     var mergeStrategy: KeepMerge<JSONRepresentation> { get }
 
-    /// The zone a call means when it names none, and where a new `Database.Context` starts, as
+    /// The zone every call means when it names none, from `Database.fetch` to `@Records`, as
     /// `CKRecordZone.ID.default` is CloudKit's.
     ///
-    /// `nil`, the default wherever `Zone` is `ExpressibleByNilLiteral`, as `DefaultZone` and every optional are.
+    /// `DefaultZone.default` for a server without zones. Any other server names its own, as `Local` does:
+    ///
+    /// ```swift
+    /// static let defaultZone: String = "Default"
+    /// ```
     static var defaultZone: Zone { get }
 
     /// Describes `type` in the server's own terms, once for each registered type, as the database opens.
@@ -169,9 +173,9 @@ extension SyncableServer where Entity == Database<Self>.Snapshot {
     }
 }
 
-extension SyncableServer where Zone: ExpressibleByNilLiteral {
-    /// `nil`, which the database stores as an absent zone.
-    public static var defaultZone: Zone { nil }
+extension SyncableServer where Zone == DefaultZone {
+    /// The only zone there is, which the database stores as absent.
+    public static var defaultZone: DefaultZone { .default }
 }
 
 extension SyncableServer where Schema == JSONSchema {
@@ -189,9 +193,12 @@ extension SyncableServer where Token == Never {
     public func sendChanges(from session: Database<Self>.Session) async throws {}
 }
 
-/// The server of a database that never syncs, with values grouped by optional zone names.
+/// The server of a database that never syncs, with values grouped by zone names.
 public struct Local: SyncableServer {
-    public typealias Zone = String?
+    public typealias Zone = String
+
+    /// `"Default"`, a name a cloud server's own zone can take too, so a file moving to one keeps every zone.
+    public static let defaultZone: String = "Default"
 
     public init() {}
 }

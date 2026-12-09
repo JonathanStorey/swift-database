@@ -1,14 +1,10 @@
 import Foundation
 public import Versioning
 
-/// The zone of a server without zones: its only value is `.default`, also written `nil`, and it is stored as absent.
-public enum DefaultZone: Hashable, Codable, Sendable, ExpressibleByNilLiteral {
+/// The zone of a server without zones: its only value is `.default`, the server's `defaultZone`, and it is stored as
+/// absent.
+public enum DefaultZone: Hashable, Codable, Sendable {
     case `default`
-
-    /// The default zone, so a call that leaves out its zone works for every server whose zones have a default.
-    public init(nilLiteral: ()) {
-        self = .default
-    }
 
     /// Reads `null`, the only way a default zone is written.
     public init(from decoder: any Decoder) throws {
@@ -29,9 +25,9 @@ public enum DefaultZone: Hashable, Codable, Sendable, ExpressibleByNilLiteral {
 extension Database.Snapshot {
     /// The address of one stored value: its type's name, its `Identifiable.id` as JSON, and its zone.
     ///
-    /// The database stores it as JSON with sorted keys and no `null` fields, so a zone that is `nil` or `.default`
-    /// is stored as absent, and a server may move from `DefaultZone` to an optional zone without losing what is
-    /// stored.
+    /// The database stores it as JSON with sorted keys and no `null` fields, so a zone written as `null`, such as
+    /// `nil` or `DefaultZone.default`, is stored as absent, and a server may move from `DefaultZone` to an optional
+    /// zone without losing what is stored.
     public struct ID: Hashable, Codable, Sendable {
         /// The registered type's name, such as `"Note"`.
         public let type: String
@@ -59,26 +55,19 @@ extension Database.Snapshot {
             self.init(type: String(describing: type), id: id, zone: zone)
         }
 
-        /// Reads a missing `zone` as the default zone, since the database stores a default zone as absent.
+        /// Reads a missing `zone` as the zone written as `null`, such as `nil` or `DefaultZone.default`, since the
+        /// database stores that zone as absent. `JSONDecoder` hands a missing key's decoder `null`, and a zone that
+        /// cannot read it, such as a `String`, throws.
         public init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             type = try container.decode(String.self, forKey: .type)
             id = try container.decode(JSONRepresentation.self, forKey: .id)
-            zone = try container.decodeZone(Server.Zone.self, forKey: .zone)
+            zone = try Server.Zone(from: container.superDecoder(forKey: .zone))
         }
 
         private enum CodingKeys: String, CodingKey {
             case type, id, zone
         }
-    }
-}
-
-private extension KeyedDecodingContainer {
-    /// The zone stored under `key`, or the default zone, `nil`, when it is absent.
-    func decodeZone<Zone: Decodable>(_ type: Zone.Type, forKey key: Key) throws -> Zone {
-        if let zone = try decodeIfPresent(type, forKey: key) { return zone }
-        if let empty = (type as? any ExpressibleByNilLiteral.Type)?.init(nilLiteral: ()) as? Zone { return empty }
-        throw DecodingError.keyNotFound(key, .init(codingPath: codingPath, debugDescription: "A zone that is not optional is missing."))
     }
 }
 

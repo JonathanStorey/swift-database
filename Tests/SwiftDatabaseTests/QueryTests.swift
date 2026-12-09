@@ -141,7 +141,7 @@ struct FilterSQLTests {
         try database.transaction { $0.insert(Self.items) }
         for predicate in Self.predicates {
             let filter = try #require(JSONFilter(predicate))
-            let found = Set(try database.rows(of: "Item", where: filter, in: nil).map(\.id.id))
+            let found = Set(try database.rows(of: "Item", where: filter, in: Local.defaultZone).map(\.id.id))
             let expected = Set(try Self.items.filter { try predicate.evaluate($0) }.map { JSONRepresentation(identifier: $0.id) })
             #expect(found == expected, "\(filter)")
         }
@@ -152,11 +152,11 @@ struct FilterSQLTests {
         try database.transaction { $0.insert(Self.items) }
         // Built by hand, since only Apple's Foundation translates the method from a predicate.
         for search in ["", "E", "\u{E9}", "zeb"] {
-            let found = Set(try database.rows(of: "Item", where: .string(["title"], .localizedStandardContains, search), in: nil).map(\.id.id))
+            let found = Set(try database.rows(of: "Item", where: .string(["title"], .localizedStandardContains, search), in: Local.defaultZone).map(\.id.id))
             let expected = Set(Self.items.filter { $0.title.localizedStandardContains(search) }.map { JSONRepresentation(identifier: $0.id) })
             #expect(found == expected, "localizedStandardContains(\(search))")
         }
-        let missing = try database.rows(of: "Item", where: .string(["rank"], .contains, "1"), in: nil)
+        let missing = try database.rows(of: "Item", where: .string(["rank"], .contains, "1"), in: Local.defaultZone)
         #expect(missing.isEmpty, "A number is not text.")
     }
 
@@ -170,7 +170,7 @@ struct FilterSQLTests {
 
     @Test func aMissingKeyReadsAsFetchFillsIt() throws {
         let database = try LocalDatabase(for: [Pin.self], file: nil)
-        try database.execute(#"INSERT INTO "values" (id, value) VALUES (?, ?)"#, [LocalDatabase.Snapshot.ID(type: "Pin", id: "p1", zone: nil).text, #"{"id":"p1"}"#])
+        try database.execute(#"INSERT INTO "values" (id, value) VALUES (?, ?)"#, [LocalDatabase.Snapshot.ID(type: "Pin", id: "p1", zone: Local.defaultZone).text, #"{"id":"p1"}"#])
         let pin = try #require(try database.fetch(Pin.self, id: "p1"), "An older version's value decodes with defaults.")
         let predicates: [Predicate<Pin>] = [
             #Predicate { $0.title == "" },
@@ -183,14 +183,14 @@ struct FilterSQLTests {
         ]
         for predicate in predicates {
             let filter = try #require(JSONFilter(predicate))
-            #expect(try database.rows(of: "Pin", where: filter, in: nil).isEmpty != predicate.evaluate(pin), "\(filter)")
+            #expect(try database.rows(of: "Pin", where: filter, in: Local.defaultZone).isEmpty != predicate.evaluate(pin), "\(filter)")
         }
     }
 
     @Test func aFilterWithNoSQLFormThrows() throws {
         let database = try LocalDatabase(for: [Pin.self], file: nil)
         #expect(throws: DatabaseError.self) {
-            try database.rows(of: "Pin", where: .comparison(["a\"b"], .equal, .string("x")), in: nil)
+            try database.rows(of: "Pin", where: .comparison(["a\"b"], .equal, .string("x")), in: Local.defaultZone)
         }
     }
 }
@@ -226,11 +226,11 @@ struct ReferenceReadTests {
     @Test func aReferenceIsFoundByEitherSide() throws {
         let database = try database()
         let note = JSONRepresentation(identifier: path("Note", "tags", .string("n1")))
-        #expect(try database.rows(of: "Reference", where: .comparison(["source"], .equal, note), in: nil).count == 2)
+        #expect(try database.rows(of: "Reference", where: .comparison(["source"], .equal, note), in: Local.defaultZone).count == 2)
         let tag = JSONRepresentation(identifier: path("Tag", "notes", .number("2")))
-        let found = try database.rows(of: "Reference", where: .comparison(["target"], .equal, tag), in: nil)
+        let found = try database.rows(of: "Reference", where: .comparison(["target"], .equal, tag), in: Local.defaultZone)
         #expect(found.count == 1)
-        #expect(try database.rows(of: "Reference", where: .comparison(["target"], .equal, note), in: nil).isEmpty)
+        #expect(try database.rows(of: "Reference", where: .comparison(["target"], .equal, note), in: Local.defaultZone).isEmpty)
     }
 
     @Test func aDeletedReferenceIsNotFound() throws {
@@ -238,7 +238,7 @@ struct ReferenceReadTests {
         let reference = Relationship.Reference(source: path("Note", "tags", .string("n1")), target: path("Tag", "notes", .number("2")))
         try database.transaction { $0.delete(reference) }
         let note = JSONRepresentation(identifier: path("Note", "tags", .string("n1")))
-        #expect(try database.rows(of: "Reference", where: .comparison(["source"], .equal, note), in: nil).count == 1)
+        #expect(try database.rows(of: "Reference", where: .comparison(["source"], .equal, note), in: Local.defaultZone).count == 1)
     }
 
     @Test func fetchFillsEveryRelationship() throws {
@@ -265,10 +265,10 @@ struct ReferenceReadTests {
         try database.execute("ANALYZE")
         let note = JSONRepresentation(identifier: path("Note", "tags", .string("n1")))
         let plan = try database.text(
-            #"EXPLAIN QUERY PLAN SELECT id FROM "values" WHERE id ->> '$.type' = 'Reference' AND value IS NOT NULL AND (value -> '$.source' IS json(?))"#,
+            #"EXPLAIN QUERY PLAN SELECT id FROM "values" WHERE id ->> '$.type' = 'Reference' AND id -> '$.zone' = json('"Default"') AND value IS NOT NULL AND (value ->> '$.source' IS json(?))"#,
             [try #require(note.storedText)]
         ).map { $0.compactMap(\.self).joined(separator: " ") }.joined(separator: "\n")
-        #expect(plan.contains("values_source"), "\(plan)")
+        #expect(plan.contains("Reference.source"), "\(plan)")
     }
 }
 
@@ -286,7 +286,7 @@ struct EditMergeTests {
 
     /// Saves `ours`, edited from `base`, over what the database holds, and returns what it then holds.
     func save(_ ours: Card, from base: Card?, in database: LocalDatabase) throws -> Card? {
-        try database.apply([.editing(LocalDatabase.Snapshot(ours, zone: nil), base: try base.map(json))])
+        try database.apply([.editing(LocalDatabase.Snapshot(ours, zone: Local.defaultZone), base: try base.map(json))])
         return try database.fetch(Card.self, id: ours.id)
     }
 
@@ -390,11 +390,11 @@ struct QueryAgreementTests {
         let predicates: [Predicate<Item>?] = [nil] + FilterSQLTests.predicates + Self.expressions
         for predicate in predicates {
             let filtered: [Item] = try FilterSQLTests.items.filter { try predicate?.evaluate($0) ?? true }
-            #expect(try database.count(Item.self, where: predicate, in: nil) == filtered.count)
+            #expect(try database.count(Item.self, where: predicate) == filtered.count)
             for sort in Self.sorts {
                 for (offset, limit) in [(0, nil), (2, 3)] as [(Int, Int?)] {
                     let expected: [UUID] = Array(filtered.sorted(using: sort).dropFirst(offset).prefix(limit ?? .max)).map(\.id)
-                    let found: [UUID] = try database.fetch(Item.self, where: predicate, sortBy: sort, offset: offset, limit: limit, in: nil).map(\.id)
+                    let found: [UUID] = try database.fetch(Item.self, where: predicate, sortBy: sort, offset: offset, limit: limit).map(\.id)
                     #expect(found == expected, "\(predicate.map { String(describing: $0.expression) } ?? "all") sorted by \(sort.map(\.keyPath)) from \(offset)")
                 }
             }
@@ -404,10 +404,10 @@ struct QueryAgreementTests {
     @Test func whatSQLiteCannotRunThrowsNamingIt() throws {
         let database = try LocalDatabase(for: [Item.self], file: nil)
         try database.transaction { $0.insert(FilterSQLTests.items) }
-        let computed = try #require(#expect(throws: DatabaseError.self) { try database.fetch(Item.self, where: #Predicate { $0.titleLength > 1 }, in: nil) })
+        let computed = try #require(#expect(throws: DatabaseError.self) { try database.fetch(Item.self, where: #Predicate { $0.titleLength > 1 }) })
         guard case .unsupportedPredicate(let message) = computed else { Issue.record("\(computed)"); return }
         #expect(message == "A Predicate<Item> reads Int of Item, computed or recorded by its JSONDefaultable default, which SQLite cannot run.")
-        let subscripted = try #require(#expect(throws: DatabaseError.self) { try database.count(Item.self, where: #Predicate { $0.labels[0] == "A" }, in: nil) })
+        let subscripted = try #require(#expect(throws: DatabaseError.self) { try database.count(Item.self, where: #Predicate { $0.labels[0] == "A" }) })
         #expect(subscripted.localizedDescription == "A Predicate<Item> uses CollectionIndexSubscript, which SQLite cannot run.")
     }
 
@@ -440,12 +440,12 @@ struct QueryAgreementTests {
         let notes: [Note] = try ["n1", "n2"].compactMap { try database.fetch(Note.self, id: $0) }
         for predicate in predicates {
             let expected: [String] = try notes.filter { try predicate.evaluate($0) }.map(\.id)
-            #expect(try database.fetch(Note.self, where: predicate, in: nil).map(\.id) == expected, "\(predicate.expression)")
-            #expect(try database.count(Note.self, where: predicate, in: nil) == expected.count, "\(predicate.expression)")
+            #expect(try database.fetch(Note.self, where: predicate).map(\.id) == expected, "\(predicate.expression)")
+            #expect(try database.count(Note.self, where: predicate) == expected.count, "\(predicate.expression)")
         }
         let firstTag = #Predicate<Note> { $0.tags.first?.id == two }
-        #expect(throws: DatabaseError.self, "A relationship has no order SQL reads.") { try database.fetch(Note.self, where: firstTag, in: nil) }
+        #expect(throws: DatabaseError.self, "A relationship has no order SQL reads.") { try database.fetch(Note.self, where: firstTag) }
         let tagged = #Predicate<Tag> { $0.notes.contains { $0.id == note } }
-        #expect(try database.fetch(Tag.self, where: tagged, in: nil).map(\.id) == [1, 2], "From the answering side.")
+        #expect(try database.fetch(Tag.self, where: tagged).map(\.id) == [1, 2], "From the answering side.")
     }
 }

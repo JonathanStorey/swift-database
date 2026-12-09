@@ -41,8 +41,8 @@ struct NoteList: View {
 }
 ```
 
-`database(_:)` gives part of the hierarchy another context, such as one working in a shared zone or one an editor
-saves on its own. Every wrapper below it reads that context.
+`database(_:)` gives part of the hierarchy another context, such as one an editor saves or drops on its own. Every
+wrapper below it reads that context.
 
 ## Show a list
 
@@ -70,8 +70,8 @@ struct SearchResults: View {
 }
 ```
 
-`@Records(in: zone)` reads one zone whatever the context's `zone` is, and without it the list follows the context's
-`zone` as it changes.
+Without `in:`, a list reads the server's `defaultZone`. `@Records(in: sharedZone)` reads another, such as a zone shared
+with the user, from the same context, whose drafts in every zone stay until it saves.
 
 > [!IMPORTANT]
 > A query that fails, such as one whose predicate names a computed property, shows no values and logs the error,
@@ -99,7 +99,9 @@ struct NoteList: View {
 ```
 
 The loaded values are always the first in sort order, so rows keep their places as batches load, and a value added or
-deleted elsewhere shifts the rest by one. `totalCount` counts every value the query finds, loaded or not.
+deleted elsewhere shifts the rest by one. `totalCount` counts every value the query finds, loaded or not. Mark the
+property the list sorts by `@Indexed`, here `created`, so each batch reads only its own values, as
+[Modeling data](Models.md#index-what-a-large-list-filters-and-sorts-by) shows.
 
 > [!NOTE]
 > The view remembers how many batches it loaded, so a new predicate, such as a new search, keeps them. Give the view a

@@ -15,6 +15,7 @@ Property wrappers cover what plain properties cannot:
 |---|---|
 | Keep a large file, such as a photo, out of the value's JSON | `@Asset` |
 | Keep something in memory only, such as a cache | `@Transient` |
+| Make a large list that filters or sorts by a property read only what it shows | `@Indexed` |
 | Point at one other value, such as a note's folder | `@Reference` |
 | Point at a list of other values, such as a note's tags | `@References` |
 | Store one value under a key, such as the app's preferences | `@DataStorage`, in a view |
@@ -239,6 +240,41 @@ struct Note: Codable, Identifiable {
 It is never encoded, so it never reaches the database or a server, and it is `nil` after every fetch. That is why the
 property is always optional. Its value need not be `Codable`, `Hashable` or `Sendable`, and it takes no part in
 equality, so two copies that differ only in what they cached are equal.
+
+## Index what a large list filters and sorts by
+
+`@Indexed` gives a property an index, as `#Index` does in SwiftData, so a query that filters or sorts by it reads only
+the values it needs rather than every value of the type:
+
+```swift
+struct Note: Codable, Identifiable {
+    var id: UUID = UUID()
+    @Indexed var title: String = ""
+    @Indexed var modified: Date = .now
+    @Indexed var isArchived: Bool = false
+}
+
+@Records(where: #Predicate { !$0.isArchived }, sortBy: [SortDescriptor(\.modified, order: .reverse)], batchSize: 50)
+private var notes: [Note]
+```
+
+An index serves `==`, `<`, `<=`, `>`, `>=` and a range's `contains` written at the top of a predicate or joined there
+by `&&`, and a sort whose first descriptor is the property, which then reads each batch in order instead of sorting
+every value. Text sorts with `.localizedStandard` unless the descriptor names another comparator, and Apple platforms
+keep a second index of each `String` in that order, made again when the device's language or system changes. A struct
+is indexed as a whole, which serves `==` on the whole struct, and a property inside a struct can have its own index.
+
+The JSON stays exactly as the bare property writes it, so adding or removing `@Indexed` changes nothing stored or
+synced, and the database makes or drops the index as it opens. Each index makes every write of its type a little
+slower, so index what a large list filters or sorts by, not everything.
+
+References need no index of yours. The database's reference rows declare both their ends `@Indexed`, like any other
+type, so `$0.tags.contains { $0.id == tag }` and `$0.folder.id == folder` read every value that holds that tag or
+folder at once.
+
+> [!IMPORTANT]
+> `Database.init` throws `DatabaseError.schema` for `@Indexed` on a list or a dictionary, or on a property inside one,
+> since no index can serve or reach it.
 
 ## Relate values
 

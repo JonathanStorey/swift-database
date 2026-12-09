@@ -135,27 +135,25 @@ struct ReferencedTests {
 
     @Test func aFetchedValueKeepsItsZoneEvenWithoutReferences() throws {
         let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self, Tag.self, Folder.self], file: nil))
-        context.zone = "work"
+        context.insert(Note(id: "w1"), in: "work")
         try context.insert(Tag(id: 9), into: Note(id: "w1"), at: \.tags)
         try context.save()
-        let note = try #require(try context.fetch(Note.self, id: "w1"))
-        context.zone = nil
+        let note = try #require(try context.fetch(Note.self, id: "w1", in: "work"))
         let zone: JSONRepresentation? = note.folder.references.zone
         #expect(zone != nil, "A @Reference holding nothing still knows its zone.")
         #expect(note.tags.zone == zone)
-        #expect(try tags(of: Note(id: "w1"), in: context) == [], "A note made in code is in the context's own zone, which has no such note.")
+        #expect(try tags(of: Note(id: "w1"), in: context) == [], "A note made in code and not drafted here is in the default zone, which has no such note.")
         #expect(try tags(of: note, in: context) == [9])
         try context.insert(Tag(id: 10), into: note, at: \.tags)
         #expect(try tags(of: note, in: context) == [9, 10])
-        #expect(try context.fetch(Tag.self, id: 10) == nil, "Written to the value's zone, whatever the context's.")
+        #expect(try context.fetch(Tag.self, id: 10) == nil, "Written to the value's zone, not the default.")
         try context.insert(Folder(id: "f1"), into: note, at: \.folder)
         #expect(try folder(of: note, in: context) == "f1")
-        context.zone = "work"
-        #expect(try context.fetch(Tag.self, id: 10) != nil)
-        #expect(try context.fetch(Folder.self, id: "f1") != nil)
+        #expect(try context.fetch(Tag.self, id: 10, in: "work") != nil)
+        #expect(try context.fetch(Folder.self, id: "f1", in: "work") != nil)
     }
 
-    @Test func aValueMadeInCodeUsesTheContextsZoneAndIsInserted() throws {
+    @Test func aValueMadeInCodeUsesTheDefaultZoneAndIsInserted() throws {
         let (context, _) = try context()
         let note = Note(id: "new")
         #expect(note.tags.zone == nil)

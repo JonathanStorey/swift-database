@@ -28,6 +28,9 @@ public final class Database<Server: SyncableServer>: Sendable {
     let olderSchemas: [String: JSONSchema]
     /// The schema of each registered type as the server describes it, keyed by type name.
     let serverSchemas: [String: Server.Schema]
+    /// Each `@Reference` and `@References` property paired with its other side, keyed by its path, such as
+    /// `"Note.tags"`, which deletes follow and predicates read a relationship by.
+    let relationships: [String: Relationship.Pairing]
     /// Each registered type, and the reference rows' type whenever a type has a reference, keyed by type name.
     ///
     /// A metatype never changes, so sharing them is safe, though Swift cannot prove it for a protocol's metatypes.
@@ -62,8 +65,8 @@ public final class Database<Server: SyncableServer>: Sendable {
     /// A file belongs to no server, so an app can open it with `Local` while it is built, then with a cloud server,
     /// and keep every value. A file another server synced is taken over as it opens: that server's tokens and tags
     /// are dropped, every value waits to be sent, and values in a zone `server` cannot decode, such as one shared
-    /// from another account, are deleted. Values without a zone move to `server`'s `defaultZone` when its zone is not
-    /// optional.
+    /// from another account, are deleted. Values without a zone move to `server`'s `defaultZone` when its zone cannot
+    /// read `null`, as a `String` cannot.
     ///
     /// Asset files live in `<file>.assets` beside it. A type with an `@Asset` below its top level throws, since no
     /// server can send it as a file.
@@ -89,12 +92,11 @@ public final class Database<Server: SyncableServer>: Sendable {
             throw .schema("\(name) is how values stored under a key are named, so a registered type cannot use it.")
         }
         schemas = described.addingStorage()
-        // Checked here, and paired again by each `Context`, so the database itself holds no relationships.
-        let references = try schemas.relationships()
+        relationships = try schemas.relationships()
         olderSchemas = schemas.mapValues(\.allowingMissingKeys)
         // A type the server refuses is the server's error, kept as it threw it. The reference rows are described too,
         // whenever a type has a reference, so the server can refuse them or work out their layout like any type's.
-        let synced: [any Codable.Type] = references.isEmpty ? types : types + [Relationship.Reference.self]
+        let synced: [any Codable.Type] = relationships.isEmpty ? types : types + [Relationship.Reference.self]
         serverSchemas = try synced.schemas { type in
             do { return try server.schema(for: type) } catch { throw DatabaseError.server(error) }
         }.addingStorage()
@@ -118,6 +120,7 @@ public final class Database<Server: SyncableServer>: Sendable {
         self.connection = Mutex(connection)
         try adopt()
         try removeUnusedAssets()
+        try updateIndexes()
     }
 
     deinit {

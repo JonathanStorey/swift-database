@@ -27,6 +27,7 @@ private struct Draft: Codable, Identifiable {
 /// A server whose conflicts keep its own side.
 private struct TheirsServer: SyncableServer {
     typealias Zone = String?
+    static let defaultZone: String? = nil
 
     var mergeStrategy: KeepMerge<JSONRepresentation> { .theirs }
 }
@@ -51,7 +52,7 @@ struct SaveTests {
     @Test func savesAnEmptyTag() throws {
         let database = try LocalDatabase(for: [], file: nil)
         try database.save(server: [serverRow("42", type: "Other", json: Data(#"{"id":42}"#.utf8), tag: Data())])
-        #expect(try database.text(#"SELECT id, hex(tag) FROM "values""#) == [[#"{"id":"42","type":"Other"}"#, ""]])
+        #expect(try database.text(#"SELECT id, hex(tag) FROM "values""#) == [[#"{"id":"42","type":"Other","zone":"Default"}"#, ""]])
     }
 
     @Test func replacesValueInSync() throws {
@@ -127,7 +128,7 @@ struct SaveTests {
 
     @Test func unreadableLocalChangesKeepTheServer() throws {
         let database = try LocalDatabase(for: [], file: nil)
-        try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES ('{"id":"1","type":"Note"}', '{"id":"1"}', 'garbage')"#)
+        try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES ('{"id":"1","type":"Note","zone":"Default"}', '{"id":"1"}', 'garbage')"#)
         try database.save(server: [server(#"{"id":"1","title":"B"}"#, tag: tag)])
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B"}"#))
@@ -203,7 +204,7 @@ struct SaveTests {
             batch.insert(Note(id: "1", title: "B"))
             batch.delete(Note(id: "2", title: "A"))
         }
-        try database.execute(#"INSERT INTO "values" (id, tag, value) VALUES ('{"id":"3","type":"Note"}', X'01', 'oops')"#)
+        try database.execute(#"INSERT INTO "values" (id, tag, value) VALUES ('{"id":"3","type":"Note","zone":"Default"}', X'01', 'oops')"#)
 
         try LocalDatabase.Session(database: database).transaction { $0.rebaseAll() }
         let row = try database.row("1")
@@ -386,7 +387,7 @@ struct SaveTests {
         let database = try LocalDatabase(for: [], file: nil)
         let patch = #"[{"remove":{"path":"/title"}}]"#
         for (key, value) in [("1", "oops"), ("2", "5"), ("3", "[1]"), ("4", #""text""#)] {
-            try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES (json_object('id', ?, 'type', 'Note'), ?, ?)"#, [key, value, patch])
+            try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES (json_object('id', ?, 'type', 'Note', 'zone', 'Default'), ?, ?)"#, [key, value, patch])
             try database.save(server: [server(#"{"id":"\#(key)","title":"B"}"#, tag: tag)])
             let row = try database.row(key)
             #expect(row.value == json(#"{"id":"\#(key)","title":"B"}"#))
@@ -397,7 +398,7 @@ struct SaveTests {
     @Test func serverWinsOverUnreadableLocalChanges() throws {
         let database = try LocalDatabase(for: [], file: nil)
         for (key, patch) in [("1", "garbage"), ("2", "{}"), ("3", "[]"), ("4", #""x""#), ("5", "[1,2]")] {
-            try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES (json_object('id', ?, 'type', 'Note'), ?, ?)"#, [key, #"{"id":"\#(key)","title":"A"}"#, patch])
+            try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES (json_object('id', ?, 'type', 'Note', 'zone', 'Default'), ?, ?)"#, [key, #"{"id":"\#(key)","title":"A"}"#, patch])
             try database.save(server: [server(#"{"id":"\#(key)","title":"B"}"#, tag: tag)])
             let row = try database.row(key)
             #expect(row.value == json(#"{"id":"\#(key)","title":"B"}"#))
@@ -407,7 +408,7 @@ struct SaveTests {
 
     @Test func localDeletionWithUnreadableChangesStillStands() throws {
         let database = try LocalDatabase(for: [], file: nil)
-        try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES ('{"id":"1","type":"Note"}', NULL, 'garbage')"#)
+        try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES ('{"id":"1","type":"Note","zone":"Default"}', NULL, 'garbage')"#)
         try database.save(server: [server(#"{"id":"1","title":"B"}"#, tag: tag)])
         let row = try database.row("1")
         #expect(row.value == nil)
@@ -417,7 +418,7 @@ struct SaveTests {
     @Test func appEditReplacesAnUnreadableStoredValueAsNew() throws {
         let database = try LocalDatabase(for: [], file: nil)
         for (key, value) in [("1", "oops"), ("2", "5"), ("3", "[1]")] {
-            try database.execute(#"INSERT INTO "values" (id, tag, value) VALUES (json_object('id', ?, 'type', 'Note'), X'01', ?)"#, [key, value])
+            try database.execute(#"INSERT INTO "values" (id, tag, value) VALUES (json_object('id', ?, 'type', 'Note', 'zone', 'Default'), X'01', ?)"#, [key, value])
             try database.transaction { $0.insert(Note(id: key, title: "B")) }
             let row = try database.row(key)
             #expect(row.value == json(#"{"id":"\#(key)","title":"B"}"#))
@@ -428,7 +429,7 @@ struct SaveTests {
 
     @Test func appEditOverUnreadableChangesMeasuresFromTheStoredValue() throws {
         let database = try LocalDatabase(for: [], file: nil)
-        try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES ('{"id":"1","type":"Note"}', '{"id":"1","title":"A"}', 'garbage')"#)
+        try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES ('{"id":"1","type":"Note","zone":"Default"}', '{"id":"1","title":"A"}', 'garbage')"#)
         try database.transaction { $0.insert(Note(id: "1", title: "B")) }
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B"}"#))
@@ -437,14 +438,14 @@ struct SaveTests {
 
     @Test func appRemovalOfAnUnreadableValueDeletesIt() throws {
         let database = try LocalDatabase(for: [], file: nil)
-        try database.execute(#"INSERT INTO "values" (id, tag, value) VALUES ('{"id":"1","type":"Note"}', X'01', 'oops')"#)
+        try database.execute(#"INSERT INTO "values" (id, tag, value) VALUES ('{"id":"1","type":"Note","zone":"Default"}', X'01', 'oops')"#)
         try database.transaction { $0.delete(Note(id: "1", title: "A")) }
         #expect(try database.text(#"SELECT * FROM "values""#).isEmpty)
     }
 
     @Test func appRemovalOverUnreadableChangesLeavesADeletion() throws {
         let database = try LocalDatabase(for: [], file: nil)
-        try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES ('{"id":"1","type":"Note"}', '{"id":"1","title":"A"}', 'garbage')"#)
+        try database.execute(#"INSERT INTO "values" (id, value, patch) VALUES ('{"id":"1","type":"Note","zone":"Default"}', '{"id":"1","title":"A"}', 'garbage')"#)
         try database.transaction { $0.delete(Note(id: "1", title: "A")) }
         let row = try database.row("1")
         #expect(row.value == nil)

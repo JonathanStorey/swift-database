@@ -263,13 +263,15 @@ changes. A rebase onto nothing drops a pending removal, since there is nothing l
 `Zone` is how the app names a group of values, and it is part of every stored address. Its encoding is therefore
 permanent: changing how a zone encodes orphans every value stored under the old text.
 
-- `DefaultZone` means a server without zones. It encodes as `null`, which is stored as absent.
-- An optional zone, such as `String?`, has `nil` as its default. Values in it are stored with no zone at all.
-- Any other zone, such as `String` or a struct, names its own `defaultZone`.
+- `DefaultZone` means a server without zones. It encodes as `null`, which is stored as absent, and is its own
+  `defaultZone`.
+- Any other zone, such as `String` or a struct, names its own `defaultZone`. A zone that encodes as `null`, such as
+  `nil` for `String?`, is stored with no zone at all.
 
-**Encode the user's own zones as a bare string.** A value saved by `Local` in zone `"work"` is stored with
-`"zone":"work"`. A cloud server whose zone in the user's own account also encodes as `"work"` keeps those values when
-the app moves from `Local` to it. Only a zone that needs more, such as one shared from another account, should encode
+**Encode the user's own zones as a bare string, and name the default `"Default"`.** A value saved by `Local` in zone
+`"work"` is stored with `"zone":"work"`, and one in its default zone with `"zone":"Default"`. A cloud server whose zone
+in the user's own account also encodes as `"work"` keeps those values when the app moves from `Local` to it, and one
+whose `defaultZone` encodes as `"Default"` keeps the default zone's values in its own. Only a zone that needs more, such as one shared from another account, should encode
 as an object. Swift does the same for a `RawRepresentable` enum, which encodes as its bare raw value:
 
 ```swift
@@ -599,7 +601,8 @@ while it is built, then with a cloud server, and keep every value. As the file o
 - **Values in a zone `Zone` cannot decode**, such as one shared from another account, are deleted after such a switch.
   Without another server's tokens they are logged and kept, so an app update whose `Zone` decodes less never deletes
   values as it launches.
-- **Values without a zone** move to `defaultZone` when `Zone` is not optional, keeping a value already there.
+- **Values without a zone** move to `defaultZone` when `Zone` cannot read `null`, as `String` cannot, keeping a value
+  already there.
 
 The server's first sync after a switch fetches everything, since it has no token, and then sends everything. A value
 the server already holds merges with the local one on the way in, so it is not uploaded twice. A value deleted while
