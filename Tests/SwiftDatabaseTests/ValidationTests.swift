@@ -164,6 +164,7 @@ private final class Recorder: Sendable {
 /// Keeps snapshots as they are, and records them.
 private struct RecordingServer: SyncableServer {
     typealias Zone = String?
+    static let defaultZone: String? = nil
     let recorder = Recorder()
 
     func encode(_ snapshots: [Database<RecordingServer>.Snapshot], using schemas: [String: JSONSchema]) throws -> [Database<RecordingServer>.Snapshot] {
@@ -175,6 +176,7 @@ private struct RecordingServer: SyncableServer {
 /// Keeps a `created` date to the millisecond, as CloudKit keeps a `Date`.
 private struct MillisecondServer: SyncableServer {
     typealias Zone = String?
+    static let defaultZone: String? = nil
 
     func encode(_ snapshots: [Database<MillisecondServer>.Snapshot], using schemas: [String: JSONSchema]) throws -> [Database<MillisecondServer>.Snapshot] {
         snapshots.map { snapshot in
@@ -191,6 +193,7 @@ private struct MillisecondServer: SyncableServer {
 /// Keeps text precomposed, as a server that normalizes Unicode does.
 private struct PrecomposingServer: SyncableServer {
     typealias Zone = String?
+    static let defaultZone: String? = nil
 
     func encode(_ snapshots: [Database<PrecomposingServer>.Snapshot], using schemas: [String: JSONSchema]) throws -> [Database<PrecomposingServer>.Snapshot] {
         snapshots.map { snapshot in
@@ -204,6 +207,7 @@ private struct PrecomposingServer: SyncableServer {
 /// relationships as fields does, and leaves out one-sided references unless `keepsOneSided`.
 private struct FoldingServer: SyncableServer {
     typealias Zone = String?
+    static let defaultZone: String? = nil
     typealias Snapshot = Database<FoldingServer>.Snapshot
 
     /// A value's record, with its references.
@@ -260,6 +264,7 @@ private struct FoldingServer: SyncableServer {
 /// Cannot read its own entities.
 private struct FailingServer: SyncableServer {
     typealias Zone = String?
+    static let defaultZone: String? = nil
 
     struct Failure: Error, Codable, Hashable {}
 
@@ -271,6 +276,7 @@ private struct FailingServer: SyncableServer {
 /// Loses every value on the way, but checks itself another way.
 private struct TrustingServer: SyncableServer {
     typealias Zone = String?
+    static let defaultZone: String? = nil
 
     func encode(_ snapshots: [Database<TrustingServer>.Snapshot], using schemas: [String: JSONSchema]) throws -> [Database<TrustingServer>.Snapshot] {
         []

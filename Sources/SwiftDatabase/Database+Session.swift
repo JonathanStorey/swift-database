@@ -141,7 +141,8 @@ extension Database {
     /// - After such a switch, values in a zone `Zone` cannot decode, such as one shared from another account, are
     ///   deleted: they are that account's, and this server cannot reach them. Without one they are logged and kept, so
     ///   an app version whose `Zone` decodes less never deletes values as it launches.
-    /// - Values without a zone move to `defaultZone` when `Zone` is not optional, keeping a value already there.
+    /// - Values without a zone move to `defaultZone` when `Zone` cannot read `null`, as a `String` cannot, keeping a
+    ///   value already there.
     func adopt() throws(Error) {
         let prefix: String = tokenName("")
         try write(by: serverAuthor) { (connection, ids) throws(Error) in
@@ -160,7 +161,7 @@ extension Database {
                     }
                     log("values in zone \(zone) deleted, \(Server.self) cannot name it")
                     try delete(where: "id -> '$.zone' = json(?)", [zone], in: connection, changing: &ids)
-                } else if !(Server.Zone.self is any ExpressibleByNilLiteral.Type) {
+                } else if (try? JSONRepresentation.null.decode(Server.Zone.self)) == nil {
                     let defaultZone: JSONRepresentation = JSONRepresentation(identifier: Server.defaultZone)
                     for columns in try connection.execute(#"SELECT id FROM "values" WHERE id -> '$.zone' IS NULL"#) {
                         guard let key = columns[0] as? String, case .object(var object)? = JSONRepresentation(object: Data(key.utf8)) else { continue }

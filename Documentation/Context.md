@@ -25,7 +25,6 @@ on its own when the app stops being active. Make another context for drafts kept
 ```swift
 let context: LocalDatabase.Context = database.mainContext
 let editor = LocalDatabase.Context(database)                    // its own drafts, saved only when asked
-let work = LocalDatabase.Context(database, zone: "work")         // its own drafts, in another zone
 ```
 
 Each context follows its database for as long as it lives, and keeps the database alive. Code that is not already on
@@ -45,8 +44,9 @@ A value is a struct, so an edit is a copy until the context gets it back:
 }
 ```
 
-- **`insert(_:)`** opens or replaces the draft of a value with that id, in the context's `zone`. It is an upsert: the
-  same call adds a new value and changes a saved one. A value inserted exactly as it is saved is no change.
+- **`insert(_:in:)`** opens or replaces the draft of a value with that id, in the server's `defaultZone` unless it
+  names another. It is an upsert: the same call adds a new value and changes a saved one. A value inserted exactly as
+  it is saved is no change.
 - **`fetch`** and **`count`** read each draft first, then the database, so the edit shows at once everywhere the
   context is read.
 - **`save()`** writes every changed draft, in every zone, in one transaction. Each one merges onto whatever was saved
@@ -55,9 +55,20 @@ A value is a struct, so an edit is a copy until the context gets it back:
 - **`rollback()`** drops every draft, references included, so reads show the saved values again.
 - **`hasChanges`** says whether `save()` has anything to write.
 
-Changes go to the context's `zone`. Reads can name another with `in:`, such as
-`context.fetch(Note.self, in: sharedZone)`. To change a value in another zone, set `zone` first, or use a context made
-for that zone.
+## Work in another zone
+
+Every call works in the server's `defaultZone` unless it names another with `in:`, as the database and its batches
+do. One context keeps drafts in any number of zones, and `save()`, `rollback()` and undo cover them all:
+
+```swift
+var agenda: Note = try context.fetch(Note.self, id: id, in: sharedZone) ?? Note(id: id)
+agenda.title = "Agenda"
+context.insert(agenda, in: sharedZone)
+try context.save()
+```
+
+A value does not know the zone it was fetched from, so a value from another zone goes back with `in:`. Without it,
+`insert` drafts a new value in the default zone, which is how a value is copied from one zone to another.
 
 ## Keep edits apart in a second context
 
@@ -128,7 +139,8 @@ try context.insert(tag, into: note, at: \.tags)        // a new tag is inserted 
 try context.remove(tag, from: note, at: \.tags)        // both values stay
 ```
 
-A reference is written in the zone its holder was fetched from, since references never cross zones. Both calls throw
+A reference is written in the zone its holder was fetched from, since references never cross zones. A holder made in
+code has no such zone, so it is the zone the context inserted it in, else the default zone. Both calls throw
 `DatabaseError.schema` when the key path is not a reference property pointing at the target's type.
 
 A context reads references live, drafts included, whatever the value in hand holds:
@@ -290,14 +302,13 @@ A context needs none of this: `save()` merges each draft onto whatever was saved
 
 ## Read and write values stored under a key
 
-A value stored under a key, as `@DataStorage` keeps one, is read with `fetch(forKey:default:)` and written in a
-transaction:
+A value stored under a key, as `@DataStorage` keeps one, is read and written by the context or in a transaction:
 
 ```swift
 let preferences: Preferences = try context.fetch(forKey: "preferences", default: Preferences())   // observed
-try database.transaction { $0.insert(preferences, forKey: "preferences") }
+try context.insert(preferences, forKey: "preferences")
+try context.delete(Preferences.self, forKey: "preferences")
 try database.transaction { $0.update(Preferences.self, forKey: "preferences") { $0.launches += 1 } }
-try database.transaction { $0.delete(Preferences.self, forKey: "preferences") }
 ```
 
 A stored value is saved at once, never drafted, as `UserDefaults` saves, so `save()`, `rollback()` and `hasChanges`

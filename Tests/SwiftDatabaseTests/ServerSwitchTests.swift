@@ -5,10 +5,17 @@ import Testing
 /// A second syncing server, as an app moves from one cloud to another.
 private struct OtherServer: SyncableServer {
     typealias Zone = String?
+    static let defaultZone: String? = nil
     typealias Token = Int
 
     func fetchChanges(into session: Database<OtherServer>.Session) async throws {}
     func sendChanges(from session: Database<OtherServer>.Session) async throws {}
+}
+
+/// A server that never syncs, whose zones are optional names, with no name as its default, stored as absent.
+private struct UnnamedServer: SyncableServer {
+    typealias Zone = String?
+    static let defaultZone: String? = nil
 }
 
 /// A server whose zones are numbers, so it can name neither a missing zone nor a named one.
@@ -28,7 +35,8 @@ struct ServerSwitchTests {
             batch.insert(Note(id: "2", title: "B"), in: "work")
         }
         let cloud = try Database(for: [Note.self], server: KeyedServer(), file: file)
-        #expect(try cloud.fetch(Note.self, id: "1") == Note(id: "1", title: "A"))
+        #expect(try cloud.fetch(Note.self, id: "1") == nil, "Local's default zone is a zone like any other here.")
+        #expect(try cloud.fetch(Note.self, id: "1", in: Local.defaultZone) == Note(id: "1", title: "A"))
         #expect(try cloud.fetch(Note.self, id: "2", in: "work") == Note(id: "2", title: "B"))
         let pending = try cloud.pending()
         #expect(pending.count == 2)
@@ -69,7 +77,7 @@ struct ServerSwitchTests {
     }
 
     @Test func valuesWithoutAZoneMoveToTheDefaultZone() throws {
-        let local = try LocalDatabase(for: [Note.self], file: file)
+        let local = try Database(for: [Note.self], server: UnnamedServer(), file: file)
         try local.transaction { batch in
             batch.insert(Note(id: "1", title: "A"))
             batch.insert(Note(id: "2", title: "B"), in: "work")
@@ -94,7 +102,7 @@ struct ServerSwitchTests {
     }
 
     @Test func aValueAlreadyInTheDefaultZoneStays() throws {
-        let local = try LocalDatabase(for: [Note.self], file: file)
+        let local = try Database(for: [Note.self], server: UnnamedServer(), file: file)
         try local.transaction { $0.insert(Note(id: "1", title: "Without a zone")) }
         try local.execute(#"INSERT INTO "values" (id, value) VALUES ('{"id":"1","type":"Note","zone":1}', '{"id":"1","title":"In zone 1"}')"#)
         let numbered = try Database(for: [Note.self], server: NumberedServer(), file: file)

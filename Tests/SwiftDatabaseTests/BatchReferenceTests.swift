@@ -101,7 +101,7 @@ struct BatchReferenceTests {
     @Test func aRevertedNewValueLeavesNoReferences() throws {
         let database = try database()
         try database.transaction { $0.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags) }
-        _ = try database.apply([.revert(LocalDatabase.Snapshot.ID(Note.self, id: "n1", zone: nil))])
+        _ = try database.apply([.revert(LocalDatabase.Snapshot.ID(Note.self, id: "n1"))])
         #expect(try database.fetch(Note.self, id: "n1") == nil, "Never synced, so reverting deletes it.")
         #expect(try savedReferences(in: database) == 0)
     }

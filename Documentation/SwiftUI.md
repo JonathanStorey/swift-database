@@ -41,8 +41,8 @@ struct NoteList: View {
 }
 ```
 
-`database(_:)` gives part of the hierarchy another context, such as one working in a shared zone or one an editor
-saves on its own. Every wrapper below it reads that context.
+`database(_:)` gives part of the hierarchy another context, such as one an editor saves or drops on its own. Every
+wrapper below it reads that context.
 
 ## Show a list
 
@@ -70,8 +70,8 @@ struct SearchResults: View {
 }
 ```
 
-`@Records(in: zone)` reads one zone whatever the context's `zone` is, and without it the list follows the context's
-`zone` as it changes.
+Without `in:`, a list reads the server's `defaultZone`. `@Records(in: sharedZone)` reads another, such as a zone shared
+with the user, from the same context, whose drafts in every zone stay until it saves.
 
 > [!IMPORTANT]
 > A query that fails, such as one whose predicate names a computed property, shows no values and logs the error,

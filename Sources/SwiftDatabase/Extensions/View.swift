@@ -60,13 +60,13 @@ extension View {
         self.database(database.mainContext)
     }
 
-    /// Puts `context` in the environment in place of the `mainContext`, for views working apart from it, such as in
-    /// another zone, and for the `@Records` properties of those views.
+    /// Puts `context` in the environment in place of the `mainContext`, for views whose drafts are kept apart from it,
+    /// such as an editor saved or dropped as a whole, and for the `@Records` properties of those views.
     ///
     /// ```swift
-    /// @State private var shared = AppDatabase.Context(database, zone: sharedZone)
+    /// @State private var editor = AppDatabase.Context(database)
     ///
-    /// NoteList().database(shared)
+    /// NoteEditor(id: id).database(editor)
     /// ```
     public func database<Server: SyncableServer>(_ context: Database<Server>.Context) -> some View {
         environment(context).environment(\.recordsContext, context)

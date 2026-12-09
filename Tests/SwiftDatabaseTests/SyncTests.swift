@@ -7,6 +7,7 @@ import Versioning
 /// A server whose tokens count pages: token `n` covers the first `n` pages.
 private final class PagedServer: SyncableServer {
     typealias Zone = String?
+    static let defaultZone: String? = nil
     typealias Identifier = Database<PagedServer>.Snapshot.ID
     typealias Token = Int
     typealias Snapshot = Database<PagedServer>.Snapshot
@@ -55,6 +56,7 @@ private final class PagedServer: SyncableServer {
 /// account keeps what was saved while signed out.
 private final class AccountServer: SyncableServer {
     typealias Zone = String?
+    static let defaultZone: String? = nil
     typealias Token = String
     struct Failure: Error, Codable, Hashable {}
 
@@ -81,6 +83,7 @@ private final class AccountServer: SyncableServer {
 /// A server that sends each `Bookmark` with the title of the `Note` with the same id, read while sending.
 private final class RelationServer: SyncableServer {
     typealias Zone = String?
+    static let defaultZone: String? = nil
     typealias Identifier = Database<RelationServer>.Snapshot.ID
     typealias Token = Int
     typealias Snapshot = Database<RelationServer>.Snapshot

@@ -62,8 +62,8 @@ public final class Database<Server: SyncableServer>: Sendable {
     /// A file belongs to no server, so an app can open it with `Local` while it is built, then with a cloud server,
     /// and keep every value. A file another server synced is taken over as it opens: that server's tokens and tags
     /// are dropped, every value waits to be sent, and values in a zone `server` cannot decode, such as one shared
-    /// from another account, are deleted. Values without a zone move to `server`'s `defaultZone` when its zone is not
-    /// optional.
+    /// from another account, are deleted. Values without a zone move to `server`'s `defaultZone` when its zone cannot
+    /// read `null`, as a `String` cannot.
     ///
     /// Asset files live in `<file>.assets` beside it. A type with an `@Asset` below its top level throws, since no
     /// server can send it as a file.

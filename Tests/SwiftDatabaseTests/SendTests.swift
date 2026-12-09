@@ -21,6 +21,7 @@ private struct Post: Codable, Identifiable {
 /// A server that records what it is sent and accepts all of it with `tag`, or none of it.
 private final class Uploader: SyncableServer {
     typealias Zone = String?
+    static let defaultZone: String? = nil
     typealias Token = Int
     typealias Snapshot = Database<Uploader>.Snapshot
 

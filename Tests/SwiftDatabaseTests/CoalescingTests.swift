@@ -7,6 +7,7 @@ import Versioning
 /// A server whose first fetch waits until the test opens it, so other syncs arrive while it runs.
 private final class SlowServer: SyncableServer {
     typealias Zone = String?
+    static let defaultZone: String? = nil
     typealias Token = Int
     typealias Snapshot = Database<SlowServer>.Snapshot
     struct Failure: Error, Codable, Hashable {}

@@ -43,7 +43,7 @@ extension Database {
         let patch = String(decoding: try JSONEncoder().encode(base.difference(from: ours ?? .null)), as: UTF8.self)
         try execute(
             #"INSERT OR REPLACE INTO "values" (id, value, patch) VALUES (?, ?, ?)"#,
-            [LocalDatabase.Snapshot.ID(type: type, id: try #require(base["id"]), zone: nil).text, ours?.description, patch]
+            [Snapshot.ID(type: type, id: try #require(base["id"]), zone: Server.defaultZone).text, ours?.description, patch]
         )
     }
 
@@ -54,22 +54,21 @@ extension Database {
 }
 
 /// A row from the server for the value of `type` whose id is `key`.
-func serverRow<Server: SyncableServer>(_ key: String, type: String = "Note", json: Data, tag: Data?, zone: String? = nil) -> Database<Server>.Snapshot
-where Server.Zone == String? {
+func serverRow<Server: SyncableServer>(
+    _ key: String, type: String = "Note", json: Data, tag: Data?, zone: Server.Zone = Server.defaultZone
+) -> Database<Server>.Snapshot {
     Database<Server>.Snapshot(id: Database<Server>.Snapshot.ID(type: type, id: key, zone: zone), json: json, tag: tag)
 }
 
 /// A row from the server whose id is the JSON's `"id"`.
-func server<Server: SyncableServer>(_ text: String, type: String = "Note", tag: Data?) -> Database<Server>.Snapshot
-where Server.Zone == String? {
+func server<Server: SyncableServer>(_ text: String, type: String = "Note", tag: Data?) -> Database<Server>.Snapshot {
     let id = JSONRepresentation(text: text)?["id"] ?? .null
-    return Database<Server>.Snapshot(id: Database<Server>.Snapshot.ID(type: type, id: id, zone: nil), json: Data(text.utf8), tag: tag)
+    return Database<Server>.Snapshot(id: Database<Server>.Snapshot.ID(type: type, id: id, zone: Server.defaultZone), json: Data(text.utf8), tag: tag)
 }
 
 /// A removal from the server of the value of `type` whose id is `key`.
-func removal<Server: SyncableServer>(_ key: String, type: String = "Note") -> Database<Server>.Snapshot
-where Server.Zone == String? {
-    Database<Server>.Snapshot(id: Database<Server>.Snapshot.ID(type: type, id: key, zone: nil), json: nil, tag: nil)
+func removal<Server: SyncableServer>(_ key: String, type: String = "Note") -> Database<Server>.Snapshot {
+    Database<Server>.Snapshot(id: Database<Server>.Snapshot.ID(type: type, id: key, zone: Server.defaultZone), json: nil, tag: nil)
 }
 
 extension DatabaseError {

@@ -60,7 +60,7 @@ struct ContextTests {
 
     @Test func aValueThisTypeCannotReadCanStillBeDeleted() throws {
         let context = try context()
-        let id = LocalDatabase.Snapshot.ID(type: "Note", id: "1", zone: nil)
+        let id = LocalDatabase.Snapshot.ID(type: "Note", id: "1", zone: Local.defaultZone)
         try context.database.execute(#"INSERT INTO "values" (id, value) VALUES (?, ?)"#, [id.text, #"{"id":"1","title":5}"#])
         #expect(try context.delete(Note.self, id: "1") == nil, "Unreadable, so nothing to return.")
         #expect(context.hasChanges)
@@ -68,17 +68,21 @@ struct ContextTests {
         #expect(try context.database.text(#"SELECT value FROM "values""#) == [[nil]], "Removed, and kept as a deletion to send.")
     }
 
-    @Test func theMainContextIsMadeOnceInTheDefaultZone() throws {
+    @Test func theMainContextIsMadeOnce() throws {
         let database = try LocalDatabase(for: [Note.self], file: nil)
         #expect(database.mainContext === database.mainContext)
-        #expect(database.mainContext.zone == nil)
         database.mainContext.insert(Note(id: "1", title: "A"))
         #expect(database.mainContext.hasChanges)
     }
 
-    @Test func aContextStartsInItsZone() throws {
-        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil), zone: "work")
-        context.insert(Note(id: "1", title: "Work"))
+    @Test func everyCallWorksInTheZoneItNames() throws {
+        let context = try context()
+        context.insert(Note(id: "1", title: "Work"), in: "work")
+        #expect(try context.fetch(Note.self, id: "1") == nil, "Not in the default zone.")
+        #expect(try context.fetch(Note.self, id: "1", in: "work")?.title == "Work")
+        #expect(try context.refresh(Note(id: "1", title: "Old"), in: "work")?.title == "Work")
+        #expect(try context.count(Note.self, in: "work") == 1)
+        #expect(try context.count(Note.self) == 0)
         try context.save()
         #expect(try context.database.fetch(Note.self, id: "1", in: "work")?.title == "Work")
         #expect(try context.database.fetch(Note.self, id: "1") == nil)
@@ -87,15 +91,11 @@ struct ContextTests {
     @Test func eachZoneHasItsOwnDrafts() throws {
         let context = try context()
         context.insert(Note(id: "1", title: "Home"))
-        context.zone = "work"
-        context.insert(Note(id: "1", title: "Work"))
-        #expect(try context.fetch(Note.self, id: "1")?.title == "Work")
-        #expect(try context.fetch(Note.self).map(\.title) == ["Work"])
-        context.zone = nil
-        #expect(try context.fetch(Note.self, id: "1")?.title == "Home", "Changing zones keeps each zone's drafts.")
-        context.zone = "work"
-        try context.delete(Note.self, id: "1")
-        context.zone = nil
+        context.insert(Note(id: "1", title: "Work"), in: "work")
+        #expect(try context.fetch(Note.self, id: "1", in: "work")?.title == "Work")
+        #expect(try context.fetch(Note.self, in: "work").map(\.title) == ["Work"])
+        #expect(try context.fetch(Note.self, id: "1")?.title == "Home", "Each zone keeps its own drafts.")
+        try context.delete(Note.self, id: "1", in: "work")
         #expect(try context.fetch(Note.self, id: "1")?.title == "Home")
         try context.save()
         #expect(try context.database.fetch(Note.self, id: "1")?.title == "Home")
@@ -236,20 +236,21 @@ struct ContextReferenceTests {
 
     @Test func aReferenceFetchesItsTargetsFromItsOwnZone() throws {
         let context = try context(for: [Note.self, Tag.self, Folder.self])
-        context.zone = "work"
+        // A value made in code is related in the zone this context inserted it in.
+        context.insert(Folder(id: "f1"), in: "work")
         try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
         try context.insert(Tag(id: 2), into: Note(id: "n1"), at: \.tags)
         try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
-        let note: Note = try #require(try context.fetch(Note.self, id: "n1"))
-        context.zone = nil
+        let note: Note = try #require(try context.fetch(Note.self, id: "n1", in: "work"))
         #expect(try context.fetch(Folder.self, id: "f1") == nil, "Not in the default zone.")
+        #expect(try context.fetch(Note.self, id: "n1") == nil)
+        #expect(try context.fetch(Note(id: "n1").tags).map(\.id) == [2, 1], "A note made in code is found where this context holds it.")
         #expect(try context.fetch(note.folder)?.id == "f1", "Unsaved, and read from the note's zone.")
         #expect(try context.fetch(note.tags).map(\.id) == [2, 1], "In reference order.")
         try context.save()
         #expect(try context.database.fetch(note.folder)?.id == "f1")
         #expect(try context.database.fetch(note.tags).map(\.id) == [2, 1])
-        context.zone = "work"
-        try context.delete(Tag.self, id: 2)
+        try context.delete(Tag.self, id: 2, in: "work")
         #expect(try context.fetch(note.tags).map(\.id) == [1], "A deleted target is left out.")
         #expect(try context.fetch(nil as Reference<Folder>) == nil)
     }
@@ -604,14 +605,13 @@ struct ContextDeleteRuleTests {
 
     @Test func deletingAZoneEmptiesItUntilRollbackOrSave() throws {
         let context = try context(for: [Note.self, Tag.self, Folder.self])
-        context.zone = "work"
-        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
-        context.zone = nil
+        context.insert(Note(id: "n1"), in: "work")
         try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
         try context.save()
-        context.zone = "work"
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.save()
+        context.insert(Note(id: "n2"), in: "work")
         try context.insert(Folder(id: "f1"), into: Note(id: "n2"), at: \.folder)
-        context.zone = nil
         context.insert(Folder(id: "f9"))
 
         try context.delete(zone: "work")
@@ -944,7 +944,7 @@ struct ContextQueryTests {
         context.insert(Note(id: "5", title: "a"))
         try context.delete(Note.self, id: "8")
         let all: [Note] = try (1...10).compactMap { try context.fetch(Note.self, id: "\($0)") }
-            .sorted { LocalDatabase.Snapshot.ID(type: "Note", id: $0.id, zone: nil).text < LocalDatabase.Snapshot.ID(type: "Note", id: $1.id, zone: nil).text }
+            .sorted { LocalDatabase.Snapshot.ID(Note.self, id: $0.id).text < LocalDatabase.Snapshot.ID(Note.self, id: $1.id).text }
         for sort in [[], [SortDescriptor(\Note.title)], [SortDescriptor(\Note.title, order: .reverse)]] {
             for offset in 0..<6 {
                 let expected: [String] = Array(all.sorted(using: sort).dropFirst(offset).prefix(3)).map(\.id)
