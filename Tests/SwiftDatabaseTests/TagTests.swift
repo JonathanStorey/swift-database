@@ -43,7 +43,7 @@ struct TagTests {
         try session.transaction { $0.merge(snapshot: fetched("A", tag: first)) }
         let id = Snapshot.ID(Note.self, id: note.id, zone: VersionedServer.defaultZone)
         #expect(try session.fetch(id: id)?.tag == first)
-        #expect(try database.text(#"SELECT CAST(tag AS TEXT) FROM "values""#) == [[#"{"version":1,"synced":-978306200}"#]])
+        #expect(try database.text(#"SELECT json_extract(CAST(tag AS TEXT), '$.version', '$.synced') FROM "values""#) == [["[1,-978306200]"]], "JSON, in whatever key order the encoder chose.")
         try database.transaction { $0.insert(Note(id: "1", title: "B")) }
         #expect(try session.pending().map(\.tag) == [first], "Each pending snapshot carries the tag of the version it changes.")
     }
