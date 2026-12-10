@@ -432,7 +432,7 @@ extension Database {
                     guard try connection.stored(referenceID.text)?.value == nil else { continue }
                     // Each side holding one value lets go of the one it held, such as the note's old folder.
                     for end in found.replacing {
-                        for old in try references(of: end.value, in: connection) where old.source == end.path || old.target == end.path {
+                        for old in try references(at: [end.path], in: source.id.zone, in: connection) {
                             let oldID = Snapshot.ID(Relationship.Reference.self, id: old.id, zone: source.id.zone)
                             try remove(Snapshot(id: oldID, json: nil, tag: nil), in: connection)
                             ids.insert(oldID)
@@ -459,9 +459,18 @@ extension Database {
                 case .updating(let selecting, let edit):
                     // Read under the lock, so nothing saved since the app read a value is lost.
                     let (condition, arguments) = try selecting(self)
+                    var rows: [(id: Snapshot.ID, json: String)] = []
                     for columns in try connection.execute(#"SELECT id, value FROM "values" WHERE value IS NOT NULL AND (\#(condition))"#, arguments) {
                         guard let text = columns[0] as? String, let id = Snapshot.ID(text: text), let json = columns[1] as? String else { continue }
-                        let userInfo: [CodingUserInfoKey: any Sendable] = try referenceInfo(for: id, in: connection)
+                        rows.append((id, json))
+                    }
+                    // Every value's references in one statement, sorted out by value, rather than a statement for each.
+                    let referenced: [Snapshot.ID] = rows.map(\.id).filter { schemas[$0.type]?.referenceNames.isEmpty == false }
+                    let references: [[String]: [Relationship.Reference]] = referenced.isEmpty ? [:] : .init(byEnd: try self.references(of: referenced, in: connection))
+                    for (id, json) in rows {
+                        let userInfo: [CodingUserInfoKey: any Sendable] = schemas[id.type]?.referenceNames.isEmpty == false
+                            ? [.references: references[[id.type, id.id.text], default: []], .holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
+                            : [:]
                         guard let edited: Data = edit(self, id, resolvingAssets(in: Data(json.utf8), type: id.type), userInfo) else { continue }
                         try store(Snapshot(id: id, json: edited, tag: nil), json: edited, in: connection)
                         ids.insert(id)

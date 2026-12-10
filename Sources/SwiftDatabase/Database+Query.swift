@@ -55,10 +55,19 @@ extension Database {
         let isSorted: Bool = !terms.contains(nil)
         let order: String = (isSorted ? terms.compactMap(\.self) : []).map { $0 + ", " }.joined() + "id"
         if isSorted { arguments += [Int64(limit ?? -1), Int64(offset)] }
-        var values: [T] = []
+        var rows: [(id: Snapshot.ID, json: String)] = []
         for columns in try execute(#"SELECT id, value FROM "values" WHERE \#(condition) ORDER BY \#(order)\#(isSorted ? " LIMIT ? OFFSET ?" : "")"#, arguments) {
             guard let text = columns[0] as? String, let id = Snapshot.ID(text: text), let json = columns[1] as? String else { continue }
-            let userInfo: [CodingUserInfoKey: any Sendable] = try referenceInfo(for: id)
+            rows.append((id, json))
+        }
+        // Every value's references in one statement, sorted out by value, rather than a statement for each.
+        let hasReferences: Bool = schemas[name]?.referenceNames.isEmpty == false
+        let references: [[String]: [Relationship.Reference]] = hasReferences ? .init(byEnd: try self.references(of: rows.map(\.id))) : [:]
+        var values: [T] = []
+        for (id, json) in rows {
+            let userInfo: [CodingUserInfoKey: any Sendable] = hasReferences
+                ? [.references: references[[id.type, id.id.text], default: []], .holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
+                : [:]
             if let value: T = decode(type, from: resolvingAssets(in: Data(json.utf8), type: name), id: id, userInfo: userInfo) { values.append(value) }
         }
         guard !isSorted else { return values }
@@ -135,34 +144,54 @@ extension Database {
     /// Every saved reference touching any of `ids`, as `references(of:)` reads them, through `connection`: one
     /// statement for each zone, however many values there are.
     ///
-    /// Each end that can hold a value is matched exactly, which the `Reference.source` and `Reference.target` indexes
-    /// serve: one for each of its properties, such as `{"id":"\"n1\"","path":"tags","type":"Note"}`, and one without a
-    /// property for the target of a one-sided reference. The ends go in as one JSON list, which each index is searched
-    /// for once.
+    /// Each end that can hold a value is matched: one for each of its properties, such as
+    /// `{"id":"\"n1\"","path":"tags","type":"Note"}`, and one without a property for the target of a one-sided
+    /// reference.
     func references(of ids: [Snapshot.ID], in connection: borrowing Connection) throws(Error) -> [Relationship.Reference] {
         var references: [Relationship.Reference] = []
         for (zone, ids) in Dictionary(grouping: ids, by: \.zone) {
-            // As canonical JSON, the text the stored ends are compared as.
-            var ends: [JSONRepresentation] = []
+            var ends: [Relationship.Reference.Path] = []
             for id in ids {
-                ends.append(JSONRepresentation(identifier: Relationship.Reference.Path(type: id.type, path: nil, id: id.id)))
+                ends.append(Relationship.Reference.Path(type: id.type, path: nil, id: id.id))
                 for name in schemas[id.type]?.referenceNames ?? [] {
-                    ends.append(JSONRepresentation(identifier: Relationship.Reference.Path(type: id.type, path: name, id: id.id)))
+                    ends.append(Relationship.Reference.Path(type: id.type, path: name, id: id.id))
                 }
             }
-            let list: String = JSONRepresentation.array(ends).text
-            let (zoneCondition, zoneArguments) = Self.condition(for: zone)
-            // The type is written out, not bound, so the partial indexes on the references apply. Each side of the
-            // union searches one of them, and the union drops a reference holding two of the ends.
-            let select: String = #"SELECT id, value FROM "values" WHERE id ->> '$.type' = 'Reference' AND \#(zoneCondition) AND value IS NOT NULL"#
-            let sql: String = "\(select) AND value ->> '$.source' IN (SELECT value FROM json_each(?)) UNION \(select) AND value ->> '$.target' IN (SELECT value FROM json_each(?))"
-            for columns in try connection.execute(sql, zoneArguments + [list] + zoneArguments + [list]) {
-                guard let text = columns[1] as? String, let reference = try? JSONDecoder().decode(Relationship.Reference.self, from: Data(text.utf8)) else {
-                    log("\(columns[0] as? String ?? "?") unreadable reference, left out")
-                    continue
-                }
-                references.append(reference)
+            references += try self.references(at: ends, in: zone, in: connection)
+        }
+        return references
+    }
+
+    /// Every saved reference in `zone` holding any of `ends`, through `connection`, in one statement.
+    ///
+    /// Each end is matched exactly, which the `Reference.source` and `Reference.target` indexes serve. The ends go in
+    /// as one JSON list, which each index is searched for once.
+    func references(at ends: [Relationship.Reference.Path], in zone: Zone, in connection: borrowing Connection) throws(Error) -> [Relationship.Reference] {
+        // As canonical JSON, the text the stored ends are compared as, which `Path` encodes as: keys sorted, and no
+        // `path` without a property. Built directly, since encoding thousands of paths is slow.
+        let list: String = JSONRepresentation.array(ends.map { end in
+            .object([("id", .string(end.id))] + (end.path.map { [("path", .string($0))] } ?? []) + [("type", .string(end.type))])
+        }).text
+        let (zoneCondition, zoneArguments) = Self.condition(for: zone)
+        // The type is written out, not bound, so the partial indexes on the references apply. Each side of the union
+        // searches one of them, and the union drops a reference holding two of the ends.
+        let select: String = #"SELECT id, value FROM "values" WHERE id ->> '$.type' = 'Reference' AND \#(zoneCondition) AND value IS NOT NULL"#
+        let sql: String = "\(select) AND value ->> '$.source' IN (SELECT value FROM json_each(?)) UNION \(select) AND value ->> '$.target' IN (SELECT value FROM json_each(?))"
+        let arguments: [(any Sendable)?] = zoneArguments + [list] + zoneArguments + [list]
+        // As one JSON list, decoded at once, which is far quicker than decoding each reference on its own.
+        let decoder = JSONDecoder()
+        if let text = try connection.execute("SELECT json_group_array(json(value)) FROM (\(sql))", arguments).first?.first as? String,
+           let references = try? decoder.decode([Relationship.Reference].self, from: Data(text.utf8)) {
+            return references
+        }
+        // One of them is unreadable, so each is read on its own to leave out only those.
+        var references: [Relationship.Reference] = []
+        for columns in try connection.execute(sql, arguments) {
+            guard let text = columns[1] as? String, let reference = try? decoder.decode(Relationship.Reference.self, from: Data(text.utf8)) else {
+                log("\(columns[0] as? String ?? "?") unreadable reference, left out")
+                continue
             }
+            references.append(reference)
         }
         return references
     }

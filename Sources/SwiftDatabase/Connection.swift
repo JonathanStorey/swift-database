@@ -7,6 +7,9 @@ import Versioning
 /// It is noncopyable, so the handle can never be duplicated or outlive its owner.
 struct Connection: ~Copyable {
     let handle: OpaquePointer
+    /// Each statement prepared so far, by its SQL, kept to run again. Preparing one reads the whole schema, every
+    /// `@Indexed` property's index included, which costs more than most statements take to run.
+    private let statements: UnsafeMutablePointer<[String: OpaquePointer]>
 
     init(path: String) throws(DatabaseError) {
         var handle: OpaquePointer?
@@ -19,9 +22,14 @@ struct Connection: ~Copyable {
             throw error
         }
         self.handle = handle
+        statements = .allocate(capacity: 1)
+        statements.initialize(to: [:])
     }
 
     deinit {
+        for statement in statements.pointee.values { sqlite3_finalize(statement) }
+        statements.deinitialize(count: 1)
+        statements.deallocate()
         sqlite3_close_v2(handle)
     }
 }
@@ -158,10 +166,26 @@ extension Connection {
     /// column returns the same way: `Data` for a blob, `nil` for `NULL`, and a `String` of its text otherwise.
     @discardableResult
     func execute(_ sql: String, _ arguments: [(any Sendable)?] = []) throws(DatabaseError) -> [[(any Sendable)?]] {
-        var statement: OpaquePointer?
-        let code = sqlite3_prepare_v2(handle, sql, -1, &statement, nil)
-        guard code == SQLITE_OK, let statement else { throw DatabaseError(code: code, handle: handle) }
-        defer { sqlite3_finalize(statement) }
+        let statement: OpaquePointer
+        if let prepared: OpaquePointer = statements.pointee[sql] {
+            statement = prepared
+        } else {
+            var prepared: OpaquePointer?
+            let code = sqlite3_prepare_v2(handle, sql, -1, &prepared, nil)
+            guard code == SQLITE_OK, let prepared else { throw DatabaseError(code: code, handle: handle) }
+            // Queries an app builds as it runs, such as each predicate's, could add up, so the cache starts over.
+            if statements.pointee.count >= 256 {
+                for statement in statements.pointee.values { sqlite3_finalize(statement) }
+                statements.pointee.removeAll()
+            }
+            statements.pointee[sql] = prepared
+            statement = prepared
+        }
+        // Ready to run again, holding no lock and no argument, however this run ends.
+        defer {
+            sqlite3_reset(statement)
+            sqlite3_clear_bindings(statement)
+        }
         for (index, argument) in arguments.enumerated() {
             let code = statement.bind(argument, at: Int32(index + 1))
             guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
