@@ -47,7 +47,7 @@ struct IndexTests {
         var arguments: [(any Sendable)?] = []
         let condition: String = try database.condition(of: name, where: predicate, excluding: [], in: Zone.default, arguments: &arguments)
         let order: [String] = sortBy.compactMap { $0.sql(on: #""values".value"#, schema: database.schemas[name]) } + ["id"]
-        let sql: String = #"EXPLAIN QUERY PLAN SELECT id, value FROM "values" WHERE \#(condition) ORDER BY \#(order.joined(separator: ", ")) LIMIT 50"#
+        let sql: String = #"EXPLAIN QUERY PLAN SELECT zone, owner, type, id, value FROM "values" WHERE \#(condition) ORDER BY \#(order.joined(separator: ", ")) LIMIT 50"#
         return try database.text(sql, arguments).map { $0.last.flatMap(\.self) ?? "" }
     }
 
@@ -59,7 +59,7 @@ struct IndexTests {
     /// The names of the indexes the database made for `@Indexed` properties, leaving out those in a localized order,
     /// which only Apple platforms make.
     func indexNames(_ database: LocalDatabase) throws -> [String] {
-        try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'index' AND name NOT LIKE 'values\_%' ESCAPE '\' AND name NOT LIKE '% localizedStandard %' ORDER BY name"#)
+        try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'values' AND name NOT LIKE 'values\_%' ESCAPE '\' AND name NOT LIKE '% localizedStandard %' ORDER BY name"#)
             .compactMap { $0[0] }
     }
 
@@ -68,9 +68,9 @@ struct IndexTests {
         #expect(try indexNames(database) == ["Card.due", "Card.isDone", "Card.place", "Card.place.code", "Card.priority", "Card.rank", "Card.title"])
         let sql = try database.text(#"SELECT name, sql FROM sqlite_schema WHERE name IN ('Card.title', 'Card.place', 'Card.due')"#)
         #expect(Dictionary(uniqueKeysWithValues: sql.map { ($0[0]!, $0[1]!) }) == [
-            "Card.title": #"CREATE INDEX "Card.title" ON "values" (id -> '$.zone', COALESCE(value ->> '$.title', '') COLLATE SWIFT) WHERE id ->> '$.type' = 'Card' AND value IS NOT NULL"#,
-            "Card.place": #"CREATE INDEX "Card.place" ON "values" (id -> '$.zone', value ->> '$.place') WHERE id ->> '$.type' = 'Card' AND value IS NOT NULL"#,
-            "Card.due": #"CREATE INDEX "Card.due" ON "values" (id -> '$.zone', value ->> '$.due') WHERE id ->> '$.type' = 'Card' AND value IS NOT NULL"#,
+            "Card.title": #"CREATE INDEX "Card.title" ON "values" (zone, owner, COALESCE(value ->> '$.title', '') COLLATE SWIFT, id) WHERE type = 'Card' AND value IS NOT NULL"#,
+            "Card.place": #"CREATE INDEX "Card.place" ON "values" (zone, owner, value ->> '$.place', id) WHERE type = 'Card' AND value IS NOT NULL"#,
+            "Card.due": #"CREATE INDEX "Card.due" ON "values" (zone, owner, value ->> '$.due', id) WHERE type = 'Card' AND value IS NOT NULL"#,
         ])
         #if canImport(Darwin)
         let localized = try database.text(#"SELECT name FROM sqlite_schema WHERE name LIKE 'Card.title localizedStandard %'"#)
@@ -78,38 +78,31 @@ struct IndexTests {
         #endif
     }
 
-    @Test func theReferencesAreIndexedAtBothEndsWheneverATypeHasOne() throws {
-        let plain = try LocalDatabase(for: [Card.self], file: nil)
-        #expect(try !indexNames(plain).contains { $0.hasPrefix("Reference.") })
-        let referring = try LocalDatabase(for: [Card.self, Board.self], file: nil)
-        #expect(try indexNames(referring).filter { $0.hasPrefix("Reference.") } == ["Reference.source", "Reference.target"])
-        let sql = try referring.text(#"SELECT sql FROM sqlite_schema WHERE name = 'Reference.source'"#)
-        #expect(sql == [[#"CREATE INDEX "Reference.source" ON "values" (id -> '$.zone', value ->> '$.source') WHERE id ->> '$.type' = 'Reference' AND value IS NOT NULL"#]])
-    }
-
     @Test func aFilterOrSortByAnIndexedPropertyUsesItsIndex() throws {
         let database = try LocalDatabase(for: [Card.self], file: nil)
         try database.transaction { batch in
             for i in 0..<300 {
-                batch.insert(Card(id: "\(i)", title: "t\(i % 37)", rank: i % 11, priority: i % 2 == 0 ? .low : .high, place: Place(city: "c\(i % 5)", code: i % 7)))
+                batch.insert(Card(id: "\(i)", title: "t\(i % 37)", rank: i % 11, priority: i % 2 == 0 ? .low : .high, isDone: i % 25 == 0, place: Place(city: "c\(i % 5)", code: i % 7)))
             }
         }
+        // Counted as the next open would, so a range finds its index worth reading.
+        try database.execute("ANALYZE")
         let high = Priority.high, paris = Place(city: "Paris", code: 75)
         let filters: [(Predicate<Card>, String)] = [
-            (#Predicate { $0.title == "t3" }, "Card.title (<expr>=? AND <expr>=?)"),
-            (#Predicate { $0.rank > 3 && $0.title != "x" }, "Card.rank (<expr>=? AND <expr>>?)"),
-            (#Predicate { (2...4).contains($0.rank) }, "Card.rank (<expr>=? AND <expr>>? AND <expr><?)"),
-            (#Predicate { $0.priority == high }, "Card.priority (<expr>=? AND <expr>=?)"),
-            (#Predicate { $0.isDone }, "Card.isDone (<expr>=? AND <expr>=?)"),
-            (#Predicate { $0.place.code == 7 }, "Card.place.code (<expr>=? AND <expr>=?)"),
-            (#Predicate { $0.place == paris }, "Card.place (<expr>=? AND <expr>=?)"),
+            (#Predicate { $0.title == "t3" }, "Card.title (zone=? AND owner=? AND <expr>=?"),
+            (#Predicate { $0.rank == 3 && $0.title != "x" }, "Card.rank (zone=? AND owner=? AND <expr>=?"),
+            (#Predicate { (2...4).contains($0.rank) }, "Card.rank (zone=? AND owner=? AND <expr>>? AND <expr><?"),
+            (#Predicate { $0.priority == high }, "Card.priority (zone=? AND owner=? AND <expr>=?"),
+            (#Predicate { $0.isDone }, "Card.isDone (zone=? AND owner=? AND <expr>=?"),
+            (#Predicate { $0.place.code == 7 }, "Card.place.code (zone=? AND owner=? AND <expr>=?"),
+            (#Predicate { $0.place == paris }, "Card.place (zone=? AND owner=? AND <expr>=?"),
         ]
         for (predicate, index) in filters {
             let steps: [String] = try plan(database, predicate)
-            #expect(steps.first == "SEARCH values USING INDEX \(index)", "\(predicate.expression): \(steps)")
+            #expect(steps.first?.hasPrefix("SEARCH values USING INDEX \(index)") == true, "\(predicate.expression): \(steps)")
         }
         // Read in the index's order, so a batch stops at its end with nothing left to sort.
-        #expect(try plan(database, nil, sortBy: [SortDescriptor(\Card.rank)]) == ["SEARCH values USING INDEX Card.rank (<expr>=?)"])
+        #expect(try plan(database, nil, sortBy: [SortDescriptor(\Card.rank)]) == ["SEARCH values USING INDEX Card.rank (zone=? AND owner=?)"])
         #if canImport(Darwin)
         let titles = try plan(database, nil, sortBy: [SortDescriptor(\Card.title)])
         #expect(titles.count == 1 && titles[0].hasPrefix("SEARCH values USING INDEX Card.title localizedStandard "), "\(titles)")
@@ -127,13 +120,13 @@ struct IndexTests {
         let database = try ReferenceReadTests().database()
         let two = 2, folder = "f1"
         let tagged = try plan(database, #Predicate<Note> { $0.tags.contains { $0.id == two } })
-        #expect(tagged.contains("LIST SUBQUERY 1") && tagged.contains("SEARCH values USING INDEX Reference.target (<expr>=? AND <expr>=?)"), "\(tagged)")
+        #expect(tagged.contains("LIST SUBQUERY 1") && tagged.contains("SEARCH l USING INDEX references_target (zone=? AND owner=? AND target_type=? AND target_id=?)"), "\(tagged)")
         #expect(!tagged.contains { $0.hasPrefix("CORRELATED") }, "\(tagged)")
         let filed = try plan(database, #Predicate<Note> { $0.folder.id == folder })
-        #expect(filed.contains("SEARCH values USING INDEX Reference.source (<expr>=? AND <expr>=?)"), "\(filed)")
+        #expect(filed.contains("SEARCH l USING INDEX references_source (zone=? AND owner=? AND source_type=? AND source_id=?)"), "\(filed)")
         // Any other test of the references reads each value's own, at the end it holds.
         let counted = try plan(database, #Predicate<Note> { $0.tags.count > 1 })
-        #expect(counted.contains("SEARCH values USING INDEX Reference.source (<expr>=? AND <expr>=?)"), "\(counted)")
+        #expect(counted.contains("SEARCH l USING INDEX references_source (zone=? AND owner=? AND source_type=? AND source_id=?)"), "\(counted)")
     }
 
     @Test func aReferenceInAnotherZoneIsNotHeld() throws {
@@ -197,22 +190,21 @@ struct IndexTests {
     @Test func anIndexNoLongerAskedForGoesAndAChangedOneIsMadeAgain() throws {
         let file = URL.temporaryDirectory.appending(components: UUID().uuidString, "Database.sqlite")
         _ = try LocalDatabase(for: [IndexV1.Card.self], file: file)
-        // Indexes an older version made: the zone alone, and the references' ends.
+        // An index an older version made.
         let older = try LocalDatabase(for: [IndexV2.Card.self], file: file)
-        try older.execute(#"CREATE INDEX values_zone ON "values" (id -> '$.zone')"#)
-        try older.execute(#"CREATE INDEX values_source ON "values" (value -> '$.source') WHERE id ->> '$.type' = 'Reference'"#)
-        #expect(try indexNames(older).isEmpty)
+        try older.execute(#"CREATE INDEX "Card.old" ON "values" (zone, value ->> '$.old') WHERE type = 'Card'"#)
+        #expect(try indexNames(older) == ["Card.old"])
         let reopened = try LocalDatabase(for: [IndexV2.Card.self], file: file)
         #expect(try indexNames(reopened).isEmpty)
         let renumbered = try LocalDatabase(for: [IndexV3.Card.self], file: file)
         #expect(try renumbered.text(#"SELECT sql FROM sqlite_schema WHERE name = 'Card.title'"#)
-            == [[#"CREATE INDEX "Card.title" ON "values" (id -> '$.zone', COALESCE(value ->> '$.title', 0)) WHERE id ->> '$.type' = 'Card' AND value IS NOT NULL"#]])
+            == [[#"CREATE INDEX "Card.title" ON "values" (zone, owner, COALESCE(value ->> '$.title', 0), id) WHERE type = 'Card' AND value IS NOT NULL"#]])
         _ = try LocalDatabase(for: [IndexV1.Card.self], file: file)
         let back = try LocalDatabase(for: [IndexV1.Card.self], file: file)
         #expect(try back.text(#"SELECT sql FROM sqlite_schema WHERE name = 'Card.title'"#)
-            == [[#"CREATE INDEX "Card.title" ON "values" (id -> '$.zone', COALESCE(value ->> '$.title', '') COLLATE SWIFT) WHERE id ->> '$.type' = 'Card' AND value IS NOT NULL"#]])
+            == [[#"CREATE INDEX "Card.title" ON "values" (zone, owner, COALESCE(value ->> '$.title', '') COLLATE SWIFT, id) WHERE type = 'Card' AND value IS NOT NULL"#]])
         #expect(try back.text(#"SELECT name FROM sqlite_schema WHERE type = 'index' AND name LIKE 'values\_%' ESCAPE '\' ORDER BY name"#)
-            == [["values_pending"], ["values_type"], ["values_zone_type"]])
+            == [["values_pending"]])
     }
 
     @Test func aListADictionaryOrAPropertyInsideOneCannotBeIndexed() {

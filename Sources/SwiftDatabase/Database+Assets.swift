@@ -9,7 +9,7 @@ import Versioning
 ///
 /// Every value coming in, from the app or a server, has each asset file copied into the folder, unless the folder
 /// already holds the same bytes, and the name stored in its place. Every value going out, to the app or a server, has
-/// each name resolved to the file's URL. A file no value or patch names is deleted when the database opens and after
+/// each name resolved to the file's URL. A file no value or base names is deleted when the database opens and after
 /// a server deletes a zone or everything.
 extension Database {
     /// `value`, a JSON object of `type`, with each asset file copied into the folder and named for its bytes.
@@ -32,14 +32,14 @@ extension Database {
         return Data(resolvingAssets(in: value, type: type).description.utf8)
     }
 
-    /// Deletes each asset file that no stored value or patch names, and any copy left unfinished.
+    /// Deletes each asset file that no stored value or base names, and any copy left unfinished.
     ///
     /// It holds the connection, so no save is between copying a file and committing the value that names it.
     func removeUnusedAssets() throws(Error) {
         try connection.withLock { (connection) throws(Error) in
             guard let names = try? FileManager.default.contentsOfDirectory(atPath: assets.path(percentEncoded: false)) else { return }
             var used: Set<String> = []
-            for columns in try connection.execute(#"SELECT value, patch FROM "values" WHERE value LIKE '%.asset%' OR patch LIKE '%.asset%'"#) {
+            for columns in try connection.execute(#"SELECT value, base FROM "values" WHERE value LIKE '%.asset%' OR base LIKE '%.asset%'"#) {
                 for case let text as String in columns {
                     used.formUnion(text.split(separator: "\"").map(String.init).filter(\.isAssetName))
                 }

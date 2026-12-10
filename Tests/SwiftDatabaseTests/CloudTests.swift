@@ -118,7 +118,7 @@ private func makeDevice(_ cloud: FakeCloud) throws -> Database<FakeCloud> {
 private extension Database {
     /// The stored value whose id is `key`, or `nil` when there is no value.
     func value(_ key: String) throws -> JSONRepresentation? {
-        try text(#"SELECT value FROM "values" WHERE id ->> '$.id' = ?"#, [key]).first?[0].flatMap(JSONRepresentation.init(text:))
+        try text(#"SELECT value FROM "values" WHERE CAST(id ->> '$' AS TEXT) = ?"#, [key]).first?[0].flatMap(JSONRepresentation.init(text:))
     }
 }
 
@@ -429,7 +429,7 @@ struct CloudReferenceTests {
 
     /// Every reference `device` saved, not counting removals waiting to be sent.
     private func references(on device: Database<FakeCloud>) throws -> [Relationship.Reference] {
-        try device.text(#"SELECT value FROM "values" WHERE id ->> '$.type' = 'Reference' AND value IS NOT NULL"#)
+        try device.text(#"SELECT value FROM snapshots WHERE type = 'Reference' AND value IS NOT NULL"#)
             .compactMap { $0[0] }
             .map { try JSONDecoder().decode(Relationship.Reference.self, from: Data($0.utf8)) }
     }

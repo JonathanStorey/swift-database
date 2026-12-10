@@ -76,8 +76,7 @@ struct ContextTests {
 
     @Test func aValueThisTypeCannotReadCanStillBeDeleted() throws {
         let context = try context()
-        let id = LocalDatabase.Snapshot.ID(type: "Note", id: "1", zone: Zone.default)
-        try context.database.execute(#"INSERT INTO "values" (id, value) VALUES (?, ?)"#, [id.text, #"{"id":"1","title":5}"#])
+        try context.database.execute(#"INSERT INTO "values" (zone, owner, type, id, value) VALUES ('Default', '', 'Note', '"1"', ?)"#, [#"{"id":"1","title":5}"#])
         #expect(try context.delete(Note.self, id: "1") == nil, "Unreadable, so nothing to return.")
         #expect(context.hasChanges)
         try context.save()
@@ -234,7 +233,7 @@ struct ContextReferenceTests {
 
     /// How many references the database holds.
     func savedReferences(in context: LocalDatabase.Context) throws -> Int {
-        let count = try context.database.text(#"SELECT count(*) FROM "values" WHERE id ->> '$.type' = 'Reference' AND value IS NOT NULL"#)
+        let count = try context.database.text(#"SELECT count(*) FROM "references" WHERE timestamp IS NOT NULL"#)
         return Int(count.first?.first.flatMap(\.self) ?? "") ?? -1
     }
 
@@ -645,7 +644,7 @@ struct ContextDeleteRuleTests {
         try context.save()
         #expect(try context.database.fetch(Note.self, in: "work").isEmpty)
         #expect(try context.database.fetch(Tag.self, in: "work").isEmpty)
-        #expect(try context.database.text(#"SELECT count(*) FROM "values" WHERE id -> '$.zone' = json('"work"') AND value IS NOT NULL"#) == [["0"]])
+        #expect(try context.database.text(#"SELECT count(*) FROM "values" WHERE zone = 'work' AND value IS NOT NULL"#) == [["0"]])
         #expect(try references.savedReferences(in: context) == 1, "The default zone's reference stays.")
         #expect(!context.hasChanges)
     }
@@ -922,6 +921,24 @@ struct ContextObservationTests {
         #expect(tells(reading: first) { try? context.remove(Tag(id: 1), from: Note(id: "n1"), at: \.tags) })
         #expect(try context.fetch(note.tags[0]) as Tag? == nil, "Gone once its reference is.")
         #expect((try context.fetch(note.tags[1]) as Tag?)?.id == 2)
+    }
+
+    @Test func referencesReadAgainOnlyOnceSomethingChanged() throws {
+        let database = try LocalDatabase(for: [Note.self, Tag.self, Folder.self], file: nil)
+        let context = LocalDatabase.Context(database), other = LocalDatabase.Context(database)
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+        try context.save()
+        let note: Note = try #require(try context.fetch(Note.self, id: "n1"))
+        #expect(try context.fetch(note.tags).map(\.id) == [1], "Nothing changed since it was read.")
+        try database.transaction { batch in
+            batch.insert(Tag(id: 2))
+            batch.insert(id: 2, into: "n1", at: \Note.tags)
+        }
+        #expect(try context.fetch(note.tags).map(\.id) == [1, 2], "Saved elsewhere since.")
+        let again: Note = try #require(try context.fetch(Note.self, id: "n1"))
+        try context.insert(Tag(id: 3), into: again, at: \.tags)
+        #expect(try context.fetch(again.tags).map(\.id) == [1, 2, 3], "Drafted here since.")
+        #expect(try other.fetch(again.tags).map(\.id) == [1, 2], "Read by another context, which has no such draft.")
     }
 }
 

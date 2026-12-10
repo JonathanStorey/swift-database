@@ -201,7 +201,7 @@ struct SessionTests {
 
     @Test func aFailureAnotherVersionCannotReadIsNone() throws {
         try session.transaction { $0.merge(snapshot: row("1", "A", tag: "01")) }
-        try database.execute(#"UPDATE "values" SET error = ? WHERE id = ?"#, [Data("not json".utf8), id("1").text])
+        try database.execute(#"UPDATE "values" SET error = ? WHERE type = 'Note' AND id = '"1"'"#, [Data("not json".utf8)])
         let stored = try #require(try session.fetch(id: id("1")))
         #expect(stored.failure == nil)
         #expect(stored.json != nil, "The value itself still reads.")

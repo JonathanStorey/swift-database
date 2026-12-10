@@ -62,14 +62,6 @@ struct ServerSwitchTests {
         #expect(try other.text(#"SELECT count(*) FROM "values""#) == [["1"]])
     }
 
-    @Test func valuesWithoutAZoneMoveToTheDefaultZone() throws {
-        let local = try LocalDatabase(for: [Note.self], file: file)
-        try local.execute(#"INSERT INTO "values" (id, value) VALUES ('{"id":"1","type":"Note"}', '{"id":"1","title":"A"}')"#)
-        let reopened = try LocalDatabase(for: [Note.self], file: file)
-        #expect(try reopened.fetch(Note.self, id: "1") == Note(id: "1", title: "A"))
-        #expect(try reopened.ids() == [#"{"id":"1","type":"Note","zone":"Default"}"#])
-    }
-
     @Test func zonesAnotherAccountSharedAreDeletedWhenTheServerChanges() throws {
         let cloud = try Database(for: [Note.self], server: KeyedServer(), file: file)
         let session = Database<KeyedServer>.Session(database: cloud)
@@ -84,14 +76,5 @@ struct ServerSwitchTests {
         let other = try Database(for: [Note.self], server: OtherServer(), file: file)
         #expect(try other.ids() == [#"{"id":"1","type":"Note","zone":"Default"}"#, #"{"id":"2","type":"Note","zone":"Work"}"#])
         #expect(try other.text("SELECT name FROM sync") == [])
-    }
-
-    @Test func aValueAlreadyInTheDefaultZoneStays() throws {
-        let local = try LocalDatabase(for: [Note.self], file: file)
-        try local.transaction { $0.insert(Note(id: "1", title: "In the default zone")) }
-        try local.execute(#"INSERT INTO "values" (id, value) VALUES ('{"id":"1","type":"Note"}', '{"id":"1","title":"Without a zone"}')"#)
-        let reopened = try LocalDatabase(for: [Note.self], file: file)
-        #expect(try reopened.fetch(Note.self, id: "1") == Note(id: "1", title: "In the default zone"))
-        #expect(try reopened.ids().count == 1)
     }
 }

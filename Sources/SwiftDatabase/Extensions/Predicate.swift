@@ -189,18 +189,16 @@ extension PredicateSQL {
     /// `{"id":"3","type":"Tag"}`, is the same from every property that refers to it.
     fileprivate mutating func condition(holding reference: (type: String, name: String, element: JSONSchema?), to id: JSONRepresentation) -> String? {
         guard let pairing: Relationship.Pairing = relationships["\(reference.type).\(reference.name)"] else { return nil }
-        let other: String = JSONRepresentation(identifier: Relationship.Reference.Path(type: pairing.target, path: pairing.inverse, id: id)).text
         let isOneProperty: Bool = pairing.target == reference.type && pairing.inverse == reference.name
         let ends: [(near: String, far: String)] = isOneProperty ? [("source", "target"), ("target", "source")]
             : pairing.isSource ? [("source", "target")] : [("target", "source")]
         var holders: [String] = []
         for (near, far) in ends {
-            arguments.append(other)
+            arguments += [pairing.target, pairing.inverse ?? "", id.text]
             arguments += zone.arguments
-            // The zone's unqualified `id` is the innermost one, the reference's own. The holder's id reads as each end
-            // stores it, canonical JSON text, once `|| ''` drops the JSON subtype `->` gives.
-            holders.append(#"(("values".id -> '$.id') || '') IN (SELECT l.\#(near) ->> '$.id' FROM "references" AS l WHERE l.\#(far) = json(?) AND "#
-                + #"\#(zone.condition) AND l.\#(near) ->> '$.type' = \#(reference.type.sqlLiteral) AND l.\#(near) ->> '$.path' = \#(reference.name.sqlLiteral))"#)
+            // The zone's unqualified columns are the innermost ones, the reference's own.
+            holders.append(#""values".id IN (SELECT l.\#(near)_id FROM "references" AS l INDEXED BY references_\#(far) WHERE l.\#(far)_type = ? AND l.\#(far)_path = ? AND l.\#(far)_id = ? AND "#
+                + #"\#(zone.condition) AND l.timestamp IS NOT NULL AND l.\#(near)_type = \#(reference.type.sqlLiteral) AND l.\#(near)_path = \#(reference.name.sqlLiteral))"#)
         }
         return "(" + holders.joined(separator: " OR ") + ")"
     }

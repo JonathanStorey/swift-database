@@ -12,15 +12,17 @@ extension Database {
     /// - Throws: `DatabaseError.table` with `SQLITE_MISUSE` when part of `filter` has no SQL form, such as a key
     ///   holding `"`.
     func rows(of type: String, where filter: JSONFilter, in zone: Zone) throws(Error) -> [Snapshot] {
+        // References are read as their JSON, which only the `snapshots` view builds.
+        let table: String = type == Connection.referenceType ? "snapshots" : #""values""#
         var arguments: [(any Sendable)?] = []
         // Qualified, since inside `json_each` a bare `value` names the element's own column.
-        guard let condition: String = filter.sql(on: #""values".value"#, schema: schemas[type], arguments: &arguments) else {
+        guard let condition: String = filter.sql(on: "\(table).value", schema: schemas[type], arguments: &arguments) else {
             throw .table(code: SQLITE_MISUSE, message: "\(filter) has no SQL form.")
         }
         let (zoneCondition, zoneArguments) = Self.condition(for: zone)
-        // The type is written out, not bound, so a partial index on one type, such as the references' own, applies.
-        return try rows(where: "id ->> '$.type' = \(type.sqlLiteral) AND \(zoneCondition) AND value IS NOT NULL AND (\(condition))",
-                        zoneArguments + arguments)
+        // The type is written out, not bound, so a partial index on one type applies.
+        return try rows(where: "type = \(type.sqlLiteral) AND \(zoneCondition) AND value IS NOT NULL AND (\(condition))",
+                        zoneArguments + arguments, from: table)
     }
 
     /// The values of `type` in `zone` that `predicate` accepts, sorted by `sortBy`, past the first `offset`, and at
@@ -56,8 +58,8 @@ extension Database {
         let order: String = (isSorted ? terms.compactMap(\.self) : []).map { $0 + ", " }.joined() + "id"
         if isSorted { arguments += [Int64(limit ?? -1), Int64(offset)] }
         var rows: [(id: Snapshot.ID, json: String)] = []
-        for columns in try execute(#"SELECT id, value FROM "values" WHERE \#(condition) ORDER BY \#(order)\#(isSorted ? " LIMIT ? OFFSET ?" : "")"#, arguments) {
-            guard let text = columns[0] as? String, let id = Snapshot.ID(text: text), let json = columns[1] as? String else { continue }
+        for columns in try execute(#"SELECT zone, owner, type, id, value FROM "values" WHERE \#(condition) ORDER BY \#(order)\#(isSorted ? " LIMIT ? OFFSET ?" : "")"#, arguments) {
+            guard let id = Snapshot.ID(columns: columns), let json = columns[4] as? String else { continue }
             rows.append((id, json))
         }
         // Every value's references in one statement, sorted out by value, rather than a statement for each.
@@ -98,11 +100,12 @@ extension Database {
     ) throws(Error) -> String {
         let (zoneCondition, zoneArguments) = Self.condition(for: zone)
         arguments += zoneArguments
-        // The type is written out, not bound, so a partial index on one type, such as the references' own, applies.
-        var condition: String = "id ->> '$.type' = \(name.sqlLiteral) AND \(zoneCondition) AND value IS NOT NULL"
+        // The type is written out, not bound, so a partial index on one type applies.
+        var condition: String = "type = \(name.sqlLiteral) AND \(zoneCondition) AND value IS NOT NULL"
         if !excluded.isEmpty {
-            condition += " AND id NOT IN (SELECT value FROM json_each(?))"
-            arguments.append(JSONRepresentation.array(excluded.map { .string($0.text) }).storedText)
+            let (listed, listArguments) = Self.condition(for: excluded)
+            condition += " AND NOT \(listed)"
+            arguments += listArguments
         }
         guard let predicate else { return condition }
         let filter = try PredicateSQL(predicate, on: #""values".value"#, schema: schemas[name], relationships: relationships, zone: (zoneCondition, zoneArguments))
@@ -144,56 +147,40 @@ extension Database {
     /// Every saved reference touching any of `ids`, as `references(of:)` reads them, through `connection`: one
     /// statement for each zone, however many values there are.
     ///
-    /// Each end that can hold a value is matched: one for each of its properties, such as
-    /// `{"id":"\"n1\"","path":"tags","type":"Note"}`, and one without a property for the target of a one-sided
-    /// reference.
+    /// Either end may hold the value, through any of its properties or as a one-sided reference's target, so each end
+    /// is matched by its type and id alone, which the `references_source` and `references_target` indexes serve.
     func references(of ids: [Snapshot.ID], in connection: borrowing Connection) throws(Error) -> [Relationship.Reference] {
         var references: [Relationship.Reference] = []
         for (zone, ids) in Dictionary(grouping: ids, by: \.zone) {
-            var ends: [Relationship.Reference.Path] = []
-            for id in ids {
-                ends.append(Relationship.Reference.Path(type: id.type, path: nil, id: id.id))
-                for name in schemas[id.type]?.referenceNames ?? [] {
-                    ends.append(Relationship.Reference.Path(type: id.type, path: name, id: id.id))
-                }
-            }
-            references += try self.references(at: ends, in: zone, in: connection)
+            let list: String = JSONRepresentation.array(ids.map { .array([.string($0.type), .string($0.id.text)]) }).text
+            references += try self.references(in: zone, matching: "(%_type, %_id) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))", list, in: connection)
         }
         return references
     }
 
-    /// Every saved reference in `zone` holding any of `ends`, through `connection`, in one statement.
-    ///
-    /// Each end is matched exactly, which the `Reference.source` and `Reference.target` indexes serve. The ends go in
-    /// as one JSON list, which each index is searched for once.
+    /// Every saved reference in `zone` holding any of `ends`, its property included, through `connection`, in one
+    /// statement.
     func references(at ends: [Relationship.Reference.Path], in zone: Zone, in connection: borrowing Connection) throws(Error) -> [Relationship.Reference] {
-        // As canonical JSON, the text the stored ends are compared as, which `Path` encodes as: keys sorted, and no
-        // `path` without a property. Built directly, since encoding thousands of paths is slow.
-        let list: String = JSONRepresentation.array(ends.map { end in
-            .object([("id", .string(end.id))] + (end.path.map { [("path", .string($0))] } ?? []) + [("type", .string(end.type))])
-        }).text
+        let list: String = JSONRepresentation.array(ends.map { .array([.string($0.type), .string($0.path ?? ""), .string($0.id)]) }).text
+        return try references(in: zone, matching: "(%_type, %_path, %_id) IN (SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?))", list, in: connection)
+    }
+
+    /// Every saved reference in `zone` with an end that `condition` matches, with `%` standing for `source` or
+    /// `target`, given `list`, through `connection`: each end searched on its own index, and the union drops a
+    /// reference matching at both ends.
+    private func references(in zone: Zone, matching condition: String, _ list: String, in connection: borrowing Connection) throws(Error) -> [Relationship.Reference] {
         let (zoneCondition, zoneArguments) = Self.condition(for: zone)
-        // The type is written out, not bound, so the partial indexes on the references apply. Each side of the union
-        // searches one of them, and the union drops a reference holding two of the ends.
-        let select: String = #"SELECT id, value FROM "values" WHERE id ->> '$.type' = 'Reference' AND \#(zoneCondition) AND value IS NOT NULL"#
-        let sql: String = "\(select) AND value ->> '$.source' IN (SELECT value FROM json_each(?)) UNION \(select) AND value ->> '$.target' IN (SELECT value FROM json_each(?))"
-        let arguments: [(any Sendable)?] = zoneArguments + [list] + zoneArguments + [list]
-        // As one JSON list, decoded at once, which is far quicker than decoding each reference on its own.
-        let decoder = JSONDecoder()
-        if let text = try connection.execute("SELECT json_group_array(json(value)) FROM (\(sql))", arguments).first?.first as? String,
-           let references = try? decoder.decode([Relationship.Reference].self, from: Data(text.utf8)) {
-            return references
-        }
-        // One of them is unreadable, so each is read on its own to leave out only those.
-        var references: [Relationship.Reference] = []
-        for columns in try connection.execute(sql, arguments) {
-            guard let text = columns[1] as? String, let reference = try? decoder.decode(Relationship.Reference.self, from: Data(text.utf8)) else {
-                log("\(columns[0] as? String ?? "?") unreadable reference, left out")
-                continue
+        // Named, since without statistics the planner prefers the primary key's zone over either end.
+        let select: String = #"SELECT source_type, source_path, source_id, target_type, target_path, target_id, timestamp FROM "references" INDEXED BY references_% WHERE "#
+            + "\(zoneCondition) AND timestamp IS NOT NULL AND " + condition
+        let sql: String = select.replacingOccurrences(of: "%", with: "source") + " UNION " + select.replacingOccurrences(of: "%", with: "target")
+        return try connection.execute(sql, zoneArguments + [list] + zoneArguments + [list]).compactMap { columns in
+            guard let reference = Relationship.Reference(columns: columns) else {
+                log("\(columns) unreadable reference, left out")
+                return nil
             }
-            references.append(reference)
+            return reference
         }
-        return references
     }
 }
 
@@ -307,18 +294,12 @@ extension Database {
     /// Makes the index of each `@Indexed` property that has none, and drops each index no property asks for any longer,
     /// such as one an earlier version made, or one ordered by a locale or a system the device has left.
     ///
-    /// The reference rows are indexed the same way, at both ends, whenever a type has a reference. The database owns
-    /// every index on its values: any but its fixed ones on the identifier is one of these.
+    /// The database owns every index on its values: any but `values_pending` is one of these. References keep their
+    /// own fixed indexes in their own table.
     func updateIndexes() throws(Error) {
-        var indexed: [String: JSONSchema] = schemas
-        if !relationships.isEmpty {
-            do { indexed[String(describing: Relationship.Reference.self)] = try JSONSchema(for: Relationship.Reference.self) } catch {
-                throw .schema("Cannot describe \(Relationship.Reference.self): \(error)")
-            }
-        }
-        let wanted: [String: String] = try indexed.indexes()
+        let wanted: [String: String] = try schemas.indexes()
         var made: [String: String] = [:]
-        for columns in try execute(#"SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'values' AND sql IS NOT NULL AND name NOT IN ('values_type', 'values_zone_type', 'values_pending')"#) {
+        for columns in try execute(#"SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'values' AND sql IS NOT NULL AND name != 'values_pending'"#) {
             if let name = columns[0] as? String, let sql = columns[1] as? String { made[name] = sql }
         }
         for (name, sql) in made where wanted[name] != sql {
@@ -332,7 +313,7 @@ extension Database {
 
 extension Dictionary<String, JSONSchema> {
     /// The statement making the index of each `@Indexed` property of each registered type, by the index's name, such as
-    /// `Note.title`: ordered by zone, then by the property, read as every predicate and sort reads it, and holding only
+    /// `Note.title`: ordered by zone, then by the property, then by id as every fetch orders its values, read as every predicate and sort reads it, and holding only
     /// that type's values, as each query of it asks.
     ///
     /// Text is compared in `String`'s own order, and sorted by the comparator a `SortDescriptor` names, `.localizedStandard`
@@ -374,8 +355,8 @@ extension Dictionary<String, JSONSchema> {
                             throw .schema("@Indexed \(name) holds a list or a dictionary, which no index can serve. Index a String, a number, a Bool, a Date, a UUID, an enum or a struct.")
                         }
                         for (index, collation) in collations {
-                            statements[index] = "CREATE INDEX \(index.sqlIdentifier) ON \"values\" (id -> '$.zone', \(value)\(collation)) "
-                                + "WHERE id ->> '$.type' = \(type.sqlLiteral) AND value IS NOT NULL"
+                            statements[index] = "CREATE INDEX \(index.sqlIdentifier) ON \"values\" (zone, owner, \(value)\(collation), id) "
+                                + "WHERE type = \(type.sqlLiteral) AND value IS NOT NULL"
                         }
                     }
                     if case .object(let properties, _) = property.unwrapped { try visit(properties, at: path) }
@@ -391,28 +372,25 @@ extension Dictionary<String, JSONSchema> {
 }
 
 extension Relationship {
-    /// Whether the stored value `"values".id` holds a reference through the relationship `reference` whose other end's
+    /// Whether the stored value of `"values"` holds a reference through the relationship `reference` whose other end's
     /// id meets `condition`, as `exists`, and how many it holds, as `count`, or `nil` when `condition` has no SQL. Each
-    /// reads the rows of the `references` view as `l`.
+    /// reads the rows of `references` as `l`.
     ///
     /// Either end of a reference may be the holder, as on a property that is its own other side, so `condition` is
     /// asked once for each, given the SQL that reads the other end's id, and each end is read on its own: SQLite reads
-    /// an `OR` of both ends by scanning every reference, for each value tested. Each reference stores the holder's end
-    /// with its keys sorted and the value's id as canonical JSON text in a string, so that end is rebuilt from the
-    /// row's id and matched exactly, which the `Reference.source` and `Reference.target` indexes serve. The other end's id
-    /// reads as `json_each` reads an element: a number or text as itself, an object as JSON. Only references in the
-    /// value's own zone count, since a value with the same id in another zone holds its own. A value never refers to
-    /// itself through one property, so no reference is counted at both ends.
+    /// an `OR` of both ends by scanning every reference, for each value tested. The holder's end is matched by its
+    /// type, property and id, the value's own columns, which the `references_source` and `references_target` indexes
+    /// serve. The other end's id reads as `json_each` reads an element: a number or text as itself, an object as JSON.
+    /// Only references in the value's own zone count, since a value with the same id in another zone holds its own. A
+    /// value never refers to itself through one property, so no reference is counted at both ends.
     static func references<E: Error>(
         through reference: (type: String, name: String, element: JSONSchema?), where condition: (_ otherID: String) throws(E) -> String?
     ) throws(E) -> (exists: String, count: String)? {
-        // `|| ''` drops the JSON subtype `->` gives, so `json_quote` quotes the id's text rather than passing it on.
-        let holder: String = #"json('{"id":' || json_quote(("values".id -> '$.id') || '') || "#
-            + ",\"path\":\"\(reference.name)\",\"type\":\"\(reference.type)\"}".sqlLiteral + ")"
         var ends: [String] = []
         for (near, far) in [("source", "target"), ("target", "source")] {
-            guard let condition: String = try condition("json_extract(l.\(far) ->> '$.id', '$')") else { return nil }
-            ends.append("FROM \"references\" AS l WHERE l.\(near) = \(holder) AND l.id -> '$.zone' IS \"values\".id -> '$.zone' AND \(condition)")
+            guard let condition: String = try condition("json_extract(l.\(far)_id, '$')") else { return nil }
+            ends.append(#"FROM "references" AS l INDEXED BY references_\#(near) WHERE l.\#(near)_type = \#(reference.type.sqlLiteral) AND l.\#(near)_path = \#(reference.name.sqlLiteral) "#
+                + #"AND l.\#(near)_id = "values".id AND l.zone = "values".zone AND l.owner = "values".owner AND l.timestamp IS NOT NULL AND \#(condition)"#)
         }
         return ("(" + ends.map { "EXISTS (SELECT 1 \($0))" }.joined(separator: " OR ") + ")",
                 "(" + ends.map { "(SELECT count(*) \($0))" }.joined(separator: " + ") + ")")

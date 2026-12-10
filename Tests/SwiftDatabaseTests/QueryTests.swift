@@ -170,7 +170,7 @@ struct FilterSQLTests {
 
     @Test func aMissingKeyReadsAsFetchFillsIt() throws {
         let database = try LocalDatabase(for: [Pin.self], file: nil)
-        try database.execute(#"INSERT INTO "values" (id, value) VALUES (?, ?)"#, [LocalDatabase.Snapshot.ID(type: "Pin", id: "p1", zone: Zone.default).text, #"{"id":"p1"}"#])
+        try database.execute(#"INSERT INTO "values" (zone, owner, type, id, value) VALUES ('Default', '', 'Pin', '"p1"', ?)"#, [#"{"id":"p1"}"#])
         let pin = try #require(try database.fetch(Pin.self, id: "p1"), "An older version's value decodes with defaults.")
         let predicates: [Predicate<Pin>] = [
             #Predicate { $0.title == "" },
@@ -263,12 +263,12 @@ struct ReferenceReadTests {
             }
         }
         try database.execute("ANALYZE")
-        let note = JSONRepresentation(identifier: path("Note", "tags", .string("n1")))
+        #expect(try database.text(#"SELECT count(*) FROM "references" WHERE source_id LIKE '"n%'"#) == [["53"]], "Inserted as values, they are stored as references.")
         let plan = try database.text(
-            #"EXPLAIN QUERY PLAN SELECT id FROM "values" WHERE id ->> '$.type' = 'Reference' AND id -> '$.zone' = json('"Default"') AND value IS NOT NULL AND (value ->> '$.source' IS json(?))"#,
-            [try #require(note.storedText)]
+            #"EXPLAIN QUERY PLAN SELECT id FROM "references" WHERE zone = 'Default' AND owner = '' AND timestamp IS NOT NULL AND (source_type, source_id) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))"#,
+            [#"[["Note","\"n1\""]]"#]
         ).map { $0.compactMap(\.self).joined(separator: " ") }.joined(separator: "\n")
-        #expect(plan.contains("Reference.source"), "\(plan)")
+        #expect(plan.contains("references_source"), "\(plan)")
     }
 }
 

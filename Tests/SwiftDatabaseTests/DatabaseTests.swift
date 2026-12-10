@@ -106,35 +106,69 @@ struct DatabaseTests {
         #expect(database.schemas.keys.sorted() == ["DataStorage_Item", "Item"])
     }
 
-    @Test func createsTheValuesTableAndItsIndexes() throws {
+    @Test func createsTheTablesAndTheirIndexes() throws {
         let database = try LocalDatabase(for: [], file: nil)
-        #expect(try database.text(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#) == [["id"], ["value"], ["patch"], ["tag"], ["error"], ["modified"]])
-        #expect(try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'values' AND sql IS NOT NULL ORDER BY name"#)
-            == [["values_pending"], ["values_type"], ["values_zone_type"]])
-        #expect(try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'view'"#) == [["references"]])
+        #expect(try database.text(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#).map { $0[0] }
+            == ["zone", "owner", "type", "id", "value", "base", "tag", "error", "modified"])
+        #expect(try database.text(#"SELECT name FROM pragma_table_info('references') ORDER BY cid"#).map { $0[0] }
+            == ["zone", "owner", "id", "source_type", "source_path", "source_id", "target_type", "target_path", "target_id", "timestamp", "base", "tag", "error", "modified"])
+        #expect(try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL ORDER BY name"#)
+            == [["references_pending"], ["references_source"], ["references_target"], ["values_pending"]])
+        #expect(try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'view'"#) == [["snapshots"]])
     }
 
-    @Test func aFileMadeBeforeTheModifiedColumnGainsIt() throws {
+    @Test func anOlderFileMovesOverOnce() throws {
         let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".sqlite")
         defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(at: URL(filePath: file.path + suffix)) } }
+        let note = Relationship.Reference.Path(type: "Note", path: "tags", id: .string("1"))
+        let tag = Relationship.Reference.Path(type: "Tag", path: nil, id: .number("7"))
+        let reference = Relationship.Reference(source: note, target: tag)
+        let referenceJSON: String = try #require(JSONRepresentation(reference).storedText)
         do {
-            let older = try LocalDatabase(for: [], file: file)
-            try older.execute(#"ALTER TABLE "values" DROP COLUMN modified"#)
-            try older.execute(#"INSERT INTO "values" (id, value) VALUES ('{"id":"1","type":"Note"}', '{"id":"1"}')"#)
+            // The table as versions before this one made it, before `modified` was added.
+            let older = try Connection(path: file.path)
+            try older.execute(#"CREATE TABLE "values" (id TEXT PRIMARY KEY, value TEXT, patch TEXT, tag BLOB, error BLOB) STRICT, WITHOUT ROWID"#)
+            try older.execute(#"CREATE VIEW "references" AS SELECT id FROM "values""#)
+            // Each patch as older versions wrote it: the difference that takes the value back to the synced one.
+            func patch(_ synced: String?, from value: String) -> String? {
+                let synced: JSONRepresentation = synced.flatMap(JSONRepresentation.init(text:)) ?? .null
+                return synced.difference(from: JSONRepresentation(text: value)!).text
+            }
+            let rows: [[(any Sendable)?]] = [
+                // Synced, edited since: the patch leads back to the base.
+                [#"{"id":"1","type":"Note","zone":"Default"}"#, #"{"id":"1","title":"B"}"#, patch(#"{"id":"1","title":"A"}"#, from: #"{"id":"1","title":"B"}"#), Data(#""01""#.utf8)],
+                // Never synced, written before zones.
+                [#"{"id":"2","type":"Note"}"#, #"{"id":"2","title":"C"}"#, patch(nil, from: #"{"id":"2","title":"C"}"#), nil],
+                // In a zone another account shared.
+                [#"{"id":"3","type":"Note","zone":{"name":"Trip","owner":"_abc"}}"#, #"{"id":"3","title":"D"}"#, nil, nil],
+                // A reference, never synced.
+                [JSONRepresentation(identifier: ["id": reference.id.uuidString, "type": "Reference", "zone": "Default"]).text, referenceJSON,
+                 patch(nil, from: referenceJSON), nil],
+            ]
+            for row in rows { try older.execute(#"INSERT INTO "values" (id, value, patch, tag) VALUES (?, ?, ?, ?)"#, row) }
         }
         let database = try LocalDatabase(for: [], file: file)
-        #expect(try database.text(#"SELECT name FROM pragma_table_info('values') ORDER BY cid"#).last == ["modified"])
-        #expect(try database.text(#"SELECT value, modified FROM "values""#) == [[#"{"id":"1"}"#, nil]])
+        #expect(try database.text(#"SELECT zone, owner, type, id, value, base, CAST(tag AS TEXT), modified FROM "values" ORDER BY id"#) == [
+            ["Default", "", "Note", #""1""#, #"{"id":"1","title":"B"}"#, #"{"id":"1","title":"A"}"#, #""01""#, nil],
+            ["Default", "", "Note", #""2""#, #"{"id":"2","title":"C"}"#, "null", nil, nil],
+            ["Trip", "_abc", "Note", #""3""#, #"{"id":"3","title":"D"}"#, nil, nil, nil],
+        ])
+        #expect(try database.text(#"SELECT id ->> '$', source_type, source_path, source_id, target_type, target_path, target_id, timestamp, base FROM "references""#) == [
+            [reference.id.uuidString, "Note", "tags", #""1""#, "Tag", "", "7", reference.timestamp.rawValue.uuidString, "null"],
+        ])
+        #expect(try database.text(#"SELECT value FROM snapshots WHERE type = 'Reference'"#).first?.first.flatMap { $0.flatMap(JSONRepresentation.init(text:)) }
+            == JSONRepresentation(text: referenceJSON))
+        #expect(try database.text("SELECT name FROM sqlite_schema WHERE name IN ('values_old', 'references')").map { $0[0] } == ["references"])
+        // Opened again, nothing moves.
+        _ = try LocalDatabase(for: [], file: file)
     }
 
-    @Test func queriesByTypeAndZoneUseTheirIndexes() throws {
+    @Test func queriesByTypeAndZoneUseThePrimaryKey() throws {
         let database = try LocalDatabase(for: [], file: nil)
-        let byType = try database.text(#"EXPLAIN QUERY PLAN SELECT value FROM "values" WHERE id ->> '$.type' = 'Note'"#)
-        let byZone = try database.text(#"EXPLAIN QUERY PLAN DELETE FROM "values" WHERE id -> '$.zone' = json('"work"')"#)
-        #expect(byType.contains { $0.last??.contains("values_type") == true })
-        let byTypeInZone = try database.text(#"EXPLAIN QUERY PLAN SELECT value FROM "values" WHERE id ->> '$.type' = 'Note' AND id -> '$.zone' = json('"work"')"#)
-        #expect(byZone.contains { $0.last??.contains("values_zone_type") == true })
-        #expect(byTypeInZone.contains { $0.last??.contains("values_zone_type (<expr>=? AND <expr>=?)") == true }, "\(byTypeInZone)")
+        let byTypeInZone = try database.text(#"EXPLAIN QUERY PLAN SELECT value FROM "values" WHERE zone = 'work' AND owner = '' AND type = 'Note'"#)
+        let byZone = try database.text(#"EXPLAIN QUERY PLAN DELETE FROM "values" WHERE zone = 'work' AND owner = ''"#)
+        #expect(byTypeInZone.contains { $0.last??.contains("PRIMARY KEY (zone=? AND owner=? AND type=?)") == true }, "\(byTypeInZone)")
+        #expect(byZone.contains { $0.last??.contains("PRIMARY KEY (zone=? AND owner=?)") == true }, "\(byZone)")
     }
 
     @Test func keepsSchemasInMemoryOnly() throws {

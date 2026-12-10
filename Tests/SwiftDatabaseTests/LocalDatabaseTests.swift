@@ -71,7 +71,7 @@ struct LocalDatabaseTests {
 
     @Test func aValueTheTypeCannotReadIsFetchedAsMissing() throws {
         let database = try LocalDatabase(for: [Note.self], file: nil)
-        try database.execute(#"INSERT INTO "values" (id, value) VALUES ('{"id":"1","type":"Note","zone":"Default"}', '{"id":"1","title":7}')"#)
+        try database.execute(#"INSERT INTO "values" (zone, owner, type, id, value) VALUES ('Default', '', 'Note', '"1"', '{"id":"1","title":7}')"#)
         #expect(try database.fetch(Note.self, id: "1") == nil)
     }
 

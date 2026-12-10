@@ -198,11 +198,12 @@ Each method uses the database's own name for the same thing.
 
 ### What a stored value holds
 
-Each stored value is one row, with four columns that matter to a server:
+Each stored value is one row, keyed by its zone, type and id, with four columns that matter to a server:
 
 - **`value`** is the current JSON, the app's latest. It is empty for a removal waiting to be sent.
-- **`patch`** is the difference that takes `value` back to its **base**, the last JSON the service confirmed. A value
-  with a patch is **pending**, and a value that never synced patches back to nothing.
+- **`base`** is the last JSON the service confirmed, kept only while `value` differs from it. A value with a base is
+  **pending**, and one that never synced has `null` as its base. A snapshot's `patch` is the difference from
+  `value` back to the base, worked out as it is read.
 - **`tag`** is the service's version of that base, such as an eTag or `CKRecord` system fields.
 - **`modified`** is when `value` was last saved: by the app on this device, or as the service handed it back. A merge
   that keeps the local change keeps the later of the two dates.
@@ -234,16 +235,16 @@ Every write goes through `transaction { batch in … }`, which applies the batch
 transaction, or none of them when the body throws. The body is synchronous, so do the network work before it. It
 returns each snapshot `rebase(snapshot:)` could not apply, such as one whose JSON is not an object.
 
-| Operation | `value` | `patch` | `tag` | When the service |
+| Operation | `value` | `base` | `tag` | When the service |
 |---|---|---|---|---|
-| `merge(snapshot:)` | merged | recomputed | the snapshot's | sent a value |
-| `rebase(snapshot:)` | kept | recomputed | the snapshot's | accepted a value or a removal as it was sent |
-| `rebase(id:)` | kept | from nothing | none | lost a value |
+| `merge(snapshot:)` | merged | the snapshot's, while it differs | the snapshot's | sent a value |
+| `rebase(snapshot:)` | kept | the snapshot's, while it differs | the snapshot's | accepted a value or a removal as it was sent |
+| `rebase(id:)` | kept | nothing | none | lost a value |
 | `revert(id:)` | the base | none | kept | refused a change for good |
 | `delete(id:)` | deleted | | | removed a value |
-| `rebase(zone:)` | kept | from nothing | none | lost a zone |
+| `rebase(zone:)` | kept | nothing | none | lost a zone |
 | `delete(zone:)` | deleted | | | removed a zone |
-| `rebaseAll()` | kept | from nothing | none | lost everything, such as after the user reset their data |
+| `rebaseAll()` | kept | nothing | none | lost everything, such as after the user reset their data |
 | `deleteAll()` | deleted, with every token | | | is no longer this user's, such as after signing out |
 | `save(failure:for:)` | | | | refused a change the app's next edit may fix, kept until the row's next write |
 | `save(token:for:)` | | | | finished a page, kept under a key |
