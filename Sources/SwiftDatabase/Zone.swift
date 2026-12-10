@@ -55,6 +55,13 @@ extension Zone: ExpressibleByStringLiteral {
     }
 }
 
+/// A stored value holding a zone, such as an app's chosen zone kept with `@DataStorage`, registers: the schema
+/// recorder reads it from `.default`, since the empty name it tries first is no zone, and a saved value missing it reads
+/// `.default`.
+extension Zone: JSONDefaultable {
+    public static var defaultValue: Zone { .default }
+}
+
 extension Zone: CustomStringConvertible {
     public var description: String { owner.map { "\(name) (shared by \($0))" } ?? name }
 }
