@@ -293,6 +293,7 @@ try database.transaction { batch in
     batch.insert([first, second], in: "work")
     batch.insert(note, into: folder, at: \.notes)    // inserts either value when it is missing
     batch.remove(tag, from: note, at: \.tags)
+    batch.insert(id: tagID, into: noteID, at: \Note.tags)   // by ids alone, inserting no value
     batch.delete(old)                                // with its references, by its delete rules
     batch.delete(zone: "archive")
 }
@@ -300,6 +301,10 @@ try database.transaction { batch in
 let note: Note? = try database.fetch(Note.self, id: id)
 let recent: [Note] = try database.fetch(Note.self, sortBy: [SortDescriptor(\.created, order: .reverse)], limit: 50)
 ```
+
+The id forms, `insert(id:into:at:)` and `remove(id:from:at:)`, suit an import or a seed that has only ids, such as
+rows read from another database. They write the reference alone, so both values should be saved before or in the same
+batch.
 
 Delete rules run as the transaction saves, against what is saved then. Every context follows the transaction once it
 commits.

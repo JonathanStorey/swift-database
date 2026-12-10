@@ -228,6 +228,51 @@ extension Database {
             changes.append(.reference(source: Snapshot(source, holding: source[keyPath: keyPath].references, zone: zone), target: Snapshot(target, zone: zone), name: keyPath.referenceName, isAdded: true))
         }
 
+        /// Adds a reference to the value with `targetID` to the `@References` property at `keyPath` of the value with
+        /// `sourceID` in `zone`, as `insert(_:into:at:in:)` adds one between values, for an import or a seed that has
+        /// only ids:
+        ///
+        /// ```swift
+        /// try database.transaction { batch in
+        ///     for line in invoiceLines { batch.insert(id: line.trackID, into: line.playlistID, at: \Playlist.tracks) }
+        /// }
+        /// ```
+        ///
+        /// Unlike the value form it inserts no value, so both values should be saved, before or in the same batch.
+        public mutating func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            id targetID: Target.ID, into sourceID: Source.ID, at keyPath: KeyPath<Source, References<Target>>, in zone: Zone = .default
+        ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            changes.append(.reference(source: Snapshot(removing: Source.self, id: sourceID, zone: zone), target: Snapshot(removing: Target.self, id: targetID, zone: zone),
+                                      name: keyPath.referenceName, isAdded: true))
+        }
+
+        /// Sets the `@Reference` property at `keyPath` of the value with `sourceID` in `zone` to the value with
+        /// `targetID`, replacing what it held, as `insert(id:into:at:in:)` adds to a `@References` property.
+        public mutating func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            id targetID: Target.ID, into sourceID: Source.ID, at keyPath: KeyPath<Source, Reference<Target>>, in zone: Zone = .default
+        ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            changes.append(.reference(source: Snapshot(removing: Source.self, id: sourceID, zone: zone), target: Snapshot(removing: Target.self, id: targetID, zone: zone),
+                                      name: keyPath.referenceName, isAdded: true))
+        }
+
+        /// Removes the value with `targetID` from the `@References` property at `keyPath` of the value with `sourceID`
+        /// in `zone`. Both values stay.
+        public mutating func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            id targetID: Target.ID, from sourceID: Source.ID, at keyPath: KeyPath<Source, References<Target>>, in zone: Zone = .default
+        ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            changes.append(.reference(source: Snapshot(removing: Source.self, id: sourceID, zone: zone), target: Snapshot(removing: Target.self, id: targetID, zone: zone),
+                                      name: keyPath.referenceName, isAdded: false))
+        }
+
+        /// Removes the value with `targetID` from the `@Reference` property at `keyPath` of the value with `sourceID`
+        /// in `zone`. Both values stay.
+        public mutating func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            id targetID: Target.ID, from sourceID: Source.ID, at keyPath: KeyPath<Source, Reference<Target>>, in zone: Zone = .default
+        ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            changes.append(.reference(source: Snapshot(removing: Source.self, id: sourceID, zone: zone), target: Snapshot(removing: Target.self, id: targetID, zone: zone),
+                                      name: keyPath.referenceName, isAdded: false))
+        }
+
         /// Removes `target` from the `@References` property at `keyPath` of `source` in `zone`. Both values stay, whatever
         /// the delete rule.
         ///
