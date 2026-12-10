@@ -30,22 +30,23 @@ public import SwiftUI
 @MainActor @propertyWrapper
 public struct DataStorage<Value: Codable>: DynamicProperty {
     @Environment(\.recordsContext) private var context: (any RecordsContext)?
+    @Environment(\.databaseZone) private var environmentZone: Zone
     private let key: String
     private let defaultValue: Value
-    /// The zone the value is in, or `nil` for `Zone.default`.
+    /// The zone `in:` named, or `nil` for the environment's `databaseZone`.
     private let zone: Zone?
 
     /// The value stored under the key, or the default, observing it.
     public var wrappedValue: Value {
         get {
             guard let context else { return defaultValue }
-            do { return try context.fetch(forKey: key, default: defaultValue, zone: zone) } catch {
+            do { return try context.fetch(forKey: key, default: defaultValue, zone: zone ?? environmentZone) } catch {
                 context.log(error, "@DataStorage could not read \(Value.self) under \"\(key)\"")
                 return defaultValue
             }
         }
         nonmutating set {
-            do { try context?.insert(newValue, forKey: key, zone: zone) } catch {
+            do { try context?.insert(newValue, forKey: key, zone: zone ?? environmentZone) } catch {
                 context?.log(error, "@DataStorage could not store \(Value.self) under \"\(key)\"")
             }
         }
@@ -56,15 +57,16 @@ public struct DataStorage<Value: Codable>: DynamicProperty {
         Binding(get: { @MainActor in wrappedValue }, set: { @MainActor (value: Value) in wrappedValue = value })
     }
 
-    /// The value of `Value` stored under `key` in `Zone.default`, or `wrappedValue` until one is set, as
-    /// `@AppStorage(wrappedValue:_:)` reads one.
+    /// The value of `Value` stored under `key` in the environment's `databaseZone`, or `wrappedValue` until one is
+    /// set, as `@AppStorage(wrappedValue:_:)` reads one.
     public init(wrappedValue: Value, _ key: String) {
         defaultValue = wrappedValue
         self.key = key
         zone = nil
     }
 
-    /// The value of `Value` stored under `key` in `zone`, as `init(wrappedValue:_:)` reads it in the default zone.
+    /// The value of `Value` stored under `key` in `zone`, whatever the environment's `databaseZone`, as
+    /// `init(wrappedValue:_:)` reads it in that zone.
     public init(wrappedValue: Value, _ key: String, in zone: Zone) {
         defaultValue = wrappedValue
         self.key = key
