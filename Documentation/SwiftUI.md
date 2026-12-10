@@ -328,6 +328,29 @@ struct TagRow: View {
 
 Removing a reference never deletes either value. A list has no `move`, since a reference's place is when it was added.
 
+## Show a query or references with one wrapper
+
+`@RecordList` is a newer wrapper that does what `@Records` and a `@Referenced` list do, and its type says which:
+
+```swift
+@RecordList(sortBy: [SortDescriptor(\.title)]) var notes: [Note]   // a query: `Source` is `Never`
+@RecordList<Tag, Note> var tags: [Tag]                               // a note's tags
+
+init(note: Note) { _tags = RecordList(note.tags, sortBy: [SortDescriptor(\.name)]) }
+```
+
+Each `$` offers only what fits its kind, checked as the app compiles:
+
+| | A query (`Source == Never`) | References (`Source: Identifiable`) |
+|---|---|---|
+| Add | `insert(_:)` drafts the value | `append(_:)` adds a reference, and inserts a new value |
+| Take out | `delete(_:)`, `delete(atOffsets:)` delete values | `remove(_:)`, `remove(atOffsets:)` remove references, and both values stay |
+| Long lists | `batchSize:`, `loadMore()`, `totalCount` | every value loads |
+| Order | `sortBy:` in SQLite | the order they were added, or `sortBy:` |
+
+`ForEach($tags) { $tag in … }` edits each value itself as a draft, whichever kind it is. References given to a
+`@RecordList` must belong to its `Source`: those of another type show no values and are an Xcode runtime warning.
+
 ## Keep settings that sync
 
 Some values must exist exactly once, such as the app's preferences or a shared zone's settings. A model with a new
