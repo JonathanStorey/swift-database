@@ -522,17 +522,17 @@ extension Database {
         ///
         /// - Throws: `DatabaseError.schema` when `keyPath` is not a `@References` property pointing at
         ///   `Target`, or relates a value to itself through one property.
-        public func insert<Source: Codable & Identifiable & Sendable, Target: Codable & Identifiable>(
+        public func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, into source: Source, at keyPath: KeyPath<Source, References<Target>>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try insert(target, into: References(source, at: keyPath))
+            try insert(target, into: source[keyPath: keyPath])
         }
 
         /// Sets the `@Reference` property at `keyPath` of `source` to `target`, replacing what it held.
-        public func insert<Source: Codable & Identifiable & Sendable, Target: Codable & Identifiable>(
+        public func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, into source: Source, at keyPath: KeyPath<Source, Reference<Target>>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try insert(target, into: References(source, at: keyPath))
+            try insert(target, into: source[keyPath: keyPath].references)
         }
 
         /// Removes `target` from the `@References` property at `keyPath` of `source`, in the zone `source` was
@@ -541,17 +541,17 @@ extension Database {
         /// ```swift
         /// try context.remove(tag, from: note, at: \.tags)
         /// ```
-        public func remove<Source: Codable & Identifiable & Sendable, Target: Codable & Identifiable>(
+        public func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, from source: Source, at keyPath: KeyPath<Source, References<Target>>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try remove(target, from: References(source, at: keyPath))
+            try remove(target, from: source[keyPath: keyPath])
         }
 
         /// Removes `target` from the `@Reference` property at `keyPath` of `source`. Both values stay.
-        public func remove<Source: Codable & Identifiable & Sendable, Target: Codable & Identifiable>(
+        public func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, from source: Source, at keyPath: KeyPath<Source, Reference<Target>>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try remove(target, from: References(source, at: keyPath))
+            try remove(target, from: source[keyPath: keyPath].references)
         }
 
         /// The values of `type` in `zone` that `predicate` accepts, sorted by `sortBy`, past the first `offset`, and at
