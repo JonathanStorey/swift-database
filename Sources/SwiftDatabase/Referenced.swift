@@ -210,13 +210,8 @@ where Value.Element: Codable & Identifiable, Value.Element.ID: Codable & Sendabl
             Binding(get: { @MainActor in
                 observed.values.first.map { context?.current($0, stamp: observed.stamps[0], zone: zone) ?? $0 }
             }, set: { @MainActor (target: Target?) in
-                let current: Target? = observed.values.first
                 do throws(DatabaseError) {
-                    if let target, target.id == current?.id {
-                        try context?.insert(target, zone: zone)
-                    } else {
-                        try context?.apply(target.difference(from: current) { $0.id == $1.id }, to: references)
-                    }
+                    try context?.replace(observed.values.first, with: target, through: reference, zone: zone)
                 } catch {
                     context?.log(error, "@Referenced could not set \(references.source?.name ?? "?")")
                 }

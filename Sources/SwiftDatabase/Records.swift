@@ -21,6 +21,10 @@ import Foundation
     /// there is none.
     func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, zone: Zone?) throws(DatabaseError) -> (value: T, stamp: Stamp)?
     where T.ID: Codable & Sendable
+    /// The value of `type` with `id` in `zone`, as `@Record` reads it: observed even while there is none, so the view
+    /// shows it once it is inserted.
+    func observe<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, zone: Zone?) throws(DatabaseError) -> Observed<T>
+    where T.ID: Codable & Sendable
     func insert<T: Codable & Identifiable>(_ value: T, zone: Zone?) throws(DatabaseError) where T.ID: Codable & Sendable
     func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, zone: Zone?) throws(DatabaseError) where T.ID: Codable & Sendable
     /// As `Context.fetch(_:)` reads `references`: afresh, drafts included.

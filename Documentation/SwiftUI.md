@@ -189,24 +189,51 @@ struct NoteDetail: View {
 ```
 
 The `Binding` reads the note from the context each time, so a change synced from another device shows in the detail
-view while it is open. A view reached by id, such as from `navigationDestination(for: Note.ID.self)`, reads with a
-query on that id:
+view while it is open. A view handed a value or an id instead reads it with `@Record`, which shows one value,
+drafts included, and edits it through `$`:
 
 ```swift
 struct NoteDestination: View {
-    @Records private var found: [Note]
+    @Record var note: Note?
 
-    init(id: Note.ID) { _found = Records(where: #Predicate { $0.id == id }) }
+    init(id: Note.ID) { _note = Record(Note.self, id: id) }   // from navigationDestination(for: Note.ID.self)
 
     var body: some View {
-        if let note = found.first { Text(note.title) }
+        if let title = Binding($note)?.title { TextField("Title", text: title) }
     }
 }
 ```
 
+`@Record`'s value is get-only, and `$` is a `Binding<Note?>`:
+
+- **An edit of the same value** is drafted, as a row's binding drafts it.
+- **Another value** is drafted as it is, which a saved one unchanged is not, and the record follows its id.
+- **`nil`** changes nothing. A record never deletes the value it shows: the context does, as `delete(_:in:)`.
+
+A value read by id is found in `in:`'s zone, else the environment's `databaseZone`, and shows as soon as anything
+inserts it. A value a reference points at is `@Referenced`'s, whose `nil` removes the reference, as
+[Show a value's references](#show-a-values-references) shows.
+
+### Pass a value to a child view
+
+None of `@Record`, `@Records` or `@Referenced` takes `init(wrappedValue:)`, so a child view's memberwise
+initializer takes the wrapper itself, as one with `@Binding` takes a `Binding`, and the child needs no `init`:
+
+```swift
+struct NoteHeader: View {
+    @Record var note: Note?
+    @Referenced var folder: Folder?
+    @Referenced var tags: [Tag]
+}
+
+NoteHeader(note: Record(note), folder: Referenced(note.folder), tags: Referenced(note.tags))
+```
+
+The values stay get-only in the child, which changes them only through `$`.
+
 > [!IMPORTANT]
 > A view given a plain `let note: Note` shows that copy, as any struct does, and never hears a change made after it
-> was handed over. Pass a `Binding`, a `Reference`, or the id.
+> was handed over. Pass a `Binding`, a `Record`, or a `Referenced`.
 
 ## Edit a value with Save and Cancel
 
