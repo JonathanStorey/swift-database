@@ -49,6 +49,12 @@ import Foundation
     /// Reports `error`, caught doing what `text` says, as `Database.log(_:_:)` does: a mistake in the app's code as an
     /// Xcode runtime warning, anything else in the log.
     func log(_ error: DatabaseError, _ text: String)
+    /// What hears each error `log(_:_:)` reports, as `onDatabaseError(perform:)` sets it.
+    var errorHandler: ((DatabaseError) -> Void)? { get set }
+    #if canImport(Darwin)
+    /// Where the context records each change so it can be undone, as `databaseUndo(_:)` sets it.
+    var undoManager: UndoManager? { get set }
+    #endif
 }
 
 /// What a read depended on, each part with how many times it had changed then, which only the context that read it

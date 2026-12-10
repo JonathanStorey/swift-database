@@ -87,6 +87,66 @@ extension View {
     public func databaseZone(_ zone: Zone) -> some View {
         environment(\.databaseZone, zone)
     }
+
+    /// Hands `action` each error the environment's context catches where no call of the app's could throw it: an
+    /// autosave or autosync that failed, and a write through `@Records`, `@Record`, `@Referenced` or `@DataStorage`,
+    /// such as a full disk, as `onOpenURL(perform:)` hands a view what it can't ask for. The error is logged as well.
+    ///
+    /// ```swift
+    /// @State private var failure: DatabaseError?
+    ///
+    /// NoteList()
+    ///     .onDatabaseError { failure = $0 }
+    ///     .alert(isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } }), error: failure) {}
+    /// ```
+    ///
+    /// A context holds one at a time: the view that appeared last, until it disappears. Autosync reports to the
+    /// `mainContext`'s. Every call that throws, such as `save()`, still throws to its caller only.
+    public func onDatabaseError(perform action: @escaping (DatabaseError) -> Void) -> some View {
+        modifier(DatabaseErrorHandler(action: action))
+    }
+
+    /// Records each change the environment's context makes, so the window's Edit menu, shake to undo and
+    /// `@Environment(\.undoManager)` can take it back, as `modelContainer(for:isUndoEnabled:)` does for SwiftData, or
+    /// stops recording when `isEnabled` is `false`.
+    ///
+    /// ```swift
+    /// WindowGroup {
+    ///     NoteList()
+    ///         .databaseUndo()
+    /// }
+    /// .database(for: [Note.self])
+    /// ```
+    ///
+    /// The context follows the window's undo manager as it changes. Windows share the `mainContext`, so it records with
+    /// the manager of the window that set it last.
+    public func databaseUndo(_ isEnabled: Bool = true) -> some View {
+        modifier(DatabaseUndo(isEnabled: isEnabled))
+    }
+}
+
+/// Sets the environment's context to hand its errors to `action` while the view is shown, for
+/// `onDatabaseError(perform:)`.
+private struct DatabaseErrorHandler: ViewModifier {
+    @Environment(\.recordsContext) private var context: (any RecordsContext)?
+    let action: (DatabaseError) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { context?.errorHandler = action }
+            .onDisappear { context?.errorHandler = nil }
+    }
+}
+
+/// Gives the environment's context the window's undo manager, or none, for `databaseUndo(_:)`.
+private struct DatabaseUndo: ViewModifier {
+    @Environment(\.recordsContext) private var context: (any RecordsContext)?
+    @Environment(\.undoManager) private var undoManager: UndoManager?
+    let isEnabled: Bool
+
+    func body(content: Content) -> some View {
+        content.onChange(of: isEnabled ? undoManager : nil, initial: true) { _, manager in context?.undoManager = manager }
+    }
 }
 
 extension Scene {

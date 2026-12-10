@@ -12,11 +12,12 @@ property wrappers cover the common work, and the context itself covers the rest:
 | `@Records` | The values a query finds, as SwiftData's `@Query` does. | Inserts, deletes, loads more, and hands each row a `Binding`. |
 | `@Referenced` | The values one `@Reference` or `@References` property points at. | Adds and removes references, and edits each target. |
 | `@DataStorage` | One value stored under a key, as `@AppStorage` does, synced and merged. | A `Binding` that saves at once. |
-| `@Environment(LocalDatabase.Context.self)` | Anything else. | `save()`, `rollback()`, `undoManager`, `refresh()`, `failure(of:)`. |
+| `@Environment(LocalDatabase.Context.self)` | Anything else. | `save()`, `rollback()`, `refresh()`, `failure(of:)`. |
 
 Every change a wrapper makes is a draft in the context, as [Working with a context](Context.md) describes, so it shows
 in every view at once and saves with the context. Each wrapper refreshes its view only for what it read, so editing one
-note refreshes that note's row, not every list on screen.
+note refreshes that note's row, not every list on screen. `databaseUndo()` and `onDatabaseError(perform:)` connect the
+context to the window's undo and to an alert.
 
 ## Put the database in the environment
 
@@ -342,6 +343,30 @@ struct TagRow: View {
 
 Removing a reference never deletes either value. A list has no `move`, since a reference's place is when it was added.
 
+### Read through references
+
+A wrapper is set up in `init` from a value the view already has, so reading a reference of a reference, such as an
+invoice's lines and then each line's track, takes one view for each step:
+
+```swift
+ForEach(lines) { LineRow(line: $0) }   // lines: @Referenced [InvoiceLine]
+
+struct LineRow: View {
+    let line: InvoiceLine
+    @Referenced private var track: Track?
+    init(line: InvoiceLine) { self.line = line; _track = Referenced(line.track) }
+
+    var body: some View { LabeledContent(track?.name ?? "Deleted", value: line.total, format: .currency(code: "USD")) }
+}
+```
+
+A step the view only reads needs no view of its own: `context.fetch(line.track)` reads the track, drafts included, and
+refreshes the view when it changes, as every context read does.
+
+```swift
+ForEach(lines) { line in Text((try? context.fetch(line.track))?.name ?? "Deleted") }
+```
+
 ## Keep settings that sync
 
 Some values must exist exactly once, such as the app's preferences or a shared zone's settings. A model with a new
@@ -384,20 +409,20 @@ type.
 
 ## Undo with the Edit menu and shake
 
-A context records each change with its `undoManager`, usually the window's, which the Edit menu and shake to undo
-already drive:
+A context records each change with its `undoManager`. `databaseUndo()` gives it the window's, which the Edit menu and
+shake to undo already drive, as `isUndoEnabled: true` does for SwiftData:
 
 ```swift
-struct NoteList: View {
-    @Environment(\.undoManager) private var undoManager
-    @Environment(LocalDatabase.Context.self) private var context
-
-    var body: some View {
-        List { … }
-            .onChange(of: undoManager, initial: true) { context.undoManager = undoManager }
-    }
+WindowGroup {
+    NoteList()
+        .databaseUndo()
 }
+.database(for: [Note.self])
 ```
+
+The context follows the window's manager as it changes, and `databaseUndo(false)` stops recording. Windows share the
+`mainContext`, so it records with the manager of the window that set it last. A context made in code sets
+`context.undoManager` itself.
 
 One undo takes back everything one event changed, such as a delete with everything its rules reached.
 [Undo changes](Context.md#undo-changes) describes how undo meets changes from other devices.
@@ -424,6 +449,23 @@ if let failure = try? context.failure(of: note) {
 ```
 
 The view refreshes when the server records or clears a failure, and the next save of the value clears it.
+
+## Show errors no call throws
+
+`save()`, `refresh()` and every context call throw to their caller. An autosave, an autosync, and a write through a
+wrapper, such as `$notes.insert(_:)` or a `Binding` edit, have no caller to throw to, so they log the error, and
+`onDatabaseError(perform:)` hands it to a view:
+
+```swift
+@State private var failure: DatabaseError?
+
+NoteList()
+    .onDatabaseError { failure = $0 }
+    .alert(isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } }), error: failure) {}
+```
+
+A context hands each error to one handler: the view that appeared last, until it disappears. Autosync reports to the
+`mainContext`'s. A mistake in the app's code, such as an unregistered type, also shows as an Xcode runtime warning.
 
 ## Preview with sample data
 

@@ -127,7 +127,8 @@ switcher.
 | `context.fetch(FetchDescriptor(predicate:sortBy:))` | `context.fetch(Note.self, where:sortBy:offset:limit:)` |
 | `context.fetchCount(_:)` | `context.count(_:where:)` |
 | `context.delete(model:where:)` | `context.delete(Note.self, where:)`, or `context.delete(zone:)` for a whole zone |
-| `.modelContainer(for:isUndoEnabled: true)` | `context.undoManager = undoManager`, from `@Environment(\.undoManager)` |
+| `.modelContainer(for:isUndoEnabled: true)` | `.databaseUndo()` |
+| an autosave that fails silently | `.onDatabaseError { error in … }`, for autosave, autosync and wrapper writes |
 | `isAutosaveEnabled` | `context.autosave`: `.whenInactive` for `mainContext`, `nil` for a context you make, or `.whenIdle(for:)` |
 | `@Relationship(deleteRule:inverse:)` | `@Reference` or `@References(deleteRule:)`, answered with `from:` |
 | `.deny` | check `folder.notes.isEmpty` before deleting, or `.deleteOrphans` for targets others may share |
