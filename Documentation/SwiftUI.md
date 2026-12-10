@@ -348,6 +348,9 @@ Each `$` offers only what fits its kind, checked as the app compiles:
 | Long lists | `batchSize:`, `loadMore()`, `totalCount` | every value loads |
 | Order | `sortBy:` in SQLite | the order they were added, or `sortBy:` |
 
+A query always has parentheses, as `@RecordList() var notes: [Note]`: without them Swift has no initializer to infer
+`Source` from.
+
 `ForEach($tags) { $tag in … }` edits each value itself as a draft, whichever kind it is. References given to a
 `@RecordList` must belong to its `Source`: those of another type show no values and are an Xcode runtime warning.
 

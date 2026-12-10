@@ -12,7 +12,7 @@ private struct NoteShapes: View {
     typealias Tag = ReferenceTests.Tag
     typealias Folder = ReferenceTests.Folder
 
-    @RecordList var notes: [Note]
+    @RecordList() var notes: [Note]   // a bare `@RecordList var` cannot infer `Source`
     @RecordList(sortBy: [SortDescriptor(\.id)], batchSize: 20) var sorted: [Note]
     @RecordList(in: "Work") var work: [Note]
     @RecordList<Tag, Note> var tags: [Tag]
