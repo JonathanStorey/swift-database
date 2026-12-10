@@ -89,7 +89,7 @@ switcher.
 | Guide | Covers |
 |---|---|
 | [Setting up a database](Documentation/Setup.md) | Opening the database, choosing a server, starting to sync, moving from local to a server, and zones. |
-| [Modeling data](Documentation/Models.md) | Why structs, what a type can hold, ids, versions, custom merges, `@Asset`, `@Transient`, `@Indexed`, references and relationships. |
+| [Modeling data](Documentation/Models.md) | Why structs, what a type can hold, ids, versions, custom merges, `@Asset`, `@Indexed`, references and relationships. |
 | [How changes merge](Documentation/Merging.md) | Server and draft three-way merges, what each kind of property does by default, and `Mergeable`. |
 | [Working with a context](Documentation/Context.md) | Editing, saving, queries, deletes, undo, autosave, following changes, and writing from the background. |
 | [Building views](Documentation/SwiftUI.md) | `@Records`, `@Record`, `@Referenced` and `@DataStorage`, editors with Cancel, detail views, previews, and how views stay current. |
@@ -110,7 +110,7 @@ switcher.
 
 ## Coming from SwiftData
 
-`insert`, `delete`, `save`, `rollback`, `hasChanges`, `undoManager`, `mainContext`, `@Transient` and the delete rules
+`insert`, `delete`, `save`, `rollback`, `hasChanges`, `undoManager`, `mainContext` and the delete rules
 `.nullify` and `.cascade` mean what they mean in SwiftData. These differ:
 
 | SwiftData | swift-database |
@@ -135,6 +135,8 @@ switcher.
 | `note.folder?.name` | `try context.fetch(note.folder)?.name` |
 | `ForEach(note.tags)` in a view | `@Referenced var tags: [Tag]`, set to `Referenced(note.tags)` |
 | `@Attribute(.externalStorage)` | `@Asset` |
+| `@Transient var cache` | a computed property, or `@State` in the view |
+| a model handed to a detail view | `@Record var note: Note?`, set to `Record(note)` or `Record(Note.self, id:)` |
 | `#Index<Note>([\.title])` | `@Indexed var title: String` |
 | `@ModelActor` | the `Sendable` database, from any task |
 | `ModelContext.didSave` | `database.observe(_:)` |

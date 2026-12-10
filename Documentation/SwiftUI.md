@@ -71,7 +71,9 @@ struct SearchResults: View {
     @Records private var matches: [Note]
 
     init(search: String) {
-        _matches = Records(where: #Predicate { $0.title.localizedStandardContains(search) }, sortBy: [SortDescriptor(\.title)])
+        // An empty search shows every note, since no title contains "" as `localizedStandardContains` sees it.
+        let predicate: Predicate<Note>? = search.isEmpty ? nil : #Predicate { $0.title.localizedStandardContains(search) }
+        _matches = Records(where: predicate, sortBy: [SortDescriptor(\.title)])
     }
 }
 ```

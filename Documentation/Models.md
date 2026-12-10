@@ -14,7 +14,6 @@ Property wrappers cover what plain properties cannot:
 | You need to | Use |
 |---|---|
 | Keep a large file, such as a photo, out of the value's JSON | `@Asset` |
-| Keep something in memory only, such as a cache | `@Transient` |
 | Make a large list that filters or sorts by a property read only what it shows | `@Indexed` |
 | Point at one other value, such as a note's folder | `@Reference` |
 | Point at a list of other values, such as a note's tags | `@References` |
@@ -121,8 +120,24 @@ struct Tag: Codable, Identifiable {
 }
 ```
 
-An id is permanent. Renaming the tag later changes `name` and keeps `id`, so every reference to it stays. Values that
-sort the same in a query keep the order of their ids' JSON text.
+- **A `Date`**, the moment the value was made, suits what the user makes in order, such as entries in a log. It is
+  unique in practice, since two devices would have to make one in the same fraction of a microsecond, and it doubles
+  as when the value was made, so `SortDescriptor(\.id)` lists values in the order they were made:
+
+```swift
+struct Entry: Codable, Identifiable {
+    var id: Date = .now   // when it was made, and its place in the log
+    var text: String = ""
+}
+```
+
+- **An `Int`** suits ids something else hands out, such as a server that numbers records, or an app that only ever
+  runs on one device. Counting up from the highest id on each device makes two devices hand out the same number to
+  two different values, which then merge into one, so pick a `UUID` or a `Date` instead.
+
+An id is permanent. Renaming the tag later changes `name` and keeps `id`, so every reference to it stays. A query
+without `sortBy:` lists values in the order of their ids' JSON text, which is stable but not meaningful, so name a
+`sortBy:` whenever the order matters.
 
 ## Add a property in a later version
 
@@ -209,21 +224,20 @@ Only a top-level property can be an asset, since a server sends each one as a fi
 when they name the same file. When two devices change one asset, a `Mergeable` value type merges the bytes, and any
 other two different files conflict, and the later one wins.
 
-## Keep a value in memory only
+## Keep a value out of the database
 
-`@Transient` keeps a value only in memory, as it does in SwiftData, such as a thumbnail made from the note's body:
+Every stored property is saved, so there is no `@Transient`. A value is edited as a draft that is stored as JSON and
+read back, so a property kept only in memory would be gone after every keystroke. Keep what is derived from the value,
+such as a word count, in a computed property, and what a view makes from it, such as a thumbnail, in the view's own
+`@State`:
 
 ```swift
 struct Note: Codable, Identifiable {
     var id: UUID = UUID()
     var body: String = ""
-    @Transient var thumbnail: Image? = nil
+    var wordCount: Int { body.split(separator: " ").count }   // computed, so never stored
 }
 ```
-
-It is never encoded, so it never reaches the database or a server, and it is `nil` after every fetch. That is why the
-property is always optional. Its value need not be `Codable`, `Hashable` or `Sendable`, and it takes no part in
-equality, so two copies that differ only in what they cached are equal.
 
 ## Index what a large list filters and sorts by
 
@@ -297,8 +311,23 @@ and the two shapes decide its kind:
 | `@References` | `@References(from:)` | many-to-many | notes and tags |
 | `@References` on a type pointing at itself | `from: \Contact.self` | the property answers itself | friends |
 
-The macros keep each property in private storage with a default, so the memberwise initializer still works and leaves
-the references out, and the property is read-only. A new value starts with none.
+The macros keep each property in `private` storage with a default, so the property is read-only and a new value starts
+with no references. That private storage makes Swift's memberwise initializer `fileprivate`, usable only in the type's
+own file, so a type with references writes its own `init`, leaving them out:
+
+```swift
+struct Note: Codable, Identifiable {
+    var id: UUID
+    var title: String
+    @Reference(from: \Folder.notes) var folder: Reference<Folder>
+    @References var tags: References<Tag>
+
+    init(id: UUID = UUID(), title: String = "") {
+        self.id = id
+        self.title = title
+    }
+}
+```
 
 ### Read references
 
