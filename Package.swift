@@ -39,10 +39,11 @@ let package = Package(
         .package(url: "https://github.com/swiftlang/swift-syntax", "603.0.0"..<"605.0.0"),
     ],
     targets: [
+        // No `pkgConfig`: on a Mac with Homebrew's sqlite it adds Homebrew's macOS-only library to every build, so an
+        // iOS app fails to link. Apple's SDKs ship SQLite, and Linux finds libsqlite3-dev in the default paths.
         .systemLibrary(
             name: "CSQLite",
-            pkgConfig: "sqlite3",
-            providers: [.apt(["libsqlite3-dev"]), .brew(["sqlite"])]
+            providers: [.apt(["libsqlite3-dev"])]
         ),
         .target(
             name: "SwiftDatabase",
@@ -52,8 +53,7 @@ let package = Package(
                 .product(name: "Versioning", package: "swift-versioning"),
             ],
             swiftSettings: swiftSettings,
-            // The module map's `link "sqlite3"` autolinks for SwiftPM, but an Xcode app target drops it, so link
-            // SQLite by name as well.
+            // The module map's `link "sqlite3"` autolinks for SwiftPM, but an Xcode app target can drop it.
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         .macro(
