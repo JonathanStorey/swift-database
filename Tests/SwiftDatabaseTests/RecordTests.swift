@@ -67,13 +67,4 @@ struct RecordTests {
         #expect(try context.fetch(note.folder) == nil, "The reference is removed.")
         #expect(try context.fetch(Folder.self, id: "f2") != nil, "Its target stays.")
     }
-
-    @Test func referencesSortWithTheirStampsAndKeepTheirOrderOnTies() {
-        let notes: [Note] = [Note(id: "1", title: "b"), Note(id: "2", title: "a"), Note(id: "3", title: "b")]
-        let observed = Observed(values: notes, count: 3, stamp: [:], stamps: notes.map { [AnyHashable($0.id): 0] })
-        let sorted: Observed<Note> = observed.sorted(by: [SortDescriptor(\.title)])
-        #expect(sorted.values.map(\.id) == ["2", "1", "3"], "Ties keep the order the references were added.")
-        #expect(sorted.stamps.map { $0.keys.first } == ["2", "1", "3"], "Each value keeps what it depends on.")
-        #expect(observed.sorted(by: []).values.map(\.id) == ["1", "2", "3"])
-    }
 }

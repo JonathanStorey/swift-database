@@ -189,22 +189,17 @@ struct NoteDetail: View {
 ```
 
 The `Binding` reads the note from the context each time, so a change synced from another device shows in the detail
-view while it is open. A view handed a value, an id or a reference instead reads it with `@Record`, which shows one
-value, drafts included, and edits it through `$`:
+view while it is open. A view handed a value or an id instead reads it with `@Record`, which shows one value,
+drafts included, and edits it through `$`:
 
 ```swift
 struct NoteDestination: View {
-    @Record private var note: Note?
-    @Record private var folder: Folder?
+    @Record var note: Note?
 
-    init(id: Note.ID, folder: Reference<Folder>) {
-        _note = Record(Note.self, id: id)   // from navigationDestination(for: Note.ID.self)
-        _folder = Record(folder)            // the note's `@Reference var folder`
-    }
+    init(id: Note.ID) { _note = Record(Note.self, id: id) }   // from navigationDestination(for: Note.ID.self)
 
     var body: some View {
         if let title = Binding($note)?.title { TextField("Title", text: title) }
-        Picker("Folder", selection: $folder) { … }
     }
 }
 ```
@@ -212,16 +207,33 @@ struct NoteDestination: View {
 `@Record`'s value is get-only, and `$` is a `Binding<Note?>`:
 
 - **An edit of the same value** is drafted, as a row's binding drafts it.
-- **Another value** is drafted as it is, which a saved one unchanged is not, and then shown: a record read by id
-  follows the new id, and one read through a reference points the reference at it.
-- **`nil`** removes a reference, and otherwise changes nothing. A record never deletes the value it shows.
+- **Another value** is drafted as it is, which a saved one unchanged is not, and the record follows its id.
+- **`nil`** changes nothing. A record never deletes the value it shows: the context does, as `delete(_:in:)`.
 
 A value read by id is found in `in:`'s zone, else the environment's `databaseZone`, and shows as soon as anything
-inserts it.
+inserts it. A value a reference points at is `@Referenced`'s, whose `nil` removes the reference, as
+[Show a value's references](#show-a-values-references) shows.
+
+### Pass a value to a child view
+
+None of `@Record`, `@Records` or `@Referenced` takes `init(wrappedValue:)`, so a child view's memberwise
+initializer takes the wrapper itself, as one with `@Binding` takes a `Binding`, and the child needs no `init`:
+
+```swift
+struct NoteHeader: View {
+    @Record var note: Note?
+    @Referenced var folder: Folder?
+    @Referenced var tags: [Tag]
+}
+
+NoteHeader(note: Record(note), folder: Referenced(note.folder), tags: Referenced(note.tags))
+```
+
+The values stay get-only in the child, which changes them only through `$`.
 
 > [!IMPORTANT]
 > A view given a plain `let note: Note` shows that copy, as any struct does, and never hears a change made after it
-> was handed over. Pass a `Binding`, or give `@Record` the value, its id or a `Reference`.
+> was handed over. Pass a `Binding`, a `Record`, or a `Referenced`.
 
 ## Edit a value with Save and Cancel
 
@@ -327,32 +339,6 @@ struct TagRow: View {
 ```
 
 Removing a reference never deletes either value. A list has no `move`, since a reference's place is when it was added.
-
-## Show a query or references with one wrapper
-
-`@RecordList` is a newer wrapper that does what `@Records` and a `@Referenced` list do, and its type says which:
-
-```swift
-@RecordList(sortBy: [SortDescriptor(\.title)]) var notes: [Note]   // a query: `Source` is `Never`
-@RecordList<Tag, Note> var tags: [Tag]                               // a note's tags
-
-init(note: Note) { _tags = RecordList(note.tags, sortBy: [SortDescriptor(\.name)]) }
-```
-
-Each `$` offers only what fits its kind, checked as the app compiles:
-
-| | A query (`Source == Never`) | References (`Source: Identifiable`) |
-|---|---|---|
-| Add | `insert(_:)` drafts the value | `append(_:)` adds a reference, and inserts a new value |
-| Take out | `delete(_:)`, `delete(atOffsets:)` delete values | `remove(_:)`, `remove(atOffsets:)` remove references, and both values stay |
-| Long lists | `batchSize:`, `loadMore()`, `totalCount` | every value loads |
-| Order | `sortBy:` in SQLite | the order they were added, or `sortBy:` |
-
-A query always has parentheses, as `@RecordList() var notes: [Note]`: without them Swift has no initializer to infer
-`Source` from.
-
-`ForEach($tags) { $tag in … }` edits each value itself as a draft, whichever kind it is. References given to a
-`@RecordList` must belong to its `Source`: those of another type show no values and are an Xcode runtime warning.
 
 ## Keep settings that sync
 
