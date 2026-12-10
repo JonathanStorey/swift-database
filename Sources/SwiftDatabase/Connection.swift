@@ -108,6 +108,21 @@ extension Connection {
             }, nil, nil, nil)
             guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
         }
+        // `Decimal`'s `<`, as -1, 0 or 1, from each side's text, such as a stored JSON number read with `->`, so prices
+        // compare exactly as Swift compares them. `NULL` when either is missing or no number.
+        let decimalCode: Int32 = sqlite3_create_function_v2(handle, "decimal_compare", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, arguments in
+            var decimals: [Decimal] = []
+            for index in 0..<2 {
+                guard let arguments, sqlite3_value_type(arguments[index]) != SQLITE_NULL, let bytes = sqlite3_value_text(arguments[index]),
+                      let decimal = Decimal(string: String(decoding: UnsafeBufferPointer(start: bytes, count: Int(sqlite3_value_bytes(arguments[index]))), as: UTF8.self),
+                                            locale: Locale(identifier: "en_US_POSIX")) else {
+                    return sqlite3_result_null(context)
+                }
+                decimals.append(decimal)
+            }
+            sqlite3_result_int(context, decimals[0] < decimals[1] ? -1 : decimals[0] == decimals[1] ? 0 : 1)
+        }, nil, nil, nil)
+        guard decimalCode == SQLITE_OK else { throw DatabaseError(code: decimalCode, handle: handle) }
         // `String.count`, which counts characters, where SQLite's `length()` counts scalars. `NULL` for anything else.
         let code: Int32 = sqlite3_create_function_v2(handle, "character_count", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, arguments in
             guard let arguments, sqlite3_value_type(arguments[0]) == SQLITE_TEXT, let bytes = sqlite3_value_text(arguments[0]) else {

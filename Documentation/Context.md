@@ -116,6 +116,8 @@ SQLite runs these parts of a predicate:
 
 - Stored properties, also through optional chaining and inside a list's elements, compared with constants or with
   each other.
+  `<` and its kin order numbers, `Date`s and text as Swift does. A `Decimal` orders from its exact stored digits, so a
+  price query agrees with Swift past the 17 digits a `Double` keeps, though no index serves it.
 - References by their targets' ids, such as `$0.folder.id == id`, `$0.folder.isEmpty` and
   `$0.tags.contains { $0.id == tagID }`.
 - `&&`, `||`, `!`, `??` and the ternary operator, and arithmetic on integers and `Double`s.

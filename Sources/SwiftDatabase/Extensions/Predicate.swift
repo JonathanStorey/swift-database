@@ -275,6 +275,27 @@ extension PredicateSQL {
         }
     }
 
+    /// `lhs` against `rhs`, two `Decimal`s, as `-1`, `0` or `1`, or `NULL` when either is missing, which
+    /// `decimal_compare` works out from each one's exact text, since SQLite reads a stored `Decimal` as a `Double`,
+    /// which rounds past 15 digits.
+    fileprivate mutating func decimalComparison(_ lhs: Any, _ rhs: Any) throws(DatabaseError) -> String {
+        var sides: [String] = []
+        for side in [lhs, rhs] {
+            if let read = read(side) {
+                // The stored JSON number's own text, with `->` where every other read takes `->>`.
+                let (scope, path) = try stored(read)
+                guard let location: String = path.sqlLiteral else { throw unsupported(because: "reads a key holding \"") }
+                sides.append(path.isEmpty ? scope.document : "(\(scope.document) -> \(location))")
+            } else if case .number(let text)? = (side as? any SQLConstant)?.json {
+                arguments.append(text)
+                sides.append("?")
+            } else {
+                sides.append(try sql(side))
+            }
+        }
+        return "decimal_compare(\(sides[0]), \(sides[1]))"
+    }
+
     /// ` COLLATE SWIFT` for text, which then compares as `String` does, and nothing for anything else.
     fileprivate static func collation(_ type: Any.Type) -> String {
         unwrapped(type) == String.self ? " COLLATE SWIFT" : ""
@@ -519,6 +540,9 @@ extension PredicateExpressions.Comparison: SQLOrdering {
     fileprivate func bareSQL(in query: inout PredicateSQL) throws(DatabaseError) -> String {
         let symbols: [(PredicateExpressions.ComparisonOperator, String)] = [(.lessThan, "<"), (.lessThanOrEqual, "<="), (.greaterThan, ">"), (.greaterThanOrEqual, ">=")]
         guard let symbol: String = symbols.first(where: { $0.0 == op })?.1 else { throw query.unsupported(self) }
+        if PredicateSQL.unwrapped(LHS.Output.self) == Decimal.self {
+            return "(\(try query.decimalComparison(lhs, rhs)) \(symbol) 0)"
+        }
         try query.requireOrder(of: LHS.Output.self)
         return "(\(try query.sql(lhs)) \(symbol) \(try query.sql(rhs))\(PredicateSQL.collation(LHS.Output.self)))"
     }
