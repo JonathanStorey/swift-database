@@ -203,7 +203,7 @@ extension Database {
         let finished = DispatchSemaphore(value: 0)
         let task = Task { [weak self] in
             defer { finished.signal() }
-            do { try await self?.sync() } catch { self?.log(error, "autosync failed, tried again at the next change or activation") }
+            do throws(DatabaseError) { try await self?.sync() } catch { await self?.report(error, "autosync failed, tried again at the next change or activation") }
         }
         // The activity lasts while its block runs, so the block waits for the sync. When the time runs out, the block
         // runs again, with `expired`, and ends the wait.
@@ -217,9 +217,17 @@ extension Database {
         }
         #else
         Task { [weak self] in
-            do { try await self?.sync() } catch { self?.log(error, "autosync failed, tried again at the next change or activation") }
+            do throws(DatabaseError) { try await self?.sync() } catch { await self?.report(error, "autosync failed, tried again at the next change or activation") }
         }
         #endif
+    }
+
+    /// Reports `error`, caught syncing on its own as `text` says, as `log(_:_:)` does, and hands it to what
+    /// `onDatabaseError(perform:)` set on `mainContext`, since no call of the app's could throw it.
+    func report(_ error: DatabaseError, _ text: String) async {
+        log(error, text)
+        guard let context: Context = _mainContext.withLock({ $0 }) else { return }
+        await MainActor.run { context.errorHandler?(error) }
     }
 
     /// What `autosync` holds, and what it follows to know when to sync.

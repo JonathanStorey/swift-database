@@ -28,6 +28,8 @@ private struct NoteHeader: View {
             $note.wrappedValue = nil        // changes nothing
             _ = note?.id
         }
+        .onDatabaseError { error in _ = error.localizedDescription }
+        .databaseUndo()
     }
 }
 

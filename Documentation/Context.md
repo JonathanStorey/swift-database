@@ -180,8 +180,8 @@ stays.
 
 ## Undo changes
 
-On Apple platforms, a context records each change with its `undoManager`, as `ModelContext` does. Outside SwiftUI,
-give it a manager of its own:
+On Apple platforms, a context records each change with its `undoManager`, as `ModelContext` does. In SwiftUI,
+`databaseUndo()` gives it the window's. Outside SwiftUI, give it a manager of its own:
 
 ```swift
 let undo = UndoManager()

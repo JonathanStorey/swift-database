@@ -38,8 +38,8 @@ extension Database {
         /// context.autosave = .whenIdle(for: .seconds(5))   // after a pause in editing, and on the way out
         /// ```
         ///
-        /// `save()` and `rollback()` cancel a pending autosave. An autosave that fails keeps every draft and logs the
-        /// error, and the next one tries again. An app that must hear a failure calls `save()` itself.
+        /// `save()` and `rollback()` cancel a pending autosave. An autosave that fails keeps every draft, logs the error
+        /// and hands it to `onDatabaseError(perform:)`, and the next one tries again.
         public var autosave: AutosaveStrategy? {
             didSet { autosaveTask?.cancel() }
         }
@@ -48,7 +48,7 @@ extension Database {
         /// none. Usually the window's, from `@Environment(\.undoManager)`.
         ///
         /// ```swift
-        /// .onChange(of: undoManager, initial: true) { context.undoManager = undoManager }
+        /// .onChange(of: undoManager, initial: true) { context.undoManager = undoManager }   // or .databaseUndo() in SwiftUI
         /// ```
         ///
         /// The manager groups the changes of one event, such as a button's action, so one undo takes back a whole
@@ -66,6 +66,9 @@ extension Database {
         /// Views never observe it as a whole: each read observes exactly what it depends on, and each change tells
         /// exactly what it changed, as `Dependency` names them.
         @ObservationIgnored var drafts: [Snapshot.ID: Draft] = [:]
+        /// What hears each error this context catches where the app cannot, such as a failed autosave or a wrapper's
+        /// write, as `onDatabaseError(perform:)` sets it.
+        @ObservationIgnored var errorHandler: ((DatabaseError) -> Void)?
         /// How many times each dependency has changed, so a view that kept what it read can tell whether it still
         /// holds. One never told is at 0.
         @ObservationIgnored private var versions: [Dependency: Int] = [:]
@@ -658,11 +661,11 @@ extension Database {
             #endif
         }
 
-        /// Saves every draft for `autosave`, logging a failure and keeping the drafts, so the next autosave tries again.
+        /// Saves every draft for `autosave`, reporting a failure and keeping the drafts, so the next autosave tries again.
         private func saveAutomatically() {
             guard hasChanges else { return }
             do { try save() } catch {
-                database.log(error, "autosave failed, every draft kept")
+                log(error, "autosave failed, every draft kept")
             }
         }
 
@@ -1097,6 +1100,7 @@ extension Database.Context: RecordsContext {
 
     func log(_ error: DatabaseError, _ text: String) {
         database.log(error, text)
+        errorHandler?(error)
     }
 
     /// `read` with what the list depends on, and each value its own id, as they are now.
