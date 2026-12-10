@@ -204,7 +204,8 @@ extension _RelationshipStorage: Codable {
             return
         }
         let holder = Relationship.Reference.Path(type: holderType, path: Description.name, id: id)
-        self.init(References(references, from: holder, zone: decoder.userInfo[.zone] as? JSONRepresentation))
+        self.init(References(references, from: holder, zone: decoder.userInfo[.zone] as? JSONRepresentation,
+                             read: decoder.userInfo[.read] as? References<Description.Target>.Read))
     }
 
     /// Writes `null`. A keyed container leaves the property out instead.
@@ -260,6 +261,9 @@ extension CodingUserInfoKey {
     /// The type name of the value being decoded, as `String`, when it is not its Swift type's, as for a value stored
     /// under a key, which its references name.
     static let holderType = CodingUserInfoKey(rawValue: "SwiftDatabase.holderType")!
+    /// When a context read the references, as `References.Read`, so it can tell whether reading them again would give
+    /// the same.
+    static let read = CodingUserInfoKey(rawValue: "SwiftDatabase.read")!
 }
 
 extension KeyedEncodingContainer {

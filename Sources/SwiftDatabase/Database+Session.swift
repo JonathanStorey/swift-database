@@ -39,13 +39,13 @@ extension Database {
             try open().tokens()
         }
 
-        /// A snapshot of every row with a `patch`, as it is sent: one with the JSON of each pending value, and one
+        /// A snapshot of every pending row, as it is sent: one with the JSON of each pending value, and one
         /// without JSON for each local removal, each with its `tag`.
         public func pending() throws(Error) -> [Snapshot] {
             try open().pending()
         }
 
-        /// The pending snapshot for each of `ids`, leaving out those with no `patch`.
+        /// The pending snapshot for each of `ids`, leaving out those in sync.
         public func fetch(pending ids: some Collection<Snapshot.ID>) throws(Error) -> [Snapshot] {
             try open().fetch(pending: ids)
         }
@@ -152,8 +152,6 @@ extension Database {
     ///   this server is dropped with them. `Local` saves no tokens, and its values already wait to be sent.
     /// - After such a switch, values in a zone another account shared are deleted: they are that account's, and this
     ///   server cannot reach them.
-    /// - Values written without a zone, by a version before every server shared `Zone`, move to `Zone.default`,
-    ///   keeping a value already there.
     func adopt() throws(Error) {
         let prefix: String = tokenName("")
         try write(by: serverAuthor) { (connection, ids) throws(Error) in
@@ -162,16 +160,8 @@ extension Database {
             if switched {
                 try connection.execute("DELETE FROM sync WHERE \(others)", [prefix])
                 try rebase(where: "1", [], in: connection, changing: &ids)
-                try delete(where: "json_type(id, '$.zone') = 'object'", [], in: connection, changing: &ids)
+                try delete(where: "owner != ''", [], in: connection, changing: &ids)
             }
-            let defaultZone: JSONRepresentation = JSONRepresentation(identifier: Zone.default)
-            for columns in try connection.execute(#"SELECT id FROM "values" WHERE id -> '$.zone' IS NULL"#) {
-                guard let key = columns[0] as? String, case .object(var object)? = JSONRepresentation(object: Data(key.utf8)) else { continue }
-                object.append((key: "zone", value: defaultZone))
-                // Leaves a value whose identifier is already in the default zone where it is, deleted below.
-                try connection.execute(#"UPDATE OR IGNORE "values" SET id = ? WHERE id = ?"#, [JSONRepresentation.object(object).text, key])
-            }
-            try delete(where: "id -> '$.zone' IS NULL", [], in: connection, changing: &ids)
         }
     }
 
@@ -196,7 +186,7 @@ extension Database {
                         if row.id.type == referenceType { merged.append(row.id) }
                     } else {
                         try removeFromServer(row.id, in: connection)
-                        if row.id.type != referenceType, try connection.stored(row.id.text) == nil { deleted.append(row.id) }
+                        if row.id.type != referenceType, try connection.stored(row.id.key) == nil { deleted.append(row.id) }
                     }
                     ids.insert(row.id)
                 case .rebase(let row):
@@ -205,10 +195,10 @@ extension Database {
                     guard try revert(id, in: connection) else { continue }
                     ids.insert(id)
                     // A value that never synced is deleted rather than reverted.
-                    if id.type != referenceType, try connection.stored(id.text) == nil { deleted.append(id) }
+                    if id.type != referenceType, try connection.stored(id.key) == nil { deleted.append(id) }
                 case .delete(let id):
                     try removeFromServer(id, in: connection)
-                    if id.type != referenceType, try connection.stored(id.text) == nil { deleted.append(id) }
+                    if id.type != referenceType, try connection.stored(id.key) == nil { deleted.append(id) }
                     ids.insert(id)
                 case .rebaseZone(let zone):
                     let (condition, arguments) = Self.condition(for: zone)
@@ -231,7 +221,7 @@ extension Database {
                         data = encoded
                     }
                     // A change, so a view reading the value's failure hears it, only where the row held another.
-                    if try connection.update(id.text, failure: data) { ids.insert(id) }
+                    if try connection.update(id.key, failure: data) { ids.insert(id) }
                 case .token(let token, let key):
                     guard let token else {
                         try connection.execute("DELETE FROM sync WHERE name = ?", [tokenName(key)])
@@ -257,7 +247,7 @@ extension Database {
     /// missing declared key is an older version's, and a key the type does not declare is a newer version's
     /// addition, so both merge as usual.
     private func merge(_ row: Snapshot, json: Data, in connection: borrowing Connection) throws(Error) {
-        let key = row.id.text
+        let key: Key = row.id.key
         guard let theirs = JSONRepresentation(object: json).map({ adoptingAssets(in: $0, type: row.id.type) }) else {
             // The tag still matters: without the server's latest one, our next upload of this value would conflict
             // forever. A row with only a tag reads as missing.
@@ -272,12 +262,12 @@ extension Database {
             log("unregistered item saved", for: row.id)
         }
 
-        var value = theirs, patch: JSONDifference? = nil, modified: Date? = row.modified
-        if let stored = try connection.stored(key), stored.patch != nil {
+        var value = theirs, isPending: Bool = false, modified: Date? = row.modified
+        if let stored = try connection.stored(key), stored.base != nil {
             if stored.value == nil {
                 // A local removal stands, and still reverts to the server's latest value.
                 value = .null
-                patch = theirs.difference(from: .null)
+                isPending = true
                 modified = stored.modified
             } else if stored.current == theirs {
                 // The server already has our value, usually our own upload coming back. Merging it would apply our
@@ -305,58 +295,81 @@ extension Database {
                     : strategy.merge(base: resolvingAssets(in: base, type: type), ours: resolved.ours, theirs: resolved.theirs))
                     .map { adoptingAssets(in: $0, type: type) } ?? ours
                 value = merged
-                patch = theirs.difference(from: merged)
+                isPending = merged != theirs
                 // A merged value still pending holds both sides' changes, so it was modified as late as either. Sent
                 // with that date, it is not mistaken for an older change on a third device.
-                if patch != nil { modified = [stored.modified, row.modified].compactMap(\.self).max() }
+                if isPending { modified = [stored.modified, row.modified].compactMap(\.self).max() }
             } else {
                 log("unreadable local changes, kept server", for: row.id)
             }
         }
-        try connection.replace(key, tag: row.storedTag, value: value.storedText, patch: patch?.text, modified: modified)
+        try connection.replace(key, tag: row.storedTag, value: value.storedText, base: isPending ? theirs.baseText : nil, modified: modified)
     }
 
     /// Every change the server has not confirmed, as it is sent: a row with the JSON of each pending value, and
     /// one without JSON for each local removal, with its stored tag.
     func pending() throws(Error) -> [Snapshot] {
-        try rows(where: "patch IS NOT NULL")
+        try rows(where: "base IS NOT NULL")
     }
 
     /// The change for each of `ids` the server has not confirmed, leaving out those with none.
+    ///
+    /// The values are read as one list from `values`, and each reference on its own from `snapshots`, since SQLite
+    /// before 3.47 reads every row of a view to match a list, but finds one row by its key in each table.
     func fetch(pending ids: some Collection<Snapshot.ID>) throws(Error) -> [Snapshot] {
-        guard !ids.isEmpty else { return [] }
-        return try rows(where: "patch IS NOT NULL AND id IN (SELECT value FROM json_each(?))", [Self.list(ids)])
+        let values: [Snapshot.ID] = ids.filter { $0.type != Connection.referenceType }
+        var rows: [Snapshot] = []
+        if !values.isEmpty {
+            let (condition, arguments) = Self.condition(for: values)
+            rows = try self.rows(where: "base IS NOT NULL AND \(condition)", arguments, from: #""values""#)
+        }
+        for id in ids where id.type == Connection.referenceType {
+            let (condition, arguments) = Self.condition(for: id)
+            rows += try self.rows(where: "base IS NOT NULL AND \(condition)", arguments)
+        }
+        return rows
     }
 
     /// The stored row for `id`, or `nil` when there is none.
     func fetch(id: Snapshot.ID) throws(Error) -> Snapshot? {
-        try rows(where: "id = ?", [id.text]).first
+        try rows(where: Self.condition(for: id)).first
     }
 
-    /// Each stored row matching `condition`, in identifier order, with its stored tag and patch.
-    func rows(where condition: String, _ arguments: [(any Sendable)?] = []) throws(Error) -> [Snapshot] {
-        let rows = try execute(#"SELECT id, value, tag, error, patch, modified FROM "values" WHERE \#(condition) ORDER BY id"#, arguments)
+    /// Each stored row `condition` matches, with its arguments, as `rows(where:_:from:)` reads them, such as
+    /// `rows(where: condition(for: id))`.
+    func rows(where condition: (String, [(any Sendable)?]), from table: String = "snapshots") throws(Error) -> [Snapshot] {
+        try rows(where: condition.0, condition.1, from: table)
+    }
+
+    /// Each stored row matching `condition`, values and references alike, in address order, with its stored tag and
+    /// its patch back to its base.
+    ///
+    /// `table` is `snapshots`, unless the condition reads only values and names `"values"`.
+    func rows(where condition: String, _ arguments: [(any Sendable)?] = [], from table: String = "snapshots") throws(Error) -> [Snapshot] {
+        let rows = try execute(#"SELECT zone, owner, type, id, value, tag, error, base, modified FROM \#(table) WHERE \#(condition) ORDER BY zone, owner, type, id"#, arguments)
         return rows.compactMap { columns -> Snapshot? in
-            guard let key = columns[0] as? String else { return nil }
-            guard let id = Snapshot.ID(text: key) else {
-                log("\(key) unreadable identifier, left out")
+            guard let id = Snapshot.ID(columns: columns) else {
+                log("\(columns[3] as? String ?? "?") unreadable identifier, left out")
                 return nil
             }
-            let json: Data? = (columns[1] as? String).map { resolvingAssets(in: Data($0.utf8), type: id.type) }
-            let failure: Server.Failure? = (columns[3] as? Data).flatMap { data in
+            let json: Data? = (columns[4] as? String).map { resolvingAssets(in: Data($0.utf8), type: id.type) }
+            let failure: Server.Failure? = (columns[6] as? Data).flatMap { data in
                 do { return try JSONDecoder().decode(Server.Failure.self, from: data) } catch {
                     log("unreadable failure, read as none: \(error)", for: id)
                     return nil
                 }
             }
-            let tag: Server.Tag? = (columns[2] as? Data).flatMap { data in
+            let tag: Server.Tag? = (columns[5] as? Data).flatMap { data in
                 do { return try JSONDecoder().decode(Server.Tag.self, from: data) } catch {
                     log("unreadable tag, read as none: \(error)", for: id)
                     return nil
                 }
             }
-            var row = Snapshot(id: id, json: json, tag: tag, modified: Date(stored: columns[5]), failure: failure)
-            row.patch = (columns[4] as? String).flatMap(JSONDifference.init(text:))
+            var row = Snapshot(id: id, json: json, tag: tag, modified: Date(stored: columns[8]), failure: failure)
+            let stored = Stored(value: columns[4] as? String, base: columns[7] as? String)
+            if stored.base != nil, let current = stored.current, let synced = stored.synced {
+                row.patch = synced.difference(from: current)
+            }
             return row
         }
     }
@@ -368,7 +381,7 @@ extension Database {
     /// Whatever the value holds beyond the new base, such as an edit the app made while the upload was in flight,
     /// stays pending against it, so it is sent next and never merged twice.
     private func rebase(_ row: Snapshot, in connection: borrowing Connection, changing ids: inout Set<Snapshot.ID>) throws(Error) -> Bool {
-        let key = row.id.text
+        let key: Key = row.id.key
         // The new base: the JSON, or nothing.
         let base: JSONRepresentation
         if let json = row.json {
@@ -382,7 +395,7 @@ extension Database {
         }
         guard let stored = try connection.stored(key) else {
             // A value removed here before the server had it: the server's copy must be removed next.
-            if base != .null { try connection.replace(key, tag: row.storedTag, value: nil, patch: base.difference(from: .null).text, modified: row.modified) }
+            if base != .null { try connection.replace(key, tag: row.storedTag, value: nil, base: base.baseText, modified: row.modified) }
             return true
         }
         guard let current = stored.current else {
@@ -390,7 +403,7 @@ extension Database {
             if base == .null {
                 try connection.delete(key)
             } else {
-                try connection.replace(key, tag: row.storedTag, value: base.storedText, patch: nil, modified: row.modified)
+                try connection.replace(key, tag: row.storedTag, value: base.storedText, base: nil, modified: row.modified)
             }
             ids.insert(row.id)
             return true
@@ -400,12 +413,12 @@ extension Database {
             if base == .null {
                 try connection.delete(key)
             } else {
-                try connection.replace(key, tag: row.storedTag, value: stored.value, patch: nil, modified: stored.modified)
+                try connection.replace(key, tag: row.storedTag, value: stored.value, base: nil, modified: stored.modified)
             }
             return true
         }
         // Pending against the new base. With no base, the server has no record, so no tag applies.
-        try connection.replace(key, tag: base == .null ? nil : row.storedTag, value: stored.value, patch: base.difference(from: current).text, modified: stored.modified)
+        try connection.replace(key, tag: base == .null ? nil : row.storedTag, value: stored.value, base: base.baseText, modified: stored.modified)
         return true
     }
 
@@ -413,29 +426,32 @@ extension Database {
     /// new, and each local removal or unreadable value among them is deleted, since the server has nothing left for
     /// it, adding those to `ids`.
     private func rebase(where condition: String, _ arguments: [(any Sendable)?], in connection: borrowing Connection, changing ids: inout Set<Snapshot.ID>) throws(Error) {
-        for columns in try connection.execute(#"SELECT id, value, modified FROM "values" WHERE "# + condition, arguments) {
-            guard let key = columns[0] as? String else { continue }
-            let value = columns[1] as? String
-            guard let current = Stored(value: value, patch: nil).current, current != .null else {
-                if value != nil { log("\(key) unreadable value removed") }
-                try connection.delete(key)
-                if let id = Snapshot.ID(text: key) { ids.insert(id) }
+        for columns in try connection.execute(#"SELECT zone, owner, type, id, value, modified FROM snapshots WHERE "# + condition, arguments) {
+            guard let id = Snapshot.ID(columns: columns) else { continue }
+            let value = columns[4] as? String
+            guard let current = Stored(value: value, base: nil).current, current != .null else {
+                if value != nil { log("unreadable value removed", for: id) }
+                try connection.delete(id.key)
+                ids.insert(id)
                 continue
             }
-            try connection.replace(key, tag: nil, value: value, patch: JSONRepresentation.null.difference(from: current).text, modified: Date(stored: columns[2]))
+            try connection.replace(id.key, tag: nil, value: value, base: JSONRepresentation.null.baseText, modified: Date(stored: columns[5]))
         }
     }
 
-    /// Deletes each row matching `condition`, adding them to `ids`.
+    /// Deletes each row matching `condition`, values and references alike, adding them to `ids`.
+    ///
+    /// `condition` names only the columns both tables share: `zone` and `owner`.
     private func delete(where condition: String, _ arguments: [(any Sendable)?], in connection: borrowing Connection, changing ids: inout Set<Snapshot.ID>) throws(Error) {
-        ids.formUnion(try connection.execute(#"SELECT id FROM "values" WHERE "# + condition, arguments).compactMap { ($0[0] as? String).flatMap(Snapshot.ID.init(text:)) })
+        ids.formUnion(try connection.execute("SELECT \(Snapshot.ID.columns) FROM snapshots WHERE " + condition, arguments).compactMap { Snapshot.ID(columns: $0) })
         try connection.execute(#"DELETE FROM "values" WHERE "# + condition, arguments)
+        try connection.execute(#"DELETE FROM "references" WHERE "# + condition, arguments)
     }
 
     /// Sets the value of `id` back to its base, or deletes it when it never synced, and returns whether it changed.
     private func revert(_ id: Snapshot.ID, in connection: borrowing Connection) throws(Error) -> Bool {
-        let key = id.text
-        guard let stored = try connection.stored(key), stored.patch != nil else { return false }
+        let key: Key = id.key
+        guard let stored = try connection.stored(key), stored.base != nil else { return false }
         guard let synced = stored.synced else {
             log("unreadable local changes, not reverted", for: id)
             return false
@@ -444,7 +460,7 @@ extension Database {
             try connection.delete(key)
         } else {
             // The base's own date is not kept, so the reverted value has none.
-            try connection.update(key, value: synced.storedText, patch: nil, modified: nil)
+            try connection.update(key, value: synced.storedText, base: nil, modified: nil)
         }
         return true
     }
@@ -452,24 +468,20 @@ extension Database {
     /// Removes a value the server removed, even one with unsynced changes, unless the server never had it: a value
     /// created locally since, such as after our own removal came back, has nothing on the server to remove.
     private func removeFromServer(_ id: Snapshot.ID, in connection: borrowing Connection) throws(Error) {
-        let key = id.text
-        if let stored = try connection.stored(key), stored.value != nil, stored.patch != nil, stored.synced == .null { return }
+        let key: Key = id.key
+        if let stored = try connection.stored(key), stored.value != nil, stored.synced == .null { return }
         try connection.delete(key)
     }
 
-    /// `ids` as one JSON array of their stored text, for SQLite's `json_each`.
-    private static func list(_ ids: some Collection<Snapshot.ID>) -> String {
-        JSONRepresentation(identifier: ids.map(\.text)).text
-    }
 }
 
 extension Database.Session {
     /// The writes a server makes together, applied by the session's `transaction(_:)` in one SQLite transaction, in
     /// the order they were made.
     ///
-    /// Each operation is named for the columns it writes. A stored row keeps the current JSON in `value`, the
-    /// difference back to the last synced JSON, its base, in `patch`, and the server's version of that base in `tag`.
-    /// A row with a `patch` is pending.
+    /// Each operation is named for the columns it writes. A stored row keeps the current JSON in `value`, the last
+    /// synced JSON in `base` while the two differ, `null` when the server has none, and the server's version of that
+    /// base in `tag`. A row with a `base` is pending.
     public struct Batch: Sendable {
         var operations: [Operation] = []
 
@@ -502,7 +514,7 @@ extension Database.Session {
             operations.append(.rebase(Database.Snapshot(id: id, json: nil, tag: nil)))
         }
 
-        /// Sets `value` back to the base and `patch` to `NULL`, keeping the `tag`, such as after the server refused
+        /// Sets `value` back to the base and `base` to `NULL`, keeping the `tag`, such as after the server refused
         /// the change for good. A row that never synced is deleted.
         public mutating func revert(id: Database.Snapshot.ID) {
             operations.append(.revert(id))

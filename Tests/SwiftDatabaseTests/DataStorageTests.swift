@@ -69,8 +69,8 @@ struct DataStorageTests {
         #expect(try context.fetch(Plain.self, id: "1") == nil, "Nor does its id name it.")
         #expect(try context.count(Plain.self) == 0)
         #expect(try context.database.fetch(Plain.self, in: "Default").isEmpty)
-        let rows: [[String?]] = try context.database.text(#"SELECT id FROM "values""#)
-        #expect(rows == [[#"{"id":"draft","type":"DataStorage_Note","zone":"Default"}"#]])
+        let rows: [[String?]] = try context.database.text(#"SELECT zone, type, id FROM "values""#)
+        #expect(rows == [["Default", "DataStorage_Note", #""draft""#]])
     }
 
     @Test func keysArePerTypeAndZone() throws {

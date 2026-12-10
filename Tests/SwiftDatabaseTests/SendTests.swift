@@ -55,19 +55,19 @@ private final class Uploader: SyncableServer {
     }
 }
 private extension Database {
-    /// The stored value, patch and text tag for `key`, or `nil` when there is no row.
-    func stored(_ key: String) throws -> (value: JSONRepresentation?, patch: String?, tag: String?)? {
+    /// The stored value, base and text tag for `key`, or `nil` when there is no row.
+    func stored(_ key: String) throws -> (value: JSONRepresentation?, base: String?, tag: String?)? {
         try text(
-            #"SELECT value, patch, CAST(tag AS TEXT) ->> '$' FROM "values" WHERE id ->> '$.id' = ?"#, [key]
+            #"SELECT value, base, CAST(tag AS TEXT) ->> '$' FROM "values" WHERE CAST(id ->> '$' AS TEXT) = ?"#, [key]
         ).first.map { ($0[0].flatMap(JSONRepresentation.init(text:)), $0[1], $0[2]) }
     }
 
-    /// The value at the last sync for `key`: its value with its patch applied.
+    /// The value at the last sync for `key`: its base, or its value when it has none.
     func synced(_ key: String) throws -> JSONRepresentation? {
         guard let row = try stored(key) else { return nil }
         let value = row.value ?? .null
-        guard let patch = row.patch else { return value }
-        return value.applying(try JSONDecoder().decode(JSONDifference.self, from: Data(patch.utf8)))
+        guard let base = row.base else { return value }
+        return try #require(JSONRepresentation(text: base))
     }
 }
 
@@ -108,7 +108,7 @@ struct SendTests {
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         try await database.sync()
         let row = try #require(try database.stored("1"))
-        #expect(row.patch == nil)
+        #expect(row.base == nil)
         #expect(row.tag == "07")
         #expect(try database.pending().isEmpty)
     }
@@ -118,7 +118,7 @@ struct SendTests {
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         try await database.sync()
         let row = try #require(try database.stored("1"))
-        #expect(row.patch == nil)
+        #expect(row.base == nil)
         #expect(row.tag == nil)
     }
 

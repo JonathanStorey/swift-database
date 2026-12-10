@@ -85,7 +85,7 @@ struct OlderValueTests {
         try database.save(server: [server(#"{"id":"1","title":"B"}"#, type: "Chore", tag: tag)])
         let row = try database.row("1")
         #expect(row.value == json(#"{"id":"1","title":"B","isDone":true,"minutes":0,"tags":[]}"#))
-        #expect(row.patch != nil)
+        #expect(row.base != nil)
         #expect(row.tag == "010203")
     }
 

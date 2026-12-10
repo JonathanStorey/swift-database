@@ -16,7 +16,7 @@ struct BatchReferenceTests {
 
     /// How many references are saved, not counting removals waiting to be sent.
     func savedReferences(in database: TaggedDatabase) throws -> Int {
-        Int(try database.text(#"SELECT count(*) FROM "values" WHERE id ->> '$.type' = 'Reference' AND value IS NOT NULL"#).first?.first.flatMap(\.self) ?? "") ?? -1
+        Int(try database.text(#"SELECT count(*) FROM "references" WHERE timestamp IS NOT NULL"#).first?.first.flatMap(\.self) ?? "") ?? -1
     }
 
     @Test func addingFromEitherSideIsOneReferenceAndInsertsBothValues() throws {
@@ -130,7 +130,7 @@ struct BatchReferenceTests {
     @Test func aReferenceWithoutItsValueIsDeletedAfterASync() async throws {
         let database = try database()
         try database.transaction { $0.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags) }
-        _ = try database.execute(#"DELETE FROM "values" WHERE id ->> '$.type' = 'Note'"#)
+        _ = try database.execute(#"DELETE FROM "values" WHERE type = 'Note'"#)
         try await database.sync()
         #expect(try savedReferences(in: database) == 0)
         #expect(try database.fetch(Tag.self, id: 1) != nil)

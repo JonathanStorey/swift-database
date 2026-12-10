@@ -1,6 +1,9 @@
 import CSQLite
 import Foundation
 import Versioning
+#if canImport(os)
+import os
+#endif
 
 /// Owns one `sqlite3` connection and closes it exactly once.
 ///
@@ -26,6 +29,10 @@ struct Connection: ~Copyable {
         statements.initialize(to: [:])
     }
 
+    /// How many rows this connection's statements have inserted, updated or deleted since it opened, which grows with
+    /// every write and never goes back, so a count that is unchanged means nothing was written in between.
+    var changes: Int { Int(sqlite3_total_changes64(handle)) }
+
     deinit {
         for statement in statements.pointee.values { sqlite3_finalize(statement) }
         statements.deinitialize(count: 1)
@@ -38,18 +45,11 @@ extension Connection {
     /// Turns on write-ahead logging, which lets most commits skip waiting for the disk,
     /// and creates the tables that hold every stored value and what is known of the server.
     ///
-    /// - `id`: the server's identifier for the value, as JSON with sorted keys and no `null` fields.
-    /// - `value`: the value encoded as JSON, or `NULL` for a deleted value whose deletion has not synced yet.
-    /// - `patch`: the `JSONDifference` that takes `value` back to the last synced value, or `NULL` when in sync.
-    /// - `tag`: the server's `Tag` for the last synced value, such as an eTag, encoded as JSON, or `NULL` when it never
-    ///   synced.
-    /// - `error`: optional opaque bytes the server saved about its last refusal, cleared by any other write.
-    ///
-    /// The identifier's `type`, and its `zone` then `type`, are indexed, so a query on a type, a zone or a type within a
-    /// zone reads only what it needs. An older file's index on the zone alone goes once the database opens. Every other index
-    /// is an `@Indexed` property's, which `Database.updateIndexes()` makes, both ends of every reference, a row of type
-    /// `Reference`, included. The `references` view reads those ends as `source` and `target` columns, as their indexes
-    /// read them.
+    /// `values` is keyed by `zone`, `owner` (`''` for the user's own zone), `type` and `id` (the id's JSON text), in that
+    /// order, so a type in a zone, or one value, is a range of the key. `references` is keyed by `zone`, `owner` and the
+    /// reference's id, with each end in columns of its own, `''` for an end held by no property, and indexes on each
+    /// end. Every `@Indexed` property has an index of its own on `values`, which `Database.updateIndexes()` makes. An
+    /// older file, which kept the whole address as one JSON `id` and a `patch` back to the base, moves over once here.
     ///
     /// The `SWIFT` collation compares text as Swift's `String` does, so `"é"` written as one scalar equals `"e"` with a
     /// combining accent, as it does in a `Predicate`. Each `JSONFilter.StringMethod` is a function of
@@ -140,23 +140,80 @@ extension Connection {
             sqlite3_result_int64(context, Int64(string.count))
         }, nil, nil, nil)
         guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
-        try execute(#"CREATE TABLE IF NOT EXISTS "values" (id TEXT PRIMARY KEY, value TEXT, patch TEXT, tag BLOB, error BLOB, modified REAL) STRICT, WITHOUT ROWID"#)
-        // `modified` came later, so a file made before gains it, empty.
-        if try execute(#"SELECT 1 FROM pragma_table_info('values') WHERE name = 'modified'"#).isEmpty {
-            try execute(#"ALTER TABLE "values" ADD COLUMN modified REAL"#)
+        // A file from before the identity had columns of its own is moved over once, in one transaction.
+        if try !execute(#"SELECT 1 FROM pragma_table_info('values') WHERE name = 'patch'"#).isEmpty {
+            try transaction { (connection) throws(DatabaseError) in
+                try connection.execute(#"DROP VIEW IF EXISTS "references""#)
+                try connection.execute(#"ALTER TABLE "values" RENAME TO values_old"#)
+                try connection.makeTables()
+                try connection.moveOldValues()
+                try connection.execute("DROP TABLE values_old")
+            }
+        } else {
+            try makeTables()
         }
-        try execute(#"CREATE INDEX IF NOT EXISTS values_type ON "values" (id ->> '$.type')"#)
-        // By zone, then type, which serves a query on a zone alone and one on a type within a zone, as each fetch is.
-        try execute(#"CREATE INDEX IF NOT EXISTS values_zone_type ON "values" (id -> '$.zone', id ->> '$.type')"#)
-        try execute(#"CREATE INDEX IF NOT EXISTS values_pending ON "values" (id) WHERE patch IS NOT NULL"#)
-        // Made again each time, so a file keeps the view as this version reads it.
-        try execute(#"DROP VIEW IF EXISTS "references""#)
-        try execute(#"""
-            CREATE VIEW "references" AS SELECT id, value ->> '$.source' AS source, value ->> '$.target' AS target
-            FROM "values" WHERE id ->> '$.type' = 'Reference' AND value IS NOT NULL
-            """#)
-        // What is known of the server: `token`, encoded as JSON, and `account`, the account last synced.
         try execute("CREATE TABLE IF NOT EXISTS sync (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID")
+    }
+
+    /// Creates the tables of values and references, and the `snapshots` view, unless the file has them.
+    ///
+    /// Each row's address is its own columns: the zone's name, its owner, or `""` for the user's own zone, the type's
+    /// name, and the id as canonical JSON text, such as `1` or `"n1"`, so values of one type in one zone are stored
+    /// together. A reference is stored apart, its two ends and timestamp in columns, under the type `Reference`.
+    ///
+    /// - `value`: the value as JSON, or `NULL` for a deletion not yet sent. A reference's is its `timestamp`.
+    /// - `base`: what the server holds when that differs from `value`, as JSON: `null` when it holds nothing, as for a
+    ///   value never synced. `NULL` when in sync, so a row with a `base` is pending. A reference's is its timestamp.
+    /// - `tag`: the server's `Tag` for the last synced value, encoded as JSON, or `NULL` when it has none.
+    /// - `error`: the server's last refusal, encoded as JSON, cleared by any other write.
+    /// - `modified`: when the value last changed, as seconds since 1970.
+    ///
+    /// The `snapshots` view reads both tables as rows of one shape, a reference's columns as its JSON, for whatever
+    /// reads every row alike, such as a session finding what is pending.
+    private func makeTables() throws(DatabaseError) {
+        try execute(#"""
+            CREATE TABLE IF NOT EXISTS "values" (
+                zone TEXT NOT NULL, owner TEXT NOT NULL, type TEXT NOT NULL, id TEXT NOT NULL,
+                value TEXT, base TEXT, tag BLOB, error BLOB, modified REAL,
+                PRIMARY KEY (zone, owner, type, id)
+            ) STRICT, WITHOUT ROWID
+            """#)
+        try execute(#"CREATE INDEX IF NOT EXISTS values_pending ON "values" (zone, owner, type, id) WHERE base IS NOT NULL"#)
+        try execute(#"""
+            CREATE TABLE IF NOT EXISTS "references" (
+                zone TEXT NOT NULL, owner TEXT NOT NULL, id TEXT NOT NULL,
+                source_type TEXT NOT NULL, source_path TEXT NOT NULL, source_id TEXT NOT NULL,
+                target_type TEXT NOT NULL, target_path TEXT NOT NULL, target_id TEXT NOT NULL,
+                timestamp TEXT, base TEXT, tag BLOB, error BLOB, modified REAL,
+                PRIMARY KEY (zone, owner, id)
+            ) STRICT, WITHOUT ROWID
+            """#)
+        // Each end is found by its value, whichever property holds it, as reading a value's references asks.
+        try execute(#"CREATE INDEX IF NOT EXISTS references_source ON "references" (zone, owner, source_type, source_id) WHERE timestamp IS NOT NULL"#)
+        try execute(#"CREATE INDEX IF NOT EXISTS references_target ON "references" (zone, owner, target_type, target_id) WHERE timestamp IS NOT NULL"#)
+        try execute(#"CREATE INDEX IF NOT EXISTS references_pending ON "references" (zone, owner, id) WHERE base IS NOT NULL"#)
+        // Made again each time, so a file keeps the view as this version reads it.
+        try execute("DROP VIEW IF EXISTS snapshots")
+        try execute(#"""
+            CREATE VIEW snapshots AS
+            SELECT zone, owner, type, id, value, base, tag, error, modified FROM "values"
+            UNION ALL
+            SELECT zone, owner, 'Reference', id,
+                CASE WHEN timestamp IS NULL THEN NULL ELSE \#(Self.referenceJSON(timestamp: "timestamp")) END,
+                CASE WHEN base IS NULL OR base = 'null' THEN base ELSE \#(Self.referenceJSON(timestamp: "base ->> '$'")) END,
+                tag, error, modified
+            FROM "references"
+            """#)
+    }
+
+    /// The SQL building a row of `references` as `Relationship.Reference` encodes it, keys sorted, with the timestamp
+    /// `timestamp` reads, and no `path` for an end without a property.
+    private static func referenceJSON(timestamp: String) -> String {
+        func end(_ name: String) -> String {
+            "CASE WHEN \(name)_path = '' THEN json_object('id', \(name)_id, 'type', \(name)_type) "
+                + "ELSE json_object('id', \(name)_id, 'path', \(name)_path, 'type', \(name)_type) END"
+        }
+        return "json_object('id', id ->> '$', 'source', \(end("source")), 'target', \(end("target")), 'timestamp', \(timestamp))"
     }
 
     /// Runs one SQL statement with `arguments` bound in order and returns its rows.
@@ -256,10 +313,14 @@ private extension OpaquePointer {
 /// `SQLITE_TRANSIENT` is a C macro Swift cannot import. It tells SQLite to copy bound text.
 private var SQLITE_TRANSIENT: sqlite3_destructor_type { unsafeBitCast(-1, to: sqlite3_destructor_type.self) }
 
-/// A stored row's value and patch, as text, and when its value was last modified.
+/// A stored row's address, as its columns hold it: its zone's name, the zone's owner, or `""` for the user's own zone,
+/// its type's name, and its id as canonical JSON text, such as `1` or `"n1"`.
+typealias Key = (zone: String, owner: String, type: String, id: String)
+
+/// A stored row's value and base, as text, and when its value was last modified.
 struct Stored {
     let value: String?
-    let patch: String?
+    let base: String?
     var modified: Date? = nil
 
     /// The current value, `null` for a deletion, or `nil` when the stored text is not a JSON object.
@@ -268,50 +329,177 @@ struct Stored {
         return JSONRepresentation(object: Data(value.utf8))
     }
 
-    /// The value at the last sync, `null` when it never synced, or `nil` when it cannot be read.
+    /// The value at the last sync, `null` when it never synced, or `nil` when it cannot be read, as a base that is
+    /// neither an object nor `null`.
     var synced: JSONRepresentation? {
-        guard let current else { return nil }
-        guard let patch else { return current }
-        return JSONDifference(text: patch).flatMap { current.applying($0) }
+        guard let base else { return current }
+        switch JSONRepresentation(text: base) {
+        case let value? where value == .null: return value
+        case let value?: if case .object = value { return value } else { return nil }
+        case nil: return nil
+        }
     }
 }
 
-/// Each function takes the identifier's stored text as `key`.
+/// Each function takes the row's address. A `Reference` is stored in `references`, its JSON taken apart into columns,
+/// and everything else in `values`.
 extension Connection {
-    func stored(_ key: String) throws(DatabaseError) -> Stored? {
-        try execute(#"SELECT value, patch, modified FROM "values" WHERE id = ?"#, [key])
-            .first.map { Stored(value: $0[0] as? String, patch: $0[1] as? String, modified: Date(stored: $0[2])) }
+    func stored(_ key: Key) throws(DatabaseError) -> Stored? {
+        // A value is read from its own table, without the view's work of building each reference's JSON.
+        let table: String = key.type == Self.referenceType ? "snapshots" : #""values""#
+        return try execute(#"SELECT value, base, modified FROM \#(table) WHERE zone = ? AND owner = ? AND type = ? AND id = ?"#, [key.zone, key.owner, key.type, key.id])
+            .first.map { Stored(value: $0[0] as? String, base: $0[1] as? String, modified: Date(stored: $0[2])) }
     }
 
-    /// Stores `value`, `patch` and `modified`, keeping any stored tag and clearing any error.
-    func update(_ key: String, value: String?, patch: String?, modified: Date?) throws(DatabaseError) {
+    /// Stores `value`, `base` and `modified`, keeping any stored tag and clearing any error.
+    func update(_ key: Key, value: String?, base: String?, modified: Date?) throws(DatabaseError) {
+        guard key.type == Self.referenceType else {
+            try execute(#"""
+                INSERT INTO "values" (zone, owner, type, id, value, base, modified) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO UPDATE SET value = excluded.value, base = excluded.base, modified = excluded.modified, error = NULL
+                """#, [key.zone, key.owner, key.type, key.id, value, base, modified?.timeIntervalSince1970])
+            return
+        }
+        guard let columns = try referenceColumns(key, value: value, base: base) else { return }
         try execute(#"""
-            INSERT INTO "values" (id, value, patch, modified) VALUES (?, ?, ?, ?)
-            ON CONFLICT (id) DO UPDATE SET value = excluded.value, patch = excluded.patch, modified = excluded.modified, error = NULL
-            """#, [key, value, patch, modified?.timeIntervalSince1970])
+            INSERT INTO "references" (zone, owner, id, source_type, source_path, source_id, target_type, target_path, target_id, timestamp, base, modified)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT DO UPDATE SET timestamp = excluded.timestamp, base = excluded.base, modified = excluded.modified, error = NULL
+            """#, [key.zone, key.owner, key.id] + columns + [modified?.timeIntervalSince1970])
     }
 
-    /// Stores `tag`, keeping any stored value and patch and clearing any error.
-    func update(_ key: String, tag: Data?) throws(DatabaseError) {
+    /// Whether the reference `key` is saved and not removed, read from its own table.
+    func holds(_ key: Key) throws(DatabaseError) -> Bool {
+        !(try execute(#"SELECT 1 FROM "references" WHERE zone = ? AND owner = ? AND id = ? AND timestamp IS NOT NULL"#, [key.zone, key.owner, key.id])).isEmpty
+    }
+
+    /// Stores `reference` as added at `key`, pending against what the server has: its base where a removal kept one,
+    /// else none, and clearing any error. It is written as its columns, never as JSON, which is how an app adds most
+    /// references.
+    func update(_ key: Key, adding reference: Relationship.Reference, modified: Date) throws(DatabaseError) {
         try execute(#"""
-            INSERT INTO "values" (id, tag) VALUES (?, ?)
-            ON CONFLICT (id) DO UPDATE SET tag = excluded.tag, error = NULL
-            """#, [key, tag])
+            INSERT INTO "references" (zone, owner, id, source_type, source_path, source_id, target_type, target_path, target_id, timestamp, base, modified)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'null', ?)
+            ON CONFLICT DO UPDATE SET timestamp = excluded.timestamp, base = COALESCE("references".base, 'null'), modified = excluded.modified, error = NULL
+            """#, [key.zone, key.owner, key.id, reference.source.type, reference.source.path ?? "", reference.source.id,
+                   reference.target.type, reference.target.path ?? "", reference.target.id, reference.timestamp.rawValue.uuidString,
+                   modified.timeIntervalSince1970])
+    }
+
+    /// Stores `tag`, keeping any stored value and base and clearing any error. A reference without a row has no ends
+    /// to store it with, so it is left out.
+    func update(_ key: Key, tag: Data?) throws(DatabaseError) {
+        if key.type == Self.referenceType {
+            try execute(#"UPDATE "references" SET tag = ?, error = NULL WHERE zone = ? AND owner = ? AND id = ?"#, [tag, key.zone, key.owner, key.id])
+        } else {
+            try execute(#"""
+                INSERT INTO "values" (zone, owner, type, id, tag) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT DO UPDATE SET tag = excluded.tag, error = NULL
+                """#, [key.zone, key.owner, key.type, key.id, tag])
+        }
     }
 
     /// Stores `failure` in an existing row, changing nothing else, and returns whether the row held another.
-    func update(_ key: String, failure: Data?) throws(DatabaseError) -> Bool {
+    func update(_ key: Key, failure: Data?) throws(DatabaseError) -> Bool {
         // The column kept its first name, `error`, so files written before keep working.
-        !(try execute(#"UPDATE "values" SET error = ? WHERE id = ? AND error IS NOT ? RETURNING id"#, [failure, key, failure])).isEmpty
+        if key.type == Self.referenceType {
+            return !(try execute(#"UPDATE "references" SET error = ? WHERE zone = ? AND owner = ? AND id = ? AND error IS NOT ? RETURNING id"#,
+                                 [failure, key.zone, key.owner, key.id, failure])).isEmpty
+        }
+        return !(try execute(#"UPDATE "values" SET error = ? WHERE zone = ? AND owner = ? AND type = ? AND id = ? AND error IS NOT ? RETURNING id"#,
+                             [failure, key.zone, key.owner, key.type, key.id, failure])).isEmpty
     }
 
-    /// Stores `tag`, `value`, `patch` and `modified`, clearing any error.
-    func replace(_ key: String, tag: Data?, value: String?, patch: String?, modified: Date?) throws(DatabaseError) {
-        try execute(#"INSERT OR REPLACE INTO "values" (id, tag, value, patch, modified) VALUES (?, ?, ?, ?, ?)"#, [key, tag, value, patch, modified?.timeIntervalSince1970])
+    /// Stores `tag`, `value`, `base` and `modified`, clearing any error.
+    func replace(_ key: Key, tag: Data?, value: String?, base: String?, modified: Date?) throws(DatabaseError) {
+        guard key.type == Self.referenceType else {
+            try execute(#"INSERT OR REPLACE INTO "values" (zone, owner, type, id, tag, value, base, modified) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"#,
+                        [key.zone, key.owner, key.type, key.id, tag, value, base, modified?.timeIntervalSince1970])
+            return
+        }
+        guard let columns = try referenceColumns(key, value: value, base: base) else { return }
+        try execute(#"""
+            INSERT OR REPLACE INTO "references" (zone, owner, id, source_type, source_path, source_id, target_type, target_path, target_id, timestamp, base, tag, modified)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """#, [key.zone, key.owner, key.id] + columns + [tag, modified?.timeIntervalSince1970])
     }
 
-    func delete(_ key: String) throws(DatabaseError) {
-        try execute(#"DELETE FROM "values" WHERE id = ?"#, [key])
+    func delete(_ key: Key) throws(DatabaseError) {
+        if key.type == Self.referenceType {
+            try execute(#"DELETE FROM "references" WHERE zone = ? AND owner = ? AND id = ?"#, [key.zone, key.owner, key.id])
+        } else {
+            try execute(#"DELETE FROM "values" WHERE zone = ? AND owner = ? AND type = ? AND id = ?"#, [key.zone, key.owner, key.type, key.id])
+        }
+    }
+
+    /// The type name a reference is stored under.
+    static var referenceType: String { String(describing: Relationship.Reference.self) }
+
+    /// The columns of the reference `value` and `base`, the JSON of a `Relationship.Reference` or of a removal, in
+    /// the order `references` lists them from `source_type` to `base`: both ends, then the timestamp of `value` and
+    /// the timestamp of `base`, as JSON. The ends are read from `value`, or else from `base`, or else from the row
+    /// already stored, and `nil` when there is neither, which is logged.
+    private func referenceColumns(_ key: Key, value: String?, base: String?) throws(DatabaseError) -> [(any Sendable)?]? {
+        let decoder = JSONDecoder()
+        let read: (String?) -> Relationship.Reference? = { text in
+            text.flatMap { try? decoder.decode(Relationship.Reference.self, from: Data($0.utf8)) }
+        }
+        let ours: Relationship.Reference? = read(value), theirs: Relationship.Reference? = read(base)
+        if value != nil, ours == nil { Self.log("\(key.id) unreadable reference, not stored") }
+        let baseTimestamp: String? = base == nil ? nil : theirs.map { JSONRepresentation(identifier: $0.timestamp).text } ?? "null"
+        if let reference = ours ?? theirs {
+            return [reference.source.type, reference.source.path ?? "", reference.source.id,
+                    reference.target.type, reference.target.path ?? "", reference.target.id,
+                    ours.map { $0.timestamp.rawValue.uuidString }, baseTimestamp]
+        }
+        guard let ends = try execute(#"SELECT source_type, source_path, source_id, target_type, target_path, target_id FROM "references" WHERE zone = ? AND owner = ? AND id = ?"#,
+                                     [key.zone, key.owner, key.id]).first else {
+            Self.log("\(key.id) reference removed without its ends, not stored")
+            return nil
+        }
+        return ends + [nil, baseTimestamp]
+    }
+
+    /// Moves every row of `values_old`, a file's table from before each row's address had columns of its own, into
+    /// `values` and `references`. The address was one JSON object of `type`, `id` and `zone`, where a version before
+    /// zones wrote none, which reads as `Zone.default`. The pending patch becomes the base it led back to.
+    fileprivate func moveOldValues() throws(DatabaseError) {
+        // Files from before a column was added lack it, and read it as `NULL`.
+        let names: Set<String> = Set(try execute("SELECT name FROM pragma_table_info('values_old')").compactMap { $0[0] as? String })
+        let selected: String = ["id", "value", "patch", "tag", "error", "modified"].map { names.contains($0) ? $0 : "NULL" }.joined(separator: ", ")
+        for columns in try execute("SELECT \(selected) FROM values_old") {
+            guard let text = columns[0] as? String, case .object(let address)? = JSONRepresentation(text: text),
+                  let typeValue = address.first(where: { $0.key == "type" })?.value, case .string(let type) = typeValue,
+                  let id = address.first(where: { $0.key == "id" })?.value else {
+                Self.log("\(columns[0] as? String ?? "?") unreadable identifier, left out")
+                continue
+            }
+            let zone: Zone = address.first(where: { $0.key == "zone" }).flatMap { try? $0.value.decode(Zone.self) } ?? .default
+            let value: String? = columns[1] as? String
+            var base: String? = nil
+            if let patch = columns[2] as? String {
+                let stored: Stored = Stored(value: value, base: nil)
+                guard let current = stored.current, let difference = JSONDifference(text: patch), let synced = current.applying(difference) else {
+                    Self.log("\(text) unreadable local changes, left out")
+                    continue
+                }
+                base = synced == .null ? "null" : synced.storedText
+            }
+            let key: Key = (zone.name, zone.owner ?? "", type, id.text)
+            // A value a version before zones wrote yields to one already in the default zone.
+            if try stored(key) != nil { continue }
+            try replace(key, tag: columns[3] as? Data, value: value, base: base, modified: Date(stored: columns[5]))
+            if let failure = columns[4] as? Data { _ = try update(key, failure: failure) }
+        }
+    }
+
+    /// Reports a problem the connection found, as `Database.log(_:)` does, on its own since it has no database.
+    static func log(_ text: String) {
+        #if canImport(os)
+        logger.debug("\(text, privacy: .public)")
+        #else
+        FileHandle.standardError.write(Data((text + "\n").utf8))
+        #endif
     }
 }
 
@@ -336,6 +524,9 @@ extension JSONRepresentation {
     /// The text stored for this value, with every object's keys sorted so equal values store the same text on every
     /// device: `NULL` for a deletion.
     var storedText: String? { self == .null ? nil : sortingKeys.description }
+
+    /// The text stored as a row's base for this value, what the server holds: `null` when it holds nothing.
+    var baseText: String { sortingKeys.description }
 
     /// This value with every object's keys sorted, at every depth.
     private var sortingKeys: JSONRepresentation {

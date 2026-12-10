@@ -44,6 +44,13 @@ extension Relationship {
                 self.id = id.text
             }
 
+            /// The path to the value of `type` whose id is the canonical JSON text `id`, as a stored end holds it.
+            init(type: String, path: String?, stored id: String) {
+                self.type = type
+                self.path = path
+                self.id = id
+            }
+
             /// The side's name, such as `"Note.tags"`, or the type alone, such as `"Tag"`, when no property holds it.
             var name: String {
                 path.map { "\(type).\($0)" } ?? type
@@ -78,6 +85,21 @@ extension Relationship {
             self.timestamp = timestamp
             id = ends.checksum().uuid
         }
+    }
+}
+
+extension Relationship.Reference {
+    /// The reference a row of `references` holds, its columns from `source_type` to `timestamp` in order, an empty
+    /// path for an end without a property, or `nil` when they cannot be read.
+    init?(columns: [(any Sendable)?]) {
+        let strings: [String] = columns.prefix(7).compactMap { $0 as? String }
+        guard strings.count == 7, let uuid = UUID(uuidString: strings[6]), let timestamp = Timestamp(rawValue: uuid) else { return nil }
+        let end: (Int) -> Path = { index in
+            Path(type: strings[index], path: strings[index + 1].isEmpty ? nil : strings[index + 1], stored: strings[index + 2])
+        }
+        let source: Path = end(0), target: Path = end(3)
+        guard source != target, source.path != nil else { return nil }
+        self.init(source: source, target: target, timestamp: timestamp)
     }
 }
 

@@ -9,7 +9,7 @@ import Synchronization
 #if canImport(os)
 import os
 
-private let logger = Logger(subsystem: "SwiftDatabase", category: "Database")
+let logger = Logger(subsystem: "SwiftDatabase", category: "Database")
 #endif
 #if canImport(MachO)
 import MachO
@@ -39,6 +39,8 @@ nonisolated(unsafe) private let runtimeIssueImage: UnsafeRawPointer = {
 /// so a `Database` can be shared freely across threads and tasks.
 public final class Database<Server: SyncableServer>: Sendable {
     let connection: Mutex<Connection>
+    /// How many rows the database has written since it opened, as `Connection.changes` counts them.
+    var changes: Int { connection.withLock { $0.changes } }
     /// The schema of each registered type, keyed by type name, such as `"Note"`. A server reads them, or its own
     /// description of them, as `session.schemas`.
     let schemas: [String: JSONSchema]
@@ -140,6 +142,11 @@ public final class Database<Server: SyncableServer>: Sendable {
         try adopt()
         try removeUnusedAssets()
         try updateIndexes()
+        // Statistics of how many rows each index narrows to, refreshed where they are missing or out of date, as
+        // SQLite advises at each open, so a range on an `@Indexed` property reads its index once there are rows to
+        // count. The limit keeps each table's count to a sample.
+        try execute("PRAGMA analysis_limit = 400")
+        try execute("PRAGMA optimize = 0x10002")
     }
 
     deinit {
@@ -277,8 +284,26 @@ extension Database {
 
 extension Database {
     /// The SQL condition, and its arguments, that match every value in `zone`.
+    ///
+    /// The columns are unqualified, so inside a subquery they name its own table's, such as a reference's.
     static func condition(for zone: Zone) -> (String, [(any Sendable)?]) {
-        ("id -> '$.zone' = json(?)", [JSONRepresentation(identifier: zone).text])
+        ("zone = ? AND owner = ?", [zone.name, zone.owner ?? ""])
+    }
+
+    /// The SQL condition, and its arguments, that match the row of `id`, which its primary key finds.
+    static func condition(for id: Snapshot.ID) -> (String, [(any Sendable)?]) {
+        let key: Key = id.key
+        return ("zone = ? AND owner = ? AND type = ? AND id = ?", [key.zone, key.owner, key.type, key.id])
+    }
+
+    /// The SQL condition, and its argument, that match the rows of `ids`, which go in as one JSON list of their
+    /// addresses, each a list of its columns. Only a table's primary key serves it, never the `snapshots` view's.
+    static func condition(for ids: some Sequence<Snapshot.ID>) -> (String, [(any Sendable)?]) {
+        let list: String = JSONRepresentation.array(ids.map { id in
+            let key: Key = id.key
+            return .array([.string(key.zone), .string(key.owner), .string(key.type), .string(key.id)])
+        }).text
+        return ("(zone, owner, type, id) IN (SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3 FROM json_each(?))", [list])
     }
 
     /// Reports a problem with one value, in the form `{"id":"42","type":"Item"} message`.
@@ -288,11 +313,7 @@ extension Database {
 
     /// Reports a problem.
     func log(_ text: String) {
-        #if canImport(os)
-        logger.debug("\(text, privacy: .public)")
-        #else
-        FileHandle.standardError.write(Data((text + "\n").utf8))
-        #endif
+        Connection.log(text)
     }
 
     /// Reports `error`, caught doing what `text` says, such as `@Records could not fetch Note`: a mistake in the app's

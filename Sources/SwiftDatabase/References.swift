@@ -32,17 +32,23 @@ public struct References<Target: Identifiable>: RandomAccessCollection, Hashable
     /// The value these references belong to, as it was when its property was read, so that a context that has none of
     /// it, being new or deleted here or elsewhere, inserts it again with the first reference added to it.
     private(set) var holder: (any Encodable & Sendable)?
+    /// When a context read `ids`, or `nil` when none did, so that context reads them again only after a write.
+    let read: Read?
 
-    /// `ids`, in the order they were added, of `source` in `zone`.
-    init(_ ids: [Target.ID] = [], source: Relationship.Reference.Path? = nil, zone: JSONRepresentation? = nil) {
+    /// When a context read references: `Database.changes`, the context, and how many times its drafts had changed.
+    typealias Read = (changes: Int, context: ObjectIdentifier, drafts: Int)
+
+    /// `ids`, in the order they were added, of `source` in `zone`, read by a context at `read`.
+    init(_ ids: [Target.ID] = [], source: Relationship.Reference.Path? = nil, zone: JSONRepresentation? = nil, read: Read? = nil) {
         self.ids = ids
         self.source = source
         self.zone = zone
+        self.read = read
     }
 
-    /// The references among `references` naming `source` at either end, in `zone`, in the order they were added. One
-    /// whose other id is not a `Target.ID` is left out.
-    init(_ references: [Relationship.Reference], from source: Relationship.Reference.Path, zone: JSONRepresentation?) {
+    /// The references among `references` naming `source` at either end, in `zone`, in the order they were added, read
+    /// by a context at `read`. One whose other id is not a `Target.ID` is left out.
+    init(_ references: [Relationship.Reference], from source: Relationship.Reference.Path, zone: JSONRepresentation?, read: Read? = nil) {
         // Each reference's other end, the target's id as JSON text, with when the reference was made.
         var found: [(timestamp: Timestamp, id: String)] = []
         for reference in references {
@@ -54,7 +60,7 @@ public struct References<Target: Identifiable>: RandomAccessCollection, Hashable
         }
         found.sort { $0.timestamp != $1.timestamp ? $0.timestamp < $1.timestamp : $0.id < $1.id }
         let decoder = JSONDecoder()
-        self.init(found.compactMap { try? decoder.decode(Target.ID.self, from: Data($0.id.utf8)) }, source: source, zone: zone)
+        self.init(found.compactMap { try? decoder.decode(Target.ID.self, from: Data($0.id.utf8)) }, source: source, zone: zone, read: read)
     }
 
     /// The references the `@Reference` or `@References` property at `keyPath` of `holder` keeps, held by `holder`, or

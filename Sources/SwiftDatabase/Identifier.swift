@@ -35,7 +35,7 @@ extension Database.Snapshot {
 }
 
 extension Database.Snapshot.ID {
-    /// The text the database stores: JSON with sorted keys and no `null` fields.
+    /// The identifier as canonical JSON, keys sorted and no `null` fields, as logs and sorted lists of ids name it.
     var text: String { JSONRepresentation(identifier: self).text }
 
     /// The identifier `text` stores, or `nil` when it cannot be read.
@@ -43,6 +43,24 @@ extension Database.Snapshot.ID {
         guard let identifier = try? JSONDecoder().decode(Self.self, from: Data(text.utf8)) else { return nil }
         self = identifier
     }
+
+    /// The row's address, as its columns hold it.
+    var key: Key {
+        (zone.name, zone.owner ?? "", type, id.text)
+    }
+
+    /// The identifier whose address the columns `zone`, `owner`, `type` and `id` hold, starting at `index` of a
+    /// row's `columns`, or `nil` when they cannot be read.
+    init?(columns: [(any Sendable)?], at index: Int = 0) {
+        guard columns.count >= index + 4, let name = columns[index] as? String, let owner = columns[index + 1] as? String,
+              let type = columns[index + 2] as? String, let text = columns[index + 3] as? String, let id = JSONRepresentation(text: text) else { return nil }
+        self.type = type
+        self.id = id
+        self.zone = Zone(name, owner: owner.isEmpty ? nil : owner)
+    }
+
+    /// The columns of a row's address, as a query selects them.
+    static var columns: String { "zone, owner, type, id" }
 }
 
 extension JSONRepresentation {

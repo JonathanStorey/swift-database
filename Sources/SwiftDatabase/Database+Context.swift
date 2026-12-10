@@ -65,7 +65,10 @@ extension Database {
         ///
         /// Views never observe it as a whole: each read observes exactly what it depends on, and each change tells
         /// exactly what it changed, as `Dependency` names them.
-        @ObservationIgnored var drafts: [Snapshot.ID: Draft] = [:]
+        @ObservationIgnored var drafts: [Snapshot.ID: Draft] = [:] { didSet { draftChanges &+= 1 } }
+        /// How many times `drafts` or a draft in it changed, so references read with an unchanged count, and an unchanged
+        /// `Database.changes`, are what this context would read again.
+        @ObservationIgnored private var draftChanges: Int = 0
         /// What hears each error this context catches where the app cannot, such as a failed autosave or a wrapper's
         /// write, as `onDatabaseError(perform:)` sets it.
         @ObservationIgnored var errorHandler: ((DatabaseError) -> Void)?
@@ -327,7 +330,7 @@ extension Database {
             let identifier: Snapshot.ID = try storageID(of: T.self, forKey: key, in: zone)
             let row = Snapshot(value, forKey: key, zone: zone)
             // The same value again, such as a binding set twice, is no change and sends nothing.
-            if drafts[identifier] == nil, let saved: Data = try database.rows(where: "id = ?", [identifier.text]).first?.json,
+            if drafts[identifier] == nil, let saved: Data = try database.rows(where: Database.condition(for: identifier)).first?.json,
                JSONRepresentation(data: saved) == row.json.flatMap(JSONRepresentation.init(data:)) {
                 return
             }
@@ -438,20 +441,22 @@ extension Database {
         private func fetch<T: Codable & Identifiable>(_ type: T.Type, ids: [T.ID], in zone: Zone) throws(Error) -> [T] where T.ID: Codable & Sendable {
             let identifiers: [Snapshot.ID] = ids.map { Snapshot.ID(type, id: $0, zone: zone) }
             // The saved JSON of each value without a draft, read at once.
-            let unsaved: [JSONRepresentation] = identifiers.filter { drafts[$0] == nil }.map { .string($0.text) }
+            let unsaved: [Snapshot.ID] = identifiers.filter { drafts[$0] == nil }
             var saved: [Snapshot.ID: Data] = [:]
             if !unsaved.isEmpty {
-                for row in try database.rows(where: "id IN (SELECT value FROM json_each(?))", [JSONRepresentation.array(unsaved).text]) {
+                // From `values` alone, since SQLite before 3.47 reads every row of a view to match a list.
+                for row in try database.rows(where: Database.condition(for: unsaved), from: #""values""#) {
                     saved[row.id] = row.json
                 }
             }
             // Every value's references at once, sorted out by value, so each decodes only its own.
+            let read = readStamp
             let references: [[String]: [Relationship.Reference]] = .init(byEnd: try self.references(of: identifiers))
             var values: [T] = []
             for identifier in identifiers {
                 let json: Data? = drafts[identifier].map { $0.ours.map { Data($0.description.utf8) } } ?? saved[identifier]
                 guard let json else { continue }
-                let userInfo: [CodingUserInfoKey: any Sendable] = [.references: references[[identifier.type, identifier.id.text], default: []], .holder: identifier.id, .zone: JSONRepresentation(identifier: identifier.zone)]
+                let userInfo: [CodingUserInfoKey: any Sendable] = [.references: references[[identifier.type, identifier.id.text], default: []], .holder: identifier.id, .zone: JSONRepresentation(identifier: identifier.zone), .read: read]
                 if let value: T = database.decode(type, from: json, id: identifier, userInfo: userInfo) { values.append(value) }
             }
             return values
@@ -464,7 +469,7 @@ extension Database {
             if let draft: Draft = drafts[identifier] {
                 json = draft.ours.map { Data($0.description.utf8) }
             } else {
-                json = try database.rows(where: "id = ?", [identifier.text]).first?.json
+                json = try database.rows(where: Database.condition(for: identifier)).first?.json
             }
             guard let json else { return nil }
             return database.decode(type, from: json, id: identifier, userInfo: try referenceInfo(for: identifier))
@@ -473,8 +478,15 @@ extension Database {
         /// What decoding the value at `identifier` needs to fill its references as this context has them: each one
         /// touching it, its id, its zone, and its type's name, which a value stored under a key names its own.
         private func referenceInfo(for identifier: Snapshot.ID) throws(Error) -> [CodingUserInfoKey: any Sendable] {
-            [.references: try references(of: identifier), .holder: identifier.id, .holderType: identifier.type,
-             .zone: JSONRepresentation(identifier: identifier.zone)]
+            let read = readStamp
+            return [.references: try references(of: identifier), .holder: identifier.id, .holderType: identifier.type,
+                    .zone: JSONRepresentation(identifier: identifier.zone), .read: read]
+        }
+
+        /// When this context reads references now: the database's write count, this context, and its draft count,
+        /// taken before the read, so a write during it only makes a later read look again.
+        private var readStamp: (changes: Int, context: ObjectIdentifier, drafts: Int) {
+            (database.changes, ObjectIdentifier(self), draftChanges)
         }
 
         /// The values `references` point at now, as `fetch(_:)` reads them, with what the list depends on: the
@@ -504,6 +516,10 @@ extension Database {
             let holder: Snapshot.ID = try id(of: references)
             guard let source: Relationship.Reference.Path = references.source else { return (holder, [], []) }
             let dependencies: [Dependency] = [.references(source, holder.zone), .values(Self.referenceType, holder.zone)]
+            // Read by this context with nothing written or drafted since, they are what reading them again gives.
+            if let read = references.read, read.context == ObjectIdentifier(self), read.drafts == draftChanges, read.changes == database.changes {
+                return (holder, references.ids, dependencies)
+            }
             return (holder, References<T>(try self.references(of: holder), from: source, zone: nil).ids, dependencies)
         }
 
@@ -684,7 +700,7 @@ extension Database {
             for id in transaction.ids {
                 notify(.value(id))
                 notify(.values(id.type, id.zone))
-                guard let rows: [Snapshot] = try? database.rows(where: "id = ?", [id.text]) else { continue }
+                guard let rows: [Snapshot] = try? database.rows(where: Database.condition(for: id)) else { continue }
                 let saved: JSONRepresentation? = rows.first?.json.flatMap(JSONRepresentation.init(data:))
                 if let draft: Draft = drafts[id], draft.base != saved {
                     let ours: JSONRepresentation? = draft.ours
@@ -748,7 +764,7 @@ extension Database {
             // A value this context has none of, being new or deleted here or elsewhere, comes back as it was read.
             let sourceIsHere: Bool
             if let draft: Draft = drafts[sourceID] { sourceIsHere = draft.ours != nil } else {
-                sourceIsHere = try database.rows(where: "id = ?", [sourceID.text]).first?.json != nil
+                sourceIsHere = try database.rows(where: Database.condition(for: sourceID)).first?.json != nil
             }
             if !sourceIsHere, let holder = references.holder { write(JSONRepresentation(identifier: holder), to: sourceID) }
             if try fetch(Target.self, at: Snapshot.ID(Target.self, id: target.id, zone: zone)) == nil { insert(target, in: zone) }
@@ -847,6 +863,8 @@ extension Database {
         /// reference changes the values at both ends and the properties holding it.
         private func changed(_ identifier: Snapshot.ID, from old: JSONRepresentation?, to new: JSONRepresentation?) {
             guard old != new else { return }
+            // A `Draft` changes in place, which `drafts` never sees.
+            draftChanges &+= 1
             notify(.drafts)
             let zone: Zone = identifier.zone
             guard identifier.type == Self.referenceType else {
@@ -888,7 +906,7 @@ extension Database {
                 }
             }
             if let draft: Draft = drafts[identifier] { return draft }
-            let saved: Data? = (try? database.rows(where: "id = ?", [identifier.text]))?.first?.json
+            let saved: Data? = (try? database.rows(where: Database.condition(for: identifier)))?.first?.json
             let draft = Draft(base: saved.flatMap { read($0) ?? JSONRepresentation(data: $0) })
             drafts[identifier] = draft
             return draft

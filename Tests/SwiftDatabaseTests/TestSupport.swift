@@ -43,11 +43,11 @@ extension Database {
         try execute(sql, arguments).map { $0.map { $0 as? String } }
     }
 
-    /// The stored value, patch difference and tag for the value whose id is `key`, of any type: the tag as the text a
+    /// The stored value, base and tag for the value whose id is `key`, of any type: the tag as the text a
     /// `Tagged` server's tag holds.
-    func row(_ key: String) throws -> (value: JSONRepresentation?, patch: String?, tag: String?) {
+    func row(_ key: String) throws -> (value: JSONRepresentation?, base: String?, tag: String?) {
         let row = try #require(text(
-            #"SELECT value, patch, CAST(tag AS TEXT) ->> '$' FROM "values" WHERE id ->> '$.id' = ?"#, [key]
+            #"SELECT value, base, CAST(tag AS TEXT) ->> '$' FROM snapshots WHERE CAST(id ->> '$' AS TEXT) = ?"#, [key]
         ).first)
         return (row[0].flatMap(JSONRepresentation.init(text:)), row[1], row[2])
     }
@@ -55,22 +55,22 @@ extension Database {
     /// Stores `local` as a value with unsynced changes from `synced`, or a local removal when `local` is `nil`.
     /// When the stored value whose id is `key` was last modified.
     func modified(_ key: String) throws -> Date? {
-        try rows(where: "id ->> '$.id' = ?", [key]).first?.modified
+        try rows(where: "CAST(id ->> '$' AS TEXT) = ?", [key]).first?.modified
     }
 
     func seed(synced: String, local: String?, type: String = "Note", modified: Date? = nil) throws {
         let base = try #require(JSONRepresentation(text: synced))
         let ours = try local.map { try #require(JSONRepresentation(text: $0)) }
-        let patch = String(decoding: try JSONEncoder().encode(base.difference(from: ours ?? .null)), as: UTF8.self)
+        let id: JSONRepresentation = try #require(base["id"])
         try execute(
-            #"INSERT OR REPLACE INTO "values" (id, value, patch, modified) VALUES (?, ?, ?, ?)"#,
-            [Snapshot.ID(type: type, id: try #require(base["id"]), zone: Zone.default).text, ours?.description, patch, modified?.timeIntervalSince1970]
+            #"INSERT OR REPLACE INTO "values" (zone, owner, type, id, value, base, modified) VALUES ('Default', '', ?, ?, ?, ?, ?)"#,
+            [type, id.text, ours?.description, base.description, modified?.timeIntervalSince1970]
         )
     }
 
     /// Every stored identifier, in order.
     func ids() throws -> [String?] {
-        try text(#"SELECT id FROM "values" ORDER BY id"#).map { $0[0] }
+        try text(#"SELECT json_object('id', json(id), 'type', type, 'zone', zone) FROM snapshots ORDER BY 1"#).map { $0[0] }
     }
 }
 

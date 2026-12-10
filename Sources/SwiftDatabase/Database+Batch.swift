@@ -78,7 +78,7 @@ extension Database {
             _ type: T.Type, id: T.ID, in zone: Zone = .default, _ edit: @escaping @Sendable (inout T) -> Void
         ) where T.ID: Codable & Sendable {
             let address = Snapshot.ID(type, id: id, zone: zone)
-            changes.append(.updating(selecting: { _ in ("id = ?", [address.text]) }, edit: Self.editing(type, keeping: { AnyHashable($0.id) }, with: edit)))
+            changes.append(.updating(selecting: { _ in Database.condition(for: address) }, edit: Self.editing(type, keeping: { AnyHashable($0.id) }, with: edit)))
         }
 
         /// Edits each value of `type` in `zone` that `predicate` accepts as `edit` says, as `update(_:id:in:_:)` edits
@@ -121,7 +121,7 @@ extension Database {
                 guard database.schemas[address.type] != nil else {
                     throw .schema("\(T.self) is not registered, so no value of it can be stored under \"\(key)\".")
                 }
-                return ("id = ?", [address.text])
+                return Database.condition(for: address)
             }, edit: Self.editing(type, with: edit)))
         }
 
@@ -316,7 +316,8 @@ extension Database {
     /// Each `@Reference` and `@References` property holds the value's saved references.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Zone = .default) throws(Error) -> T? where T.ID: Codable & Sendable {
         let identifier = Snapshot.ID(type, id: id, zone: zone)
-        guard let text = try execute(#"SELECT value FROM "values" WHERE id = ?"#, [identifier.text]).first?.first as? String else { return nil }
+        let (condition, arguments) = Self.condition(for: identifier)
+        guard let text = try execute(#"SELECT value FROM "values" WHERE "# + condition, arguments).first?.first as? String else { return nil }
         let userInfo: [CodingUserInfoKey: any Sendable] = try referenceInfo(for: identifier)
         return decode(type, from: resolvingAssets(in: Data(text.utf8), type: identifier.type), id: identifier, userInfo: userInfo)
     }
@@ -337,7 +338,8 @@ extension Database {
             throw .schema("\(T.self) is not registered, so no value of it can be stored under \"\(key)\".")
         }
         let userInfo: [CodingUserInfoKey: any Sendable] = try referenceInfo(for: identifier)
-        if let text = try execute(#"SELECT value FROM "values" WHERE id = ?"#, [identifier.text]).first?.first as? String,
+        let (condition, arguments) = Self.condition(for: identifier)
+        if let text = try execute(#"SELECT value FROM "values" WHERE "# + condition, arguments).first?.first as? String,
            let value: T = decode(T.self, from: resolvingAssets(in: Data(text.utf8), type: identifier.type), id: identifier, userInfo: userInfo) {
             return value
         }
@@ -424,12 +426,12 @@ extension Database {
                         continue
                     }
                     for value in [source, target] {
-                        guard let json = value.json, try connection.stored(value.id.text)?.value == nil else { continue }
+                        guard let json = value.json, try connection.stored(value.id.key)?.value == nil else { continue }
                         try store(value, json: json, in: connection)
                         ids.insert(value.id)
                     }
                     // Added already, so it keeps its timestamp and its place.
-                    guard try connection.stored(referenceID.text)?.value == nil else { continue }
+                    guard try !connection.holds(referenceID.key) else { continue }
                     // Each side holding one value lets go of the one it held, such as the note's old folder.
                     for end in found.replacing {
                         for old in try references(at: [end.path], in: source.id.zone, in: connection) {
@@ -438,14 +440,13 @@ extension Database {
                             ids.insert(oldID)
                         }
                     }
-                    let row = Snapshot(found.reference, zone: source.id.zone)
-                    if let json = row.json { try store(row, json: json, in: connection) }
+                    try connection.update(referenceID.key, adding: found.reference, modified: .now)
                     ids.insert(referenceID)
                 case .editing(let row, let base):
                     var json: Data? = row.json
                     // Merged under the lock, so nothing saved between the read and this write is lost.
                     if let data = row.json, let ours = JSONRepresentation(object: data),
-                       let current = try connection.stored(row.id.text)?.current, current != .null, current != base,
+                       let current = try connection.stored(row.id.key)?.current, current != .null, current != base,
                        let text = merging(ours, from: base, onto: current, type: row.id.type)?.storedText {
                         json = Data(text.utf8)
                     }
@@ -460,8 +461,8 @@ extension Database {
                     // Read under the lock, so nothing saved since the app read a value is lost.
                     let (condition, arguments) = try selecting(self)
                     var rows: [(id: Snapshot.ID, json: String)] = []
-                    for columns in try connection.execute(#"SELECT id, value FROM "values" WHERE value IS NOT NULL AND (\#(condition))"#, arguments) {
-                        guard let text = columns[0] as? String, let id = Snapshot.ID(text: text), let json = columns[1] as? String else { continue }
+                    for columns in try connection.execute(#"SELECT zone, owner, type, id, value FROM "values" WHERE value IS NOT NULL AND (\#(condition))"#, arguments) {
+                        guard let id = Snapshot.ID(columns: columns), let json = columns[4] as? String else { continue }
                         rows.append((id, json))
                     }
                     // Every value's references in one statement, sorted out by value, rather than a statement for each.
@@ -477,8 +478,8 @@ extension Database {
                     }
                 case .zone(let zone):
                     let (condition, arguments) = Self.condition(for: zone)
-                    for columns in try connection.execute(#"SELECT id FROM "values" WHERE value IS NOT NULL AND "# + condition, arguments) {
-                        guard let text = columns[0] as? String, let id = Snapshot.ID(text: text) else { continue }
+                    for columns in try connection.execute("SELECT \(Snapshot.ID.columns) FROM snapshots WHERE value IS NOT NULL AND " + condition, arguments) {
+                        guard let id = Snapshot.ID(columns: columns) else { continue }
                         try remove(Snapshot(id: id, json: nil, tag: nil), in: connection)
                         ids.insert(id)
                     }
@@ -503,7 +504,7 @@ extension Database {
                 removed += try references(of: value, in: connection).map { ($0, value.zone) }
             }
             for id in merged {
-                guard let text = try connection.stored(id.text)?.value,
+                guard let text = try connection.stored(id.key)?.value,
                       let reference = try? JSONDecoder().decode(Relationship.Reference.self, from: Data(text.utf8)) else { continue }
                 for end in [reference.source, reference.target] {
                     guard let path = end.path, relationships["\(end.type).\(path)"]?.isMany == false,
@@ -531,21 +532,13 @@ extension Database {
     /// device added to a note after this device deleted it.
     func deleteDanglingReferences() throws(Error) {
         try write(by: nil) { (connection, ids) throws(Error) in
-            // Every reference, with the ids of its two values, then the ids among them that hold a value.
-            var ends: [(id: Snapshot.ID, values: [String])] = []
-            for columns in try connection.execute(#"SELECT id, value FROM "values" WHERE id ->> '$.type' = 'Reference' AND value IS NOT NULL"#) {
-                guard let key = columns[0] as? String, let id = Snapshot.ID(text: key), let text = columns[1] as? String,
-                      let reference = try? JSONDecoder().decode(Relationship.Reference.self, from: Data(text.utf8)) else { continue }
-                let values: [String] = [reference.source, reference.target].compactMap { end in
-                    JSONRepresentation(text: end.id).map { Snapshot.ID(type: end.type, id: $0, zone: id.zone).text }
-                }
-                if values.count == 2 { ends.append((id, values)) }
+            // Every reference one of whose values is not saved, found in one statement.
+            let missing: (String) -> String = { end in
+                #"NOT EXISTS (SELECT 1 FROM "values" AS v WHERE v.zone = r.zone AND v.owner = r.owner AND v.type = r.\#(end)_type AND v.id = r.\#(end)_id AND v.value IS NOT NULL)"#
             }
-            guard !ends.isEmpty else { return }
-            let list: String = JSONRepresentation.array(Set(ends.flatMap(\.values)).map { .string($0) }).text
-            let saved: Set<String> = Set(try connection.execute(#"SELECT id FROM "values" WHERE id IN (SELECT value FROM json_each(?)) AND value IS NOT NULL"#, [list])
-                .compactMap { $0[0] as? String })
-            for (id, values) in ends where !values.allSatisfy(saved.contains) {
+            let sql: String = #"SELECT r.zone, r.owner, 'Reference', r.id FROM "references" AS r WHERE r.timestamp IS NOT NULL AND ("# + missing("source") + " OR " + missing("target") + ")"
+            for columns in try connection.execute(sql) {
+                guard let id = Snapshot.ID(columns: columns) else { continue }
                 try remove(Snapshot(id: id, json: nil, tag: nil), in: connection)
                 ids.insert(id)
             }
@@ -668,7 +661,7 @@ extension Database {
             preconditionFailure("\(row.id.type) does not encode as a JSON object, so no value of it can be stored.")
         }
         value = adoptingAssets(in: value, type: row.id.type)
-        let key = row.id.text
+        let key: Key = row.id.key
         var synced = JSONRepresentation.null
         let stored = try connection.stored(key)
         if let stored {
@@ -686,12 +679,12 @@ extension Database {
                 log("unreadable stored value replaced, saved as new", for: row.id)
             }
         }
-        try connection.update(key, value: value.storedText, patch: synced.difference(from: value).text, modified: .now)
+        try connection.update(key, value: value.storedText, base: synced == value ? nil : synced.baseText, modified: .now)
     }
 
     /// Removes an app value: outright when it never synced, otherwise as a removal to send.
     private func remove(_ row: Snapshot, in connection: borrowing Connection) throws(Error) {
-        let key = row.id.text
+        let key: Key = row.id.key
         guard let stored = try connection.stored(key), stored.value != nil else { return }
         guard let current = stored.current else {
             log("unreadable value removed locally only", for: row.id)
@@ -702,7 +695,7 @@ extension Database {
         if synced == .null {
             try connection.delete(key)
         } else {
-            try connection.update(key, value: nil, patch: synced.difference(from: .null).text, modified: .now)
+            try connection.update(key, value: nil, base: synced.baseText, modified: .now)
         }
     }
 }
