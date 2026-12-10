@@ -445,13 +445,13 @@ extension Database {
                     saved[row.id] = row.json
                 }
             }
-            // Every value's references at once, which decoding sorts out by the holder each names.
-            let references: [Relationship.Reference] = try self.references(of: identifiers)
+            // Every value's references at once, sorted out by value, so each decodes only its own.
+            let references: [[String]: [Relationship.Reference]] = .init(byEnd: try self.references(of: identifiers))
             var values: [T] = []
             for identifier in identifiers {
                 let json: Data? = drafts[identifier].map { $0.ours.map { Data($0.description.utf8) } } ?? saved[identifier]
                 guard let json else { continue }
-                let userInfo: [CodingUserInfoKey: any Sendable] = [.references: references, .holder: identifier.id, .zone: JSONRepresentation(identifier: identifier.zone)]
+                let userInfo: [CodingUserInfoKey: any Sendable] = [.references: references[[identifier.type, identifier.id.text], default: []], .holder: identifier.id, .zone: JSONRepresentation(identifier: identifier.zone)]
                 if let value: T = database.decode(type, from: json, id: identifier, userInfo: userInfo) { values.append(value) }
             }
             return values

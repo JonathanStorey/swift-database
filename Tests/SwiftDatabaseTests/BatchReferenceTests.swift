@@ -30,6 +30,27 @@ struct BatchReferenceTests {
         #expect(try database.fetch(Tag.self, id: 1).map { $0.notes.ids } == ["n1"])
     }
 
+    @Test func aListReadsEachValuesOwnReferences() throws {
+        let contact: (Int) -> Contact = { try! JSONDecoder().decode(Contact.self, from: Data(#"{"id":\#($0)}"#.utf8)) }
+        let database = try TaggedDatabase(for: [Note.self, Tag.self, Folder.self, Contact.self], file: nil)
+        try database.transaction { batch in
+            batch.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
+            batch.insert(Note(id: "n2"), into: Folder(id: "f2"), at: \.notes)
+            batch.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+            batch.insert(Tag(id: 2), into: Note(id: "n1"), at: \.tags)
+            batch.insert(Tag(id: 2), into: Note(id: "n2"), at: \.tags)
+            batch.insert(Note(id: "n2"), into: Note(id: "n1"), at: \.related)
+            batch.insert(Note(id: "n3"), into: Note(id: "n3"), at: \.related)
+            batch.insert(contact(2), into: contact(1), at: \.friends)
+        }
+        let notes: [String: Note] = Dictionary(uniqueKeysWithValues: try database.fetch(Note.self).map { ($0.id, $0) })
+        #expect(notes.mapValues(\.folder.id) == ["n1": "f1", "n2": "f2", "n3": nil])
+        #expect(notes.mapValues(\.tags.ids) == ["n1": [1, 2], "n2": [2], "n3": []])
+        #expect(notes.mapValues(\.related.ids) == ["n1": ["n2"], "n2": [], "n3": ["n3"]], "A value related to itself reads it once.")
+        #expect(try database.fetch(Tag.self).map(\.notes.ids) == [["n1"], ["n1", "n2"]])
+        #expect(try database.fetch(Contact.self).map(\.friends.ids) == [[2], [1]], "A property that is its own other side reads from either end.")
+    }
+
     @Test func addingANoteToAnotherFolderMovesIt() throws {
         let database = try database()
         try database.transaction { $0.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes) }
