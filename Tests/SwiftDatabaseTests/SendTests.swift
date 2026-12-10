@@ -20,8 +20,6 @@ private struct Post: Codable, Identifiable {
 
 /// A server that records what it is sent and accepts all of it with `tag`, or none of it.
 private final class Uploader: SyncableServer {
-    typealias Zone = String?
-    static let defaultZone: String? = nil
     typealias Token = Int
     typealias Tag = String
     typealias Snapshot = Database<Uploader>.Snapshot
@@ -131,7 +129,7 @@ struct SendTests {
         try database.transaction { $0.delete(Note(id: "1", title: "A")) }
         try await database.sync()
         let sent = try #require(server.sent.withLock { $0 }.first)
-        #expect(sent.id == Uploader.Snapshot.ID(type: "Note", id: "1", zone: nil) && sent.json == nil && sent.tag == "01")
+        #expect(sent.id == Uploader.Snapshot.ID(type: "Note", id: "1", zone: .default) && sent.json == nil && sent.tag == "01")
         #expect(sent.patch != nil, "A removal reverts to the synced value.")
         #expect(try database.stored("1") == nil)
     }
@@ -168,7 +166,7 @@ struct SendTests {
         #expect(row.value == nil)
         #expect(row.tag == "07")
         let pending = try database.pending()
-        #expect(pending.map(\.id) == [Uploader.Snapshot.ID(type: "Note", id: "1", zone: nil)])
+        #expect(pending.map(\.id) == [Uploader.Snapshot.ID(type: "Note", id: "1", zone: .default)])
         #expect(pending.first?.json == nil && pending.first?.tag == "07" && pending.first?.patch != nil)
     }
 

@@ -32,8 +32,8 @@ public struct DataStorage<Value: Codable>: DynamicProperty {
     @Environment(\.recordsContext) private var context: (any RecordsContext)?
     private let key: String
     private let defaultValue: Value
-    /// The zone the value is in, or `nil` for the server's `defaultZone`.
-    private let zone: (any Sendable)?
+    /// The zone the value is in, or `nil` for `Zone.default`.
+    private let zone: Zone?
 
     /// The value stored under the key, or the default, observing it.
     public var wrappedValue: Value {
@@ -56,7 +56,7 @@ public struct DataStorage<Value: Codable>: DynamicProperty {
         Binding(get: { @MainActor in wrappedValue }, set: { @MainActor (value: Value) in wrappedValue = value })
     }
 
-    /// The value of `Value` stored under `key` in the server's `defaultZone`, or `wrappedValue` until one is set, as
+    /// The value of `Value` stored under `key` in `Zone.default`, or `wrappedValue` until one is set, as
     /// `@AppStorage(wrappedValue:_:)` reads one.
     public init(wrappedValue: Value, _ key: String) {
         defaultValue = wrappedValue
@@ -65,14 +65,10 @@ public struct DataStorage<Value: Codable>: DynamicProperty {
     }
 
     /// The value of `Value` stored under `key` in `zone`, as `init(wrappedValue:_:)` reads it in the default zone.
-    ///
-    /// `zone` must be the server's `Zone` type, which only the context knows, so a zone of another type reads the
-    /// default and is an Xcode runtime warning.
-    public init<Zone: Hashable & Codable & Sendable>(wrappedValue: Value, _ key: String, in zone: Zone) {
+    public init(wrappedValue: Value, _ key: String, in zone: Zone) {
         defaultValue = wrappedValue
         self.key = key
-        // Boxed as itself, so a zone that is itself `nil`, such as `String?.none`, stays that zone, not the default.
-        self.zone = .some(zone as any Sendable)
+        self.zone = zone
     }
 }
 #endif

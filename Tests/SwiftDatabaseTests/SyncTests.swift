@@ -6,8 +6,6 @@ import Versioning
 
 /// A server whose tokens count pages: token `n` covers the first `n` pages.
 private final class PagedServer: SyncableServer {
-    typealias Zone = String?
-    static let defaultZone: String? = nil
     typealias Identifier = Database<PagedServer>.Snapshot.ID
     typealias Token = Int
     typealias Snapshot = Database<PagedServer>.Snapshot
@@ -19,7 +17,7 @@ private final class PagedServer: SyncableServer {
     /// The page that throws instead of being saved, counted from 1.
     let failingPage: Int?
     /// A zone removed by the next fetch, if any.
-    let removedZone = Mutex<String??>(nil)
+    let removedZone = Mutex<Zone?>(nil)
     /// Each fetch's token, in order.
     let tokens = Mutex<[Int?]>([])
 
@@ -55,8 +53,6 @@ private final class PagedServer: SyncableServer {
 /// It keeps the account last synced as a token, and deletes everything when the account changes, so the first
 /// account keeps what was saved while signed out.
 private final class AccountServer: SyncableServer {
-    typealias Zone = String?
-    static let defaultZone: String? = nil
     typealias Token = String
     struct Failure: Error, Codable, Hashable {}
 
@@ -82,8 +78,6 @@ private final class AccountServer: SyncableServer {
 
 /// A server that sends each `Bookmark` with the title of the `Note` with the same id, read while sending.
 private final class RelationServer: SyncableServer {
-    typealias Zone = String?
-    static let defaultZone: String? = nil
     typealias Identifier = Database<RelationServer>.Snapshot.ID
     typealias Token = Int
     typealias Snapshot = Database<RelationServer>.Snapshot
@@ -185,7 +179,7 @@ struct SyncTests {
     }
 
     @Test func aPageRemovesTheIdentifiersItNames() async throws {
-        let server = PagedServer([[note("1"), note("2")], []], removals: [1: [PagedServer.Snapshot.ID(type: "Note", id: "1", zone: nil)]])
+        let server = PagedServer([[note("1"), note("2")], []], removals: [1: [PagedServer.Snapshot.ID(type: "Note", id: "1", zone: .default)]])
         let database = try Database(for: [], server: server, file: nil)
         try await database.sync()
         #expect(try database.text(#"SELECT id ->> '$.id' FROM "values""#).map { $0[0] } == ["2"])

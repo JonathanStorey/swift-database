@@ -13,7 +13,7 @@ private final class Recorder: Sendable {
     }
 }
 
-private func id(_ key: String, in zone: String = Tagged.defaultZone) -> TaggedDatabase.Snapshot.ID {
+private func id(_ key: String, in zone: Zone = .default) -> TaggedDatabase.Snapshot.ID {
     TaggedDatabase.Snapshot.ID(type: "Note", id: key, zone: zone)
 }
 

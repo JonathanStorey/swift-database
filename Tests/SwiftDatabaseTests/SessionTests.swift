@@ -7,8 +7,6 @@ import Versioning
 
 /// A server with a token per key, as a server with several cursors keeps them.
 struct KeyedServer: SyncableServer {
-    typealias Zone = String?
-    static let defaultZone: String? = nil
     typealias Token = Int
     typealias Tag = String
 
@@ -23,11 +21,11 @@ struct KeyedServer: SyncableServer {
 
 private typealias Snapshot = Database<KeyedServer>.Snapshot
 
-private func id(_ key: String, in zone: String? = nil) -> Database<KeyedServer>.Snapshot.ID {
+private func id(_ key: String, in zone: Zone = .default) -> Database<KeyedServer>.Snapshot.ID {
     Database<KeyedServer>.Snapshot.ID(type: "Note", id: key, zone: zone)
 }
 
-private func row(_ key: String, _ title: String, tag: String, in zone: String? = nil) -> Snapshot {
+private func row(_ key: String, _ title: String, tag: String, in zone: Zone = .default) -> Snapshot {
     Snapshot(id: id(key, in: zone), json: Data(#"{"id":"\#(key)","title":"\#(title)"}"#.utf8), tag: tag)
 }
 
@@ -272,10 +270,10 @@ struct SessionTests {
             batch.insert(Note(id: "4", title: "A"))
         }
         try database.transaction { $0.delete(Note.self, id: "4") }
-        let found = try session.fetch("Note", where: .comparison(["title"], .equal, .string("A")), in: nil)
+        let found = try session.fetch("Note", where: .comparison(["title"], .equal, .string("A")), in: .default)
         #expect(found.map(\.id) == [id("1")])
         #expect(try session.fetch("Note", where: .comparison(["title"], .equal, .string("A")), in: "work").map(\.id) == [id("3", in: "work")])
-        #expect(try session.fetch("Tag", where: .constant(true), in: nil).isEmpty)
+        #expect(try session.fetch("Tag", where: .constant(true), in: .default).isEmpty)
     }
 }
 

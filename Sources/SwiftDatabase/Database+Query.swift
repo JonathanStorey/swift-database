@@ -11,7 +11,7 @@ extension Database {
     ///
     /// - Throws: `DatabaseError.table` with `SQLITE_MISUSE` when part of `filter` has no SQL form, such as a key
     ///   holding `"`.
-    func rows(of type: String, where filter: JSONFilter, in zone: Server.Zone) throws(Error) -> [Snapshot] {
+    func rows(of type: String, where filter: JSONFilter, in zone: Zone) throws(Error) -> [Snapshot] {
         var arguments: [(any Sendable)?] = []
         // Qualified, since inside `json_each` a bare `value` names the element's own column.
         guard let condition: String = filter.sql(on: #""values".value"#, schema: schemas[type], arguments: &arguments) else {
@@ -38,14 +38,14 @@ extension Database {
     /// let recent: [Note] = try database.fetch(Note.self, where: #Predicate { $0.isPinned }, sortBy: [SortDescriptor(\.title)], limit: 20)
     /// ```
     public func fetch<T: Codable & Identifiable>(
-        _ type: T.Type, where predicate: Predicate<T>? = nil, sortBy: [SortDescriptor<T>] = [], offset: Int = 0, limit: Int? = nil, in zone: Server.Zone = Server.defaultZone
+        _ type: T.Type, where predicate: Predicate<T>? = nil, sortBy: [SortDescriptor<T>] = [], offset: Int = 0, limit: Int? = nil, in zone: Zone = .default
     ) throws(Error) -> [T] where T.ID: Codable & Sendable {
         try fetch(type, where: predicate, sortBy: sortBy, offset: offset, limit: limit, excluding: [], in: zone)
     }
 
     /// The values the public `fetch` returns, leaving out each value whose id is in `excluded`, as a context's drafts.
     func fetch<T: Codable & Identifiable>(
-        _ type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], offset: Int, limit: Int?, excluding excluded: Set<Snapshot.ID>, in zone: Server.Zone
+        _ type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], offset: Int, limit: Int?, excluding excluded: Set<Snapshot.ID>, in zone: Zone
     ) throws(Error) -> [T] where T.ID: Codable & Sendable {
         let name: String = String(describing: type)
         var arguments: [(any Sendable)?] = []
@@ -69,12 +69,12 @@ extension Database {
     /// without decoding any.
     ///
     /// - Throws: `DatabaseError.unsupportedPredicate` when SQLite cannot run part of `predicate`.
-    public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil, in zone: Server.Zone = Server.defaultZone) throws(Error) -> Int where T.ID: Codable & Sendable {
+    public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil, in zone: Zone = .default) throws(Error) -> Int where T.ID: Codable & Sendable {
         try count(type, where: predicate, excluding: [], in: zone)
     }
 
     /// The count the public `count` returns, leaving out each value whose id is in `excluded`, as a context's drafts.
-    func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?, excluding excluded: Set<Snapshot.ID>, in zone: Server.Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
+    func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?, excluding excluded: Set<Snapshot.ID>, in zone: Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
         var arguments: [(any Sendable)?] = []
         let condition: String = try self.condition(of: String(describing: type), where: predicate, excluding: excluded, in: zone, arguments: &arguments)
         return try execute(#"SELECT count(*) FROM "values" WHERE \#(condition)"#, arguments).first?.first.flatMap { ($0 as? String).flatMap(Int.init) } ?? 0
@@ -85,7 +85,7 @@ extension Database {
     ///
     /// - Throws: `.unsupportedPredicate` when SQLite cannot run part of `predicate`.
     func condition<T: Decodable>(
-        of name: String, where predicate: Predicate<T>?, excluding excluded: Set<Snapshot.ID>, in zone: Server.Zone, arguments: inout [(any Sendable)?]
+        of name: String, where predicate: Predicate<T>?, excluding excluded: Set<Snapshot.ID>, in zone: Zone, arguments: inout [(any Sendable)?]
     ) throws(Error) -> String {
         let (zoneCondition, zoneArguments) = Self.condition(for: zone)
         arguments += zoneArguments

@@ -76,7 +76,7 @@ struct ContextTests {
 
     @Test func aValueThisTypeCannotReadCanStillBeDeleted() throws {
         let context = try context()
-        let id = LocalDatabase.Snapshot.ID(type: "Note", id: "1", zone: Local.defaultZone)
+        let id = LocalDatabase.Snapshot.ID(type: "Note", id: "1", zone: Zone.default)
         try context.database.execute(#"INSERT INTO "values" (id, value) VALUES (?, ?)"#, [id.text, #"{"id":"1","title":5}"#])
         #expect(try context.delete(Note.self, id: "1") == nil, "Unreadable, so nothing to return.")
         #expect(context.hasChanges)

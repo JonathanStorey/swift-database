@@ -71,9 +71,9 @@ struct ValidationTests {
         let snapshots: [Database<RecordingServer>.Snapshot] = server.recorder.snapshots.withLock { $0 }
         let texts: [String] = snapshots.compactMap { $0.json.map { String(decoding: $0, as: UTF8.self) } }
 
-        // Every type, in both zones, each sample at its own address.
+        // Every type, in each zone, each sample at its own address.
         #expect(Set(snapshots.map(\.id.type)) == ["Specimen", "Badge", "Reference"])
-        #expect(Set(snapshots.map(\.id.zone)) == [nil, "Sample"])
+        #expect(Set(snapshots.map(\.id.zone)) == [.default, "Sample", Zone("Sample", owner: "Someone")])
         #expect(Set(snapshots.map(\.id)).count == snapshots.count)
 
         // The values most likely to change on the way.
@@ -96,13 +96,13 @@ struct ValidationTests {
 
     @Test func aServerKeepingDatesToTheMillisecondIsReported() throws {
         let lines = disagreements(try Database(for: types, server: MillisecondServer(), file: nil))
-        #expect(lines.contains(#"{"id":"sample0","type":"Specimen"} ~ $.created: 786543210.1234567 → 786543210.123"#))
+        #expect(lines.contains(#"{"id":"sample0","type":"Specimen","zone":"Default"} ~ $.created: 786543210.1234567 → 786543210.123"#))
         #expect(!lines.isEmpty && lines.allSatisfy { $0.contains("$.created") })
     }
 
     @Test func aServerRecomposingUnicodeIsReported() throws {
         let lines = disagreements(try Database(for: types, server: PrecomposingServer(), file: nil))
-        let expected: String = #"{"id":"sample2","type":"Specimen"} ~ $.text: "Zoe\#u{0308}" → "Zo\#u{00EB}""#
+        let expected: String = #"{"id":"sample2","type":"Specimen","zone":"Default"} ~ $.text: "Zoe\#u{0308}" → "Zo\#u{00EB}""#
         #expect(lines.contains { $0.utf8.elementsEqual(expected.utf8) })
     }
 
@@ -113,7 +113,7 @@ struct ValidationTests {
     @Test func aReferenceThatDoesNotComeBackIsReported() throws {
         let lines = disagreements(try Database(for: types, server: FoldingServer(keepsOneSided: false), file: nil))
         // Badge.replacement's reference, in each zone.
-        #expect(lines.count == 2)
+        #expect(lines.count == 3)
         #expect(lines.allSatisfy { $0.contains(#""type":"Reference""#) && $0.hasSuffix(" did not come back") })
     }
 
@@ -148,7 +148,7 @@ struct ValidationTests {
         let entities: [Database<PrecomposingServer>.Snapshot] = try server.encode(pending, using: session.schemas)
 
         // Only the decomposed title changes on the way.
-        let expected: String = #"{"id":"n1","type":"Note"} ~ $.title: "Zoe\#u{0308}" → "Zo\#u{00EB}""#
+        let expected: String = #"{"id":"n1","type":"Note","zone":"Default"} ~ $.title: "Zoe\#u{0308}" → "Zo\#u{00EB}""#
         #expect {
             try server.validate(entities, against: pending, using: session)
         } throws: { error in
@@ -171,8 +171,6 @@ private final class Recorder: Sendable {
 
 /// Keeps snapshots as they are, and records them.
 private struct RecordingServer: SyncableServer {
-    typealias Zone = String?
-    static let defaultZone: String? = nil
     let recorder = Recorder()
 
     func encode(_ snapshots: [Database<RecordingServer>.Snapshot], using schemas: [String: JSONSchema]) throws -> [Database<RecordingServer>.Snapshot] {
@@ -183,8 +181,6 @@ private struct RecordingServer: SyncableServer {
 
 /// Keeps a `created` date to the millisecond, as CloudKit keeps a `Date`.
 private struct MillisecondServer: SyncableServer {
-    typealias Zone = String?
-    static let defaultZone: String? = nil
 
     func encode(_ snapshots: [Database<MillisecondServer>.Snapshot], using schemas: [String: JSONSchema]) throws -> [Database<MillisecondServer>.Snapshot] {
         snapshots.map { snapshot in
@@ -200,8 +196,6 @@ private struct MillisecondServer: SyncableServer {
 
 /// Keeps text precomposed, as a server that normalizes Unicode does.
 private struct PrecomposingServer: SyncableServer {
-    typealias Zone = String?
-    static let defaultZone: String? = nil
 
     func encode(_ snapshots: [Database<PrecomposingServer>.Snapshot], using schemas: [String: JSONSchema]) throws -> [Database<PrecomposingServer>.Snapshot] {
         snapshots.map { snapshot in
@@ -214,8 +208,6 @@ private struct PrecomposingServer: SyncableServer {
 /// Folds each reference into its holder's record, keyed by the holder's property, as a server presenting
 /// relationships as fields does, and leaves out one-sided references unless `keepsOneSided`.
 private struct FoldingServer: SyncableServer {
-    typealias Zone = String?
-    static let defaultZone: String? = nil
     typealias Snapshot = Database<FoldingServer>.Snapshot
 
     /// A value's record, with its references.
@@ -271,8 +263,6 @@ private struct FoldingServer: SyncableServer {
 
 /// Cannot read its own entities.
 private struct FailingServer: SyncableServer {
-    typealias Zone = String?
-    static let defaultZone: String? = nil
 
     struct Failure: Error, Codable, Hashable {}
 
@@ -283,8 +273,6 @@ private struct FailingServer: SyncableServer {
 
 /// Loses every value on the way, but checks itself another way.
 private struct TrustingServer: SyncableServer {
-    typealias Zone = String?
-    static let defaultZone: String? = nil
 
     func encode(_ snapshots: [Database<TrustingServer>.Snapshot], using schemas: [String: JSONSchema]) throws -> [Database<TrustingServer>.Snapshot] {
         []

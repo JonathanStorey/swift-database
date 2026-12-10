@@ -32,12 +32,12 @@ extension References {
         /// The references `observed` was read from, which each change goes to.
         let references: References<Target>
         /// The zone of the value the references belong to, as the context takes it, where each value is read and edited.
-        let zone: (any Sendable)?
+        let zone: Zone?
         /// A value as the context has it now, given what it depended on when read, or `nil` when it did not change.
         private let current: @MainActor (Target, Stamp) -> Target?
 
         /// The values `observed` holds, read from `references` in `zone` through `context`.
-        init(_ observed: Observed<Target>, context: (any RecordsContext)?, references: References<Target>, zone: (any Sendable)?)
+        init(_ observed: Observed<Target>, context: (any RecordsContext)?, references: References<Target>, zone: Zone?)
         where Target: Codable, Target.ID: Codable & Sendable {
             self.observed = observed
             self.context = context
@@ -107,7 +107,7 @@ extension References.Collection where Target: Codable, Target.ID: Codable & Send
 extension RecordsContext {
     /// `value` as this context has it now, read again in `zone` when anything `stamp` names changed since, observing it
     /// for the view reading it, or `nil` when it did not change or is gone.
-    func current<Value: Codable & Identifiable>(_ value: Value, stamp: Stamp, zone: (any Sendable)?) -> Value? where Value.ID: Codable & Sendable {
+    func current<Value: Codable & Identifiable>(_ value: Value, stamp: Stamp, zone: Zone?) -> Value? where Value.ID: Codable & Sendable {
         guard !isCurrent(stamp, observing: true) else { return nil }
         return (try? fetch(Value.self, id: value.id, zone: zone))??.value
     }
@@ -154,8 +154,8 @@ extension RecordsContext {
 /// Either needs only the property, or the element, which carries the value it belongs to, so a view can be handed
 /// `note.tags`, `note.folder` or one tag alone. The references are read afresh rather than from the list given, so a
 /// reference added anywhere, by this view, another view or another device, shows at once. They are read from the zone
-/// the value was fetched from, or for a value made in code, the zone the context inserted it in, else the server's
-/// `defaultZone`.
+/// the value was fetched from, or for a value made in code, the zone the context inserted it in, else
+/// `Zone.default`.
 ///
 /// The view keeps what it read and refreshes only when that changes: when the property gains or loses a reference,
 /// or when a target it shows changes, which reads that target again rather than the list. `$tags` leaves each target
@@ -175,7 +175,7 @@ where Value.Element: Codable & Identifiable, Value.Element.ID: Codable & Sendabl
     /// The targets as `Value`: all of them, or the one.
     private let read: ([Value.Element]) -> Value
     /// `$` for the targets read in `zone`, changing `references` through a context: a list or a `Binding`.
-    private let project: @MainActor (Observed<Value.Element>, _ context: (any RecordsContext)?, _ references: References<Value.Element>, _ zone: (any Sendable)?) -> Value.Projection
+    private let project: @MainActor (Observed<Value.Element>, _ context: (any RecordsContext)?, _ references: References<Value.Element>, _ zone: Zone?) -> Value.Projection
 
     /// The values the property points at, observing each.
     public var wrappedValue: Value {
@@ -225,10 +225,10 @@ where Value.Element: Codable & Identifiable, Value.Element.ID: Codable & Sendabl
     }
 
     /// The targets as `LastRead` keeps them, and the zone they are in, or none without a context.
-    private func targets(observingValues: Bool) -> (observed: Observed<Value.Element>, zone: (any Sendable)?) {
+    private func targets(observingValues: Bool) -> (observed: Observed<Value.Element>, zone: Zone?) {
         guard let context else { return (Observed(), nil) }
         do {
-            let zone: any Sendable = try context.zone(of: references)
+            let zone: Zone = try context.zone(of: references)
             return (try last.read(from: context, for: key, zone: zone, observingValues: observingValues, fetch: fetch), zone)
         } catch {
             context.log(error, "@Referenced could not fetch \(references.source?.name ?? "?")")
