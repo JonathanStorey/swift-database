@@ -189,24 +189,39 @@ struct NoteDetail: View {
 ```
 
 The `Binding` reads the note from the context each time, so a change synced from another device shows in the detail
-view while it is open. A view reached by id, such as from `navigationDestination(for: Note.ID.self)`, reads with a
-query on that id:
+view while it is open. A view handed a value, an id or a reference instead reads it with `@Record`, which shows one
+value, drafts included, and edits it through `$`:
 
 ```swift
 struct NoteDestination: View {
-    @Records private var found: [Note]
+    @Record private var note: Note?
+    @Record private var folder: Folder?
 
-    init(id: Note.ID) { _found = Records(where: #Predicate { $0.id == id }) }
+    init(id: Note.ID, folder: Reference<Folder>) {
+        _note = Record(Note.self, id: id)   // from navigationDestination(for: Note.ID.self)
+        _folder = Record(folder)            // the note's `@Reference var folder`
+    }
 
     var body: some View {
-        if let note = found.first { Text(note.title) }
+        if let title = Binding($note)?.title { TextField("Title", text: title) }
+        Picker("Folder", selection: $folder) { … }
     }
 }
 ```
 
+`@Record`'s value is get-only, and `$` is a `Binding<Note?>`:
+
+- **An edit of the same value** is drafted, as a row's binding drafts it.
+- **Another value** is drafted as it is, which a saved one unchanged is not, and then shown: a record read by id
+  follows the new id, and one read through a reference points the reference at it.
+- **`nil`** removes a reference, and otherwise changes nothing. A record never deletes the value it shows.
+
+A value read by id is found in `in:`'s zone, else the environment's `databaseZone`, and shows as soon as anything
+inserts it.
+
 > [!IMPORTANT]
 > A view given a plain `let note: Note` shows that copy, as any struct does, and never hears a change made after it
-> was handed over. Pass a `Binding`, a `Reference`, or the id.
+> was handed over. Pass a `Binding`, or give `@Record` the value, its id or a `Reference`.
 
 ## Edit a value with Save and Cancel
 

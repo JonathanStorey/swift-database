@@ -1035,6 +1035,14 @@ extension Database.Context: RecordsContext {
         observed(try read(references))
     }
 
+    func observe<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, zone given: Zone?) throws(DatabaseError) -> Observed<T>
+    where T.ID: Codable & Sendable {
+        let identifier = Database.Snapshot.ID(type, id: id, zone: given ?? .default)
+        let value: T? = try fetch(type, at: identifier)
+        let stamp: Stamp = stamp([.value(identifier)])
+        return Observed(values: value.map { [$0] } ?? [], count: value == nil ? 0 : 1, stamp: stamp, stamps: value == nil ? [] : [stamp])
+    }
+
     func fetch<Target: Codable & Identifiable>(_ reference: Reference<Target>) throws(DatabaseError) -> Observed<Target> where Target.ID: Codable & Sendable {
         observed(try read(reference))
     }
