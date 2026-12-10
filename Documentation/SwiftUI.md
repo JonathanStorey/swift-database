@@ -41,8 +41,14 @@ struct NoteList: View {
 }
 ```
 
-`database(_:)` gives part of the hierarchy another context, such as one an editor saves or drops on its own. Every
-wrapper below it reads that context.
+Two modifiers scope the views inside them, as `modelContext(_:)` and `font(_:)` do:
+
+- **`databaseContext(_:)`** gives them another context, such as one a sheet saves or drops on its own, as
+  [Edit a value with Save and Cancel](#edit-a-value-with-save-and-cancel) shows.
+- **`databaseZone(_:)`** gives them another zone, such as one shared with the user, as
+  [Show a list](#show-a-list) shows.
+
+Every wrapper below either reads what it set.
 
 ## Show a list
 
@@ -70,8 +76,28 @@ struct SearchResults: View {
 }
 ```
 
-Without `in:`, a list reads `Zone.default`. `@Records(in: sharedZone)` reads another, such as a zone shared
-with the user, from the same context, whose drafts in every zone stay until it saves.
+Without `in:`, a list reads the zone the nearest `databaseZone(_:)` set, or `Zone.default` without one. So one view
+shows any zone, chosen where it is presented, and its own context calls follow along with `in: zone`:
+
+```swift
+struct NoteList: View {
+    @Environment(LocalDatabase.Context.self) private var context
+    @Environment(\.databaseZone) private var zone
+    @Records(sortBy: [SortDescriptor(\.title)]) private var notes: [Note]
+
+    var body: some View {
+        List(notes) { Text($0.title) }
+            .toolbar { Button("New Note") { context.insert(Note(), in: zone) } }
+    }
+}
+
+NoteList()                         // the user's own notes
+NoteList().databaseZone("Work")    // the same view, another zone
+```
+
+`@Records(in: sharedZone)` reads one zone whatever the environment says. Every zone shares the context, whose drafts
+in every zone stay until it saves. `@Referenced` reads the zone of the value it belongs to, since a reference lives
+beside its value, and `@DataStorage` follows the environment as `@Records` does.
 
 > [!IMPORTANT]
 > A query that fails, such as one whose predicate names a computed property, shows no values. Since that is a mistake
@@ -218,7 +244,7 @@ struct FolderEditor: View {
 
     var body: some View {
         FolderForm(folder: folder)   // its @Records and @Referenced read and change `editor`
-            .database(editor)
+            .databaseContext(editor)
             .toolbar {
                 Button("Save") { try? editor.save(); dismiss() }
                 Button("Cancel", role: .cancel) { dismiss() }

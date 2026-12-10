@@ -118,6 +118,7 @@ switcher.
 | `@Model final class Note` | `struct Note: Codable, Identifiable` |
 | `.modelContainer(for: [Note.self])` | `.database(for: [Note.self])` |
 | `@Environment(\.modelContext)` | `@Environment(LocalDatabase.Context.self)`, or your server's database type |
+| `.modelContext(editor)` | `.databaseContext(editor)` |
 | `@Query(filter:sort:)` | `@Records(where:sortBy:batchSize:)` |
 | `note.title = "New"` on a model | `note.title = "New"`, then `context.insert(note)` |
 | `@Bindable var note` | `ForEach($notes) { $note in … }`, and a `Binding<Note>` in a detail view |

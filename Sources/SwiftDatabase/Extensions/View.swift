@@ -40,7 +40,7 @@ extension View {
     ) -> some View {
         let opened: Database<Server> = openedDatabase(for: types, server: server, inMemory: inMemory, autosave: autosave,
                                                       autosync: autosync, onSetup: onSetup)
-        return database(opened.mainContext)
+        return databaseContext(opened.mainContext)
     }
 
     /// Opens a `LocalDatabase` for `types`, once, and puts its `mainContext` in the environment, as
@@ -57,19 +57,35 @@ extension View {
     /// Puts `database.mainContext` in the environment, for a database the app opened itself, such as one it also syncs
     /// from a background task, as `modelContainer(_:)` does for SwiftData.
     public func database<Server: SyncableServer>(_ database: Database<Server>) -> some View {
-        self.database(database.mainContext)
+        databaseContext(database.mainContext)
     }
 
     /// Puts `context` in the environment in place of the `mainContext`, for views whose drafts are kept apart from it,
-    /// such as an editor saved or dropped as a whole, and for the `@Records` properties of those views.
+    /// such as a sheet saved or dropped as a whole, and for their `@Records`, `@Referenced` and `@DataStorage`
+    /// properties, as `modelContext(_:)` does for SwiftData.
     ///
     /// ```swift
     /// @State private var editor = AppDatabase.Context(database)
     ///
-    /// NoteEditor(id: id).database(editor)
+    /// NoteEditor(id: id)
+    ///     .databaseContext(editor)   // Save calls editor.save(), Cancel editor.rollback()
     /// ```
-    public func database<Server: SyncableServer>(_ context: Database<Server>.Context) -> some View {
+    public func databaseContext<Server: SyncableServer>(_ context: Database<Server>.Context) -> some View {
         environment(context).environment(\.recordsContext, context)
+    }
+
+    /// Puts `zone` in the environment, for the `@Records` and `@DataStorage` properties of these views that name no
+    /// zone, and for the views' own context calls, which read it as `@Environment(\.databaseZone)`. The nearest one
+    /// wins, so a sheet can show a shared zone while the window around it shows the user's own.
+    ///
+    /// ```swift
+    /// NoteList()
+    ///     .databaseZone("Work")
+    /// ```
+    ///
+    /// `@Referenced` reads the zone of the value it belongs to instead, since a reference lives beside its value.
+    public func databaseZone(_ zone: Zone) -> some View {
+        environment(\.databaseZone, zone)
     }
 }
 
@@ -113,6 +129,11 @@ extension Scene {
     /// Puts `database.mainContext` in the environment of every window, for a database the app opened itself.
     public func database<Server: SyncableServer>(_ database: Database<Server>) -> some Scene {
         environment(database.mainContext).environment(\.recordsContext, database.mainContext)
+    }
+
+    /// Puts `zone` in the environment of every window, as `View.databaseZone(_:)` describes.
+    public func databaseZone(_ zone: Zone) -> some Scene {
+        environment(\.databaseZone, zone)
     }
 }
 

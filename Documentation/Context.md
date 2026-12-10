@@ -70,6 +70,10 @@ try context.save()
 A value does not know the zone it was fetched from, so a value from another zone goes back with `in:`. Without it,
 `insert` drafts a new value in the default zone, which is how a value is copied from one zone to another.
 
+A context call never reads the environment's `databaseZone`, as `@Records` does, since a context is not a view. A view
+that shows the zone `databaseZone(_:)` chose reads it with `@Environment(\.databaseZone)` and passes it with `in:`, as
+[Show a list](SwiftUI.md#show-a-list) shows.
+
 ## Keep edits apart in a second context
 
 An editor whose changes are saved or dropped together uses a context of its own. Its drafts are invisible to every
@@ -88,6 +92,9 @@ other context until it saves:
 
 When it saves, the main context follows the transaction like any other, so its views refresh. When two contexts change
 one key of one value, the later save keeps its own.
+
+Views show such a context with `databaseContext(_:)`, as
+[Edit a value with Save and Cancel](SwiftUI.md#edit-a-value-with-save-and-cancel) shows.
 
 ## Query values
 

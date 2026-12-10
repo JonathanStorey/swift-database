@@ -128,11 +128,13 @@ struct Observed<Value> {
 /// through a `Binding`, refreshes alone, and the list's body runs only when which notes it holds may change. A
 /// database transaction refreshes every list of the types it touched.
 ///
-/// The context is the one the nearest `database` modifier put in the environment. Without one, as in a preview
-/// without the modifier, there are no values and changes go nowhere.
+/// The context is the one the nearest `database` or `databaseContext` modifier put in the environment. Without one,
+/// as in a preview without the modifier, there are no values and changes go nowhere. The zone is the one `in:` names,
+/// else the one the nearest `databaseZone(_:)` put in the environment, else `Zone.default`.
 @MainActor @propertyWrapper
 public struct Records<Value: Codable & Identifiable>: DynamicProperty where Value.ID: Codable & Sendable {
     @Environment(\.recordsContext) private var context: (any RecordsContext)?
+    @Environment(\.databaseZone) private var environmentZone: Zone
     /// How many batches are loaded, kept as long as the view.
     @State private var batches: Int = 1
     /// What the property read last, kept as long as the view.
@@ -142,7 +144,7 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
     private let predicate: Predicate<Value>?
     private let sortBy: [SortDescriptor<Value>]
     private let batchSize: Int?
-    /// The zone the values are in, or `nil` for `Zone.default`.
+    /// The zone `in:` named, or `nil` for the environment's `databaseZone`.
     private let zone: Zone?
 
     /// The values loaded, observing each.
@@ -159,11 +161,11 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
     /// The values loaded, as `Collection` reads them through `last`, observing each value too with `observingValues`.
     private func collection(observingValues: Bool) -> Collection {
         let batches: State<Int> = _batches
-        return Collection(where: predicate, sortBy: sortBy, batchSize: batchSize, zone: zone, batches: batches.wrappedValue, context: context,
+        return Collection(where: predicate, sortBy: sortBy, batchSize: batchSize, zone: zone ?? environmentZone, batches: batches.wrappedValue, context: context,
                           last: last, key: made, observingValues: observingValues) { batches.wrappedValue = $0 }
     }
 
-    /// The values of `Value` in `Zone.default` that `predicate` accepts, sorted by `sortBy`, loaded
+    /// The values of `Value` in the environment's `databaseZone` that `predicate` accepts, sorted by `sortBy`, loaded
     /// `batchSize` at a time, or all at once without a batch size, as `Context.fetch(_:where:sortBy:offset:limit:in:)`
     /// reads them.
     public init(where predicate: Predicate<Value>? = nil, sortBy: [SortDescriptor<Value>] = [], batchSize: Int? = nil) {
@@ -173,8 +175,8 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
         zone = nil
     }
 
-    /// The values of `Value` in `zone`, such as a shared zone, as `init(where:sortBy:batchSize:)` reads the default
-    /// zone's.
+    /// The values of `Value` in `zone`, such as a shared zone, whatever the environment's `databaseZone`, as
+    /// `init(where:sortBy:batchSize:)` reads that zone's.
     public init(where predicate: Predicate<Value>? = nil, sortBy: [SortDescriptor<Value>] = [], batchSize: Int? = nil, in zone: Zone) {
         self.predicate = predicate
         self.sortBy = sortBy
@@ -334,7 +336,16 @@ extension ForEach where Content: View {
 }
 
 extension EnvironmentValues {
-    /// The context `@Records` reads: the one the nearest `database` modifier put in the environment.
+    /// The context `@Records` reads: the one the nearest `database` or `databaseContext` modifier put in the environment.
     @Entry var recordsContext: (any RecordsContext)? = nil
+    /// The zone `@Records` and `@DataStorage` read when they name none, as the nearest `databaseZone(_:)` set it, or
+    /// `Zone.default`. A view passes it to its own context calls with `in:`.
+    ///
+    /// ```swift
+    /// @Environment(\.databaseZone) private var zone
+    ///
+    /// Button("New Note") { context.insert(Note(), in: zone) }
+    /// ```
+    @Entry public var databaseZone: Zone = .default
 }
 #endif
