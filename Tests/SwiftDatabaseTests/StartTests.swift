@@ -6,8 +6,6 @@ import Testing
 
 /// A server that starts like a sync engine: it keeps its session, observes it, and fails to start while `failing`.
 private final class StartingServer: SyncableServer {
-    typealias Zone = String?
-    static let defaultZone: String? = nil
     typealias Token = Int
     typealias Tag = String
     struct Failure: Error, Codable, Hashable {}
@@ -47,8 +45,6 @@ struct StartTests {
 
     @Test func aDatabaseErrorFromTheServerIsKeptAsItIs() async throws {
         struct Closed: SyncableServer {
-            typealias Zone = String?
-            static let defaultZone: String? = nil
             func start(session: Database<Closed>.Session) async throws { throw DatabaseError.closed }
         }
         let database = try Database(for: [Note.self], server: Closed(), file: nil)

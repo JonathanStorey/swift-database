@@ -22,7 +22,7 @@ extension Database {
     /// default `validate(roundTripsIn:)` sends them.
     ///
     /// They are built from each type's schema: six of each type, in the default zone, then again in a zone named
-    /// `"Sample"` when `Server.Zone` can name one. Their values are the ones that most often change on the way: empty,
+    /// `"Sample"` and in one another account shared. Their values are the ones that most often change on the way: empty,
     /// long and decomposed strings, `Int64.max` and `Int64.min`, `0.1`, dates below the millisecond, exact decimals,
     /// empty and full arrays, sets and dictionaries, `null` optionals, and a file for each asset. A property named
     /// `id`, and every property inside it, gets plain values instead, so each sample has its own address and a
@@ -58,10 +58,7 @@ extension Database {
             return written(type, .object(object))
         }
 
-        var zones: [Server.Zone] = [Server.defaultZone]
-        if let zone = try? JSONDecoder().decode(Server.Zone.self, from: Data(#""Sample""#.utf8)), zone != Server.defaultZone {
-            zones.append(zone)
-        }
+        let zones: [Zone] = [.default, "Sample", Zone("Sample", owner: "Someone")]
         var snapshots: [Snapshot] = []
         var lines: [String] = []
         for zone in zones {

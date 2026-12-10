@@ -22,7 +22,7 @@ struct RecordsTests {
     /// `loaded`.
     func records(
         in context: (any RecordsContext)?, where predicate: Predicate<Note>? = nil, batchSize: Int? = 2, batches: Int = 1,
-        zone: (any Sendable)? = nil, loaded: ((Int) -> Void)? = nil
+        zone: Zone? = nil, loaded: ((Int) -> Void)? = nil
     ) -> Records<Note>.Collection {
         Records.Collection(where: predicate, sortBy: [SortDescriptor(\.title)], batchSize: batchSize, zone: zone, batches: batches, context: context,
                            last: LastRead(), key: "notes", observingValues: false) { loaded?($0) }
@@ -115,14 +115,8 @@ struct RecordsTests {
         #expect(try context.fetch(Note.self, sortBy: [SortDescriptor(\.title)], in: "work").map(\.title) == ["more work", "work"])
         #expect(try context.count(Note.self, in: "work") == 2)
         #expect(try context.count(Note.self) == 5, "The default zone is untouched.")
-        #expect(records(in: context, batchSize: nil).count == 5, "No zone is the server's default zone.")
-        #expect(records(in: context, batchSize: nil, zone: Local.defaultZone).count == 5)
-    }
-
-    @Test func aZoneOfAnotherTypeIsRefused() throws {
-        let context = try context()
-        #expect(throws: DatabaseError.self) { try context.fetch(Note.self, where: nil, sortBy: [], limit: nil, zone: 5) }
-        #expect(records(in: context, zone: 5).isEmpty, "Logged, and shown as no values.")
+        #expect(records(in: context, batchSize: nil).count == 5, "No zone is the default zone.")
+        #expect(records(in: context, batchSize: nil, zone: Zone.default).count == 5)
     }
 
     @Test func aCountedPredicateLoadsAndCountsInSQLite() throws {

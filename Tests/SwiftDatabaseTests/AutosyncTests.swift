@@ -6,8 +6,6 @@ import Versioning
 
 /// A server that counts its syncs and confirms every pending change, failing the first `failures` fetches.
 private final class CountingServer: SyncableServer {
-    typealias Zone = String?
-    static let defaultZone: String? = nil
     typealias Token = Int
     typealias Tag = String
     typealias Snapshot = Database<CountingServer>.Snapshot

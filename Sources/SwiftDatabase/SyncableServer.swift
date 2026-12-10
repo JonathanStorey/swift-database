@@ -9,13 +9,6 @@ public import Versioning
 /// trip without the server. Anything else a server offers, such as deleting a zone or sharing one, is a method on the
 /// server's own type.
 public protocol SyncableServer: Sendable {
-    /// What names a zone, a group of values the server keeps, shares and removes together, such as a CloudKit zone
-    /// with its owner.
-    ///
-    /// `DefaultZone`, the default, means a server without zones. Any other zone, such as `String` or a server's own
-    /// zone type, names its `defaultZone`. Each value's address is a `Snapshot.ID`: its type's name, its
-    /// `Identifiable.id` and its zone.
-    associatedtype Zone: Hashable & Codable & Sendable = DefaultZone
     /// The server's bookmark for what it has already fetched, such as a `Date` or a cursor.
     ///
     /// Only the server knows what it means. The database stores each one encoded under a key the server picks, such
@@ -47,16 +40,6 @@ public protocol SyncableServer: Sendable {
     /// `Snapshot`, the default, means a server that keeps each snapshot as it is, as `Collection` defaults its
     /// `SubSequence` to `Slice<Self>`.
     associatedtype Entity: Sendable = Database<Self>.Snapshot
-
-    /// The zone every call means when it names none, from `Database.fetch` to `@Records`, as
-    /// `CKRecordZone.ID.default` is CloudKit's.
-    ///
-    /// `DefaultZone.default` for a server without zones. Any other server names its own, as `Local` does:
-    ///
-    /// ```swift
-    /// static let defaultZone: String = "Default"
-    /// ```
-    static var defaultZone: Zone { get }
 
     /// Describes `type` in the server's own terms, once for each registered type, as the database opens.
     ///
@@ -172,11 +155,6 @@ extension SyncableServer where Entity == Database<Self>.Snapshot {
     }
 }
 
-extension SyncableServer where Zone == DefaultZone {
-    /// The only zone there is, which the database stores as absent.
-    public static var defaultZone: DefaultZone { .default }
-}
-
 extension SyncableServer where Schema == JSONSchema {
     /// The type's schema as the database records it.
     public func schema(for type: any Codable.Type) throws -> JSONSchema {
@@ -192,13 +170,8 @@ extension SyncableServer where Token == Never {
     public func sendChanges(from session: Database<Self>.Session) async throws {}
 }
 
-/// The server of a database that never syncs, with values grouped by zone names.
+/// The server of a database that never syncs.
 public struct Local: SyncableServer {
-    public typealias Zone = String
-
-    /// `"Default"`, a name a cloud server's own zone can take too, so a file moving to one keeps every zone.
-    public static let defaultZone: String = "Default"
-
     public init() {}
 }
 

@@ -44,8 +44,8 @@ A value is a struct, so an edit is a copy until the context gets it back:
 }
 ```
 
-- **`insert(_:in:)`** opens or replaces the draft of a value with that id, in the server's `defaultZone` unless it
-  names another. It is an upsert: the same call adds a new value and changes a saved one. A value inserted exactly as
+- **`insert(_:in:)`** opens or replaces the draft of a value with that id, in `Zone.default` unless it names
+  another. It is an upsert: the same call adds a new value and changes a saved one. A value inserted exactly as
   it is saved is no change.
 - **`fetch`** and **`count`** read each draft first, then the database, so the edit shows at once everywhere the
   context is read.
@@ -57,7 +57,7 @@ A value is a struct, so an edit is a copy until the context gets it back:
 
 ## Work in another zone
 
-Every call works in the server's `defaultZone` unless it names another with `in:`, as the database and its batches
+Every call works in `Zone.default` unless it names another with `in:`, as the database and its batches
 do. One context keeps drafts in any number of zones, and `save()`, `rollback()` and undo cover them all:
 
 ```swift

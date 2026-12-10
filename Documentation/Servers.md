@@ -80,8 +80,7 @@ keeps no tags:
 
 ```swift
 public struct Local: SyncableServer {
-    public typealias Zone = String
-    public static let defaultZone: String = "Default"
+    public init() {}
 }
 ```
 
@@ -89,13 +88,11 @@ public struct Local: SyncableServer {
 
 | Requirement | Default | Decide it when |
 |---|---|---|
-| `associatedtype Zone` | `DefaultZone` | The server groups values it shares or removes together. |
 | `associatedtype Token` | `Never` | The server syncs at all. `Never` means it never does. |
 | `associatedtype Failure` | `Never` | The server refuses a value until the app changes it. `Error & Codable & Hashable`, as `Result` names its error `Failure`, so the server can throw the same type. |
 | `associatedtype Tag` | `Never` | The server keeps a version of each value, such as an eTag, CloudKit system fields or when it last synced. `Codable & Hashable & Sendable`, and the app reads it with `context.tag(of:)`. |
 | `associatedtype Schema` | `JSONSchema` | The server works out a record layout once per type. |
 | `associatedtype Entity` | `Snapshot` | The server keeps values in its own form, such as a `CKRecord`. |
-| `static var defaultZone: Zone` | `.default` where `Zone` is `DefaultZone` | The server has zones. |
 | `func schema(for:) throws -> Schema` | the type's `JSONSchema` | The server must refuse a type it can never sync. |
 | `func encode(_:using:) throws -> [Entity]` | the snapshots | `Entity` is not `Snapshot`. |
 | `func decode(_:using:) throws -> [Snapshot]` | the entities | `Entity` is not `Snapshot`. |
@@ -270,45 +267,30 @@ changes. A rebase onto nothing drops a pending removal, since there is nothing l
 
 ## Zones
 
-`Zone` is how the app names a group of values, and it is part of every stored address. Its encoding is therefore
-permanent: changing how a zone encodes orphans every value stored under the old text.
+`Zone` is the library's own type, the same for every server, so a value keeps its zone when the app moves from one
+server to another. It is a `name` and an `owner`:
 
-- `DefaultZone` means a server without zones. It encodes as `null`, which is stored as absent, and is its own
-  `defaultZone`.
-- Any other zone, such as `String` or a struct, names its own `defaultZone`. A zone that encodes as `null`, such as
-  `nil` for `String?`, is stored with no zone at all.
+- **`name`** follows CloudKit's rules for a zone name, the strictest of the services: 1 to 255 ASCII characters, not
+  starting with `_`. Names compare exactly, so `"Work"` and `"work"` are two zones. An invalid name traps with a
+  message, and `Zone.isValid(_:)` checks one first.
+- **`owner`** is `nil` for a zone in the user's own account, and the account that shared it otherwise, as CloudKit
+  names a zone by name and owner and GitHub names a repository by owner and name. Only a server makes such a zone,
+  with `session.zone(named:owner:)`, since only it knows who owns what.
 
-**Encode the user's own zones as a bare string, and name the default `"Default"`.** A value saved by `Local` in zone
-`"work"` is stored with `"zone":"work"`, and one in its default zone with `"zone":"Default"`. A cloud server whose zone
-in the user's own account also encodes as `"work"` keeps those values when the app moves from `Local` to it, and one
-whose `defaultZone` encodes as `"Default"` keeps the default zone's values in its own. Only a zone that needs more, such as one shared from another account, should encode
-as an object. Swift does the same for a `RawRepresentable` enum, which encodes as its bare raw value:
+`Zone.default` is `Zone("Default")`, an ordinary named zone. A server should map it onto a zone of its own with that
+name, never onto a service's built-in default, such as CloudKit's `_defaultZone`, which cannot be shared or fetched by
+change token.
+
+A zone without an owner encodes as its bare name, so `Local`'s `"work"` is stored with `"zone":"work"`, and one shared
+from another account as `{"name": "work", "owner": "..."}`. A server that maps zones onto its own reads both:
 
 ```swift
-struct ZoneID: Hashable, Codable, Sendable {
-    var name: String
-    /// The record name of the zone's owner, or `nil` for the user's own zone.
-    var owner: String?
+func zoneID(for zone: Zone) -> CKRecordZone.ID {
+    CKRecordZone.ID(zoneName: zone.name, ownerName: zone.owner ?? CKCurrentUserDefaultName)
+}
 
-    init(from decoder: any Decoder) throws {
-        if let name: String = try? decoder.singleValueContainer().decode(String.self) {
-            self.init(name: name, owner: nil)
-        } else {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            self.init(name: try container.decode(String.self, forKey: .name), owner: try container.decode(String.self, forKey: .owner))
-        }
-    }
-
-    func encode(to encoder: any Encoder) throws {
-        if let owner {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encode(name, forKey: .name)
-            try container.encode(owner, forKey: .owner)
-        } else {
-            var container = encoder.singleValueContainer()
-            try container.encode(name)
-        }
-    }
+func zone(for id: CKRecordZone.ID, in session: Database<CKRecordServer>.Session) -> Zone {
+    session.zone(named: id.zoneName, owner: id.ownerName == CKCurrentUserDefaultName ? nil : id.ownerName)
 }
 ```
 
@@ -347,10 +329,8 @@ for the server to save or delete.
 
 ```swift
 struct NotesServer: SyncableServer {
-    typealias Zone = String
     typealias Token = String   // the service's change cursor
     typealias Tag = Int        // the service's version of each record
-    static let defaultZone: String = "Default"
 
     let service: NotesService   // the server's own HTTP client
 
@@ -611,11 +591,10 @@ while it is built, then with a cloud server, and keep every value. As the file o
 - **Another server's tokens** mean its tags and synced values are not this server's. They are dropped, every value
   becomes one that never synced, and a removal only the old server knew of is dropped with them. `Local` saves no
   tokens, and its values already wait to be sent, so a file moving from `Local` needs none of this.
-- **Values in a zone `Zone` cannot decode**, such as one shared from another account, are deleted after such a switch.
-  Without another server's tokens they are logged and kept, so an app update whose `Zone` decodes less never deletes
-  values as it launches.
-- **Values without a zone** move to `defaultZone` when `Zone` cannot read `null`, as `String` cannot, keeping a value
-  already there.
+- **Values in a zone shared from another account**, one with an `owner`, are deleted after such a switch, since the
+  new server's account may not be the one it was shared with. The user's own zones are kept.
+- **Values without a zone**, written before every zone had a name, move to `Zone.default`, keeping a value already
+  there.
 
 The server's first sync after a switch fetches everything, since it has no token, and then sends everything. A value
 the server already holds merges with the local one on the way in, so it is not uploaded twice. A value deleted while

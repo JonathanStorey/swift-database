@@ -22,7 +22,7 @@ extension Database {
             /// Inserts a row with JSON, or deletes one without.
             case row(Snapshot)
             /// Deletes every value in a zone, as `row` deletes one.
-            case zone(Server.Zone)
+            case zone(Zone)
             /// Inserts a row the app edited from `base`, the value it read, or `nil` when it read none, or deletes one
             /// without JSON. A value saved since `base` is merged with the edit, which keeps ours where both changed a
             /// key and theirs elsewhere, and honors `Mergeable` values. A value removed since is saved again as edited.
@@ -50,7 +50,7 @@ extension Database {
         ///
         /// - Precondition: `T` is registered, and `value` encodes as a JSON object, unlike a type whose `encode(to:)`
         ///   writes a single value. Either mistake stops the app as the transaction applies it.
-        public mutating func insert<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone = Server.defaultZone) where T.ID: Codable & Sendable {
+        public mutating func insert<T: Codable & Identifiable>(_ value: T, in zone: Zone = .default) where T.ID: Codable & Sendable {
             changes.append(.row(Snapshot(value, zone: zone)))
         }
 
@@ -75,7 +75,7 @@ extension Database {
         ///
         /// - Precondition: `edit` keeps the value's `id`.
         public mutating func update<T: Codable & Identifiable>(
-            _ type: T.Type, id: T.ID, in zone: Server.Zone = Server.defaultZone, _ edit: @escaping @Sendable (inout T) -> Void
+            _ type: T.Type, id: T.ID, in zone: Zone = .default, _ edit: @escaping @Sendable (inout T) -> Void
         ) where T.ID: Codable & Sendable {
             let address = Snapshot.ID(type, id: id, zone: zone)
             changes.append(.updating(selecting: { _ in ("id = ?", [address.text]) }, edit: Self.editing(type, keeping: { AnyHashable($0.id) }, with: edit)))
@@ -94,7 +94,7 @@ extension Database {
         /// The transaction throws `DatabaseError.unsupportedPredicate`, saving nothing, when SQLite cannot run part of
         /// `predicate`, as `fetch(_:where:sortBy:offset:limit:in:)` does.
         public mutating func update<T: Codable & Identifiable>(
-            _ type: T.Type, where predicate: Predicate<T>, in zone: Server.Zone = Server.defaultZone, _ edit: @escaping @Sendable (inout T) -> Void
+            _ type: T.Type, where predicate: Predicate<T>, in zone: Zone = .default, _ edit: @escaping @Sendable (inout T) -> Void
         ) where T.ID: Codable & Sendable {
             let name: String = String(describing: type)
             changes.append(.updating(selecting: { (database) throws(Error) in
@@ -114,7 +114,7 @@ extension Database {
         /// Nothing stored under `key` is left as nothing: insert a first value with `insert(_:forKey:in:)`. The
         /// transaction throws `DatabaseError.schema` when `T` is not registered.
         public mutating func update<T: Codable>(
-            _ type: T.Type, forKey key: String, in zone: Server.Zone = Server.defaultZone, _ edit: @escaping @Sendable (inout T) -> Void
+            _ type: T.Type, forKey key: String, in zone: Zone = .default, _ edit: @escaping @Sendable (inout T) -> Void
         ) {
             let address = Snapshot.ID(type, forKey: key, zone: zone)
             changes.append(.updating(selecting: { (database) throws(Error) in
@@ -153,7 +153,7 @@ extension Database {
         }
 
         /// Inserts each of `values` in `zone`.
-        public mutating func insert<T: Codable & Identifiable>(_ values: [T], in zone: Server.Zone = Server.defaultZone) where T.ID: Codable & Sendable {
+        public mutating func insert<T: Codable & Identifiable>(_ values: [T], in zone: Zone = .default) where T.ID: Codable & Sendable {
             changes += values.map { .row(Snapshot($0, zone: zone)) }
         }
 
@@ -162,19 +162,19 @@ extension Database {
         ///
         /// The rules run when `transaction(_:)` saves, against what is saved then, so a `.cascade` or `.deleteOrphans`
         /// reaches every target saved by that time, earlier changes in this batch included.
-        public mutating func delete<T: Codable & Identifiable>(_ value: T, in zone: Server.Zone = Server.defaultZone) where T.ID: Codable & Sendable {
+        public mutating func delete<T: Codable & Identifiable>(_ value: T, in zone: Zone = .default) where T.ID: Codable & Sendable {
             changes.append(.row(Snapshot(removing: T.self, id: value.id, zone: zone)))
         }
 
         /// Deletes the value of `type` with `id` from `zone`, as `delete(_:in:)` deletes a value.
-        public mutating func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone = Server.defaultZone) where T.ID: Codable & Sendable {
+        public mutating func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Zone = .default) where T.ID: Codable & Sendable {
             changes.append(.row(Snapshot(removing: type, id: id, zone: zone)))
         }
 
         /// Deletes every value in `zone`, references included, as `delete(_:in:)` deletes one: outright when it never
         /// synced, otherwise as a deletion to send, so the deletions sync. Only the server's own method removes the
         /// zone itself.
-        public mutating func delete(zone: Server.Zone) {
+        public mutating func delete(zone: Zone) {
             changes.append(.zone(zone))
         }
 
@@ -188,13 +188,13 @@ extension Database {
         /// The transaction throws `DatabaseError.schema` when `T` is not registered.
         ///
         /// - Precondition: `value` encodes as a JSON object, unlike a type whose `encode(to:)` writes a single value.
-        public mutating func insert<T: Codable>(_ value: T, forKey key: String, in zone: Server.Zone = Server.defaultZone) {
+        public mutating func insert<T: Codable>(_ value: T, forKey key: String, in zone: Zone = .default) {
             changes.append(.row(Snapshot(value, forKey: key, zone: zone)))
         }
 
         /// Deletes the value of `type` stored under `key` in `zone` with every reference it holds, following each
         /// delete rule, as `UserDefaults.removeObject(forKey:)` does, so `@DataStorage` reads its default again.
-        public mutating func delete<T: Codable>(_ type: T.Type, forKey key: String, in zone: Server.Zone = Server.defaultZone) {
+        public mutating func delete<T: Codable>(_ type: T.Type, forKey key: String, in zone: Zone = .default) {
             changes.append(.row(Snapshot(removing: type, forKey: key, zone: zone)))
         }
 
@@ -215,7 +215,7 @@ extension Database {
         /// `transaction(_:)` throws `DatabaseError.schema`, saving nothing, when `keyPath` is not a `@References`
         /// property pointing at `Target`, or relates a value to itself through one property.
         public mutating func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, into source: Source, at keyPath: KeyPath<Source, References<Target>>, in zone: Server.Zone = Server.defaultZone
+            _ target: Target, into source: Source, at keyPath: KeyPath<Source, References<Target>>, in zone: Zone = .default
         ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             changes.append(.reference(source: Snapshot(source, holding: source[keyPath: keyPath], zone: zone), target: Snapshot(target, zone: zone), name: keyPath.referenceName, isAdded: true))
         }
@@ -223,7 +223,7 @@ extension Database {
         /// Sets the `@Reference` property at `keyPath` of `source` in `zone` to `target`, replacing what it held, as
         /// `insert(_:into:at:in:)` adds to a `@References` property.
         public mutating func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, into source: Source, at keyPath: KeyPath<Source, Reference<Target>>, in zone: Server.Zone = Server.defaultZone
+            _ target: Target, into source: Source, at keyPath: KeyPath<Source, Reference<Target>>, in zone: Zone = .default
         ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             changes.append(.reference(source: Snapshot(source, holding: source[keyPath: keyPath].references, zone: zone), target: Snapshot(target, zone: zone), name: keyPath.referenceName, isAdded: true))
         }
@@ -235,7 +235,7 @@ extension Database {
         /// try database.transaction { batch in batch.remove(tag, from: note, at: \.tags) }
         /// ```
         public mutating func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, from source: Source, at keyPath: KeyPath<Source, References<Target>>, in zone: Server.Zone = Server.defaultZone
+            _ target: Target, from source: Source, at keyPath: KeyPath<Source, References<Target>>, in zone: Zone = .default
         ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             changes.append(.reference(source: Snapshot(source, holding: source[keyPath: keyPath], zone: zone), target: Snapshot(removing: Target.self, id: target.id, zone: zone),
                                       name: keyPath.referenceName, isAdded: false))
@@ -243,7 +243,7 @@ extension Database {
 
         /// Removes `target` from the `@Reference` property at `keyPath` of `source` in `zone`. Both values stay.
         public mutating func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, from source: Source, at keyPath: KeyPath<Source, Reference<Target>>, in zone: Server.Zone = Server.defaultZone
+            _ target: Target, from source: Source, at keyPath: KeyPath<Source, Reference<Target>>, in zone: Zone = .default
         ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             changes.append(.reference(source: Snapshot(source, holding: source[keyPath: keyPath].references, zone: zone), target: Snapshot(removing: Target.self, id: target.id, zone: zone),
                                       name: keyPath.referenceName, isAdded: false))
@@ -269,7 +269,7 @@ extension Database {
     /// whose missing key nothing fills, such as a `Date`, is fetched as missing.
     ///
     /// Each `@Reference` and `@References` property holds the value's saved references.
-    public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Server.Zone = Server.defaultZone) throws(Error) -> T? where T.ID: Codable & Sendable {
+    public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Zone = .default) throws(Error) -> T? where T.ID: Codable & Sendable {
         let identifier = Snapshot.ID(type, id: id, zone: zone)
         guard let text = try execute(#"SELECT value FROM "values" WHERE id = ?"#, [identifier.text]).first?.first as? String else { return nil }
         let userInfo: [CodingUserInfoKey: any Sendable] = try referenceInfo(for: identifier)
@@ -286,7 +286,7 @@ extension Database {
     /// ```
     ///
     /// - Throws: `.schema` when `T` is not registered.
-    public func fetch<T: Codable>(forKey key: String, default defaultValue: T, in zone: Server.Zone = Server.defaultZone) throws(Error) -> T {
+    public func fetch<T: Codable>(forKey key: String, default defaultValue: T, in zone: Zone = .default) throws(Error) -> T {
         let identifier = Snapshot.ID(T.self, forKey: key, zone: zone)
         guard schemas[identifier.type] != nil else {
             throw .schema("\(T.self) is not registered, so no value of it can be stored under \"\(key)\".")
@@ -304,14 +304,14 @@ extension Database {
     /// The value `reference` points at, or `nil` when it is empty or its target was deleted.
     ///
     /// It is read from the zone of the value holding `reference`, since references never cross zones, or from
-    /// `Server.defaultZone` for a value made in code.
+    /// `Zone.default` for a value made in code.
     ///
     /// ```swift
     /// let folder: Folder? = try database.fetch(note.folder)
     /// ```
     public func fetch<T: Codable & Identifiable>(_ reference: Reference<T>) throws(Error) -> T? where T.ID: Codable & Sendable {
         guard let id: T.ID = reference.id else { return nil }
-        return try fetch(T.self, id: id, in: reference.references.zone.flatMap { try? $0.decode(Server.Zone.self) } ?? Server.defaultZone)
+        return try fetch(T.self, id: id, in: reference.references.zone.flatMap { try? $0.decode(Zone.self) } ?? Zone.default)
     }
 
     /// The values `references` point at, in their order, leaving out any deleted one, read from the zone of the value
@@ -321,7 +321,7 @@ extension Database {
     /// let tags: [Tag] = try database.fetch(note.tags)
     /// ```
     public func fetch<T: Codable & Identifiable>(_ references: References<T>) throws(Error) -> [T] where T.ID: Codable & Sendable {
-        let zone: Server.Zone = references.zone.flatMap { try? $0.decode(Server.Zone.self) } ?? Server.defaultZone
+        let zone: Zone = references.zone.flatMap { try? $0.decode(Zone.self) } ?? Zone.default
         var values: [T] = []
         for id in references.ids {
             if let value: T = try fetch(T.self, id: id, in: zone) { values.append(value) }
@@ -444,7 +444,7 @@ extension Database {
     func repairReferences(deleted: [Snapshot.ID], merged: [Snapshot.ID]) throws(Error) {
         try write(by: nil) { (connection, ids) throws(Error) in
             // Each reference to remove, with its zone.
-            var removed: [(reference: Relationship.Reference, zone: Server.Zone)] = []
+            var removed: [(reference: Relationship.Reference, zone: Zone)] = []
             for value in deleted {
                 removed += try references(of: value, in: connection).map { ($0, value.zone) }
             }
@@ -657,21 +657,21 @@ extension Database.Snapshot {
     /// A row from the app that saves `value` in `zone`.
     ///
     /// - Precondition: `value` encodes as JSON.
-    init<T: Codable & Identifiable>(_ value: T, zone: Server.Zone) where T.ID: Codable & Sendable {
+    init<T: Codable & Identifiable>(_ value: T, zone: Zone) where T.ID: Codable & Sendable {
         let json: Data
         do { json = try JSONEncoder().encode(value) } catch { preconditionFailure("Cannot encode \(T.self): \(error)") }
         self.init(id: ID(T.self, id: value.id, zone: zone), json: json, tag: nil)
     }
 
     /// A row from the app that removes the value of `type` with `id` from `zone`.
-    init<T: Identifiable>(removing type: T.Type, id: T.ID, zone: Server.Zone) where T.ID: Codable & Sendable {
+    init<T: Identifiable>(removing type: T.Type, id: T.ID, zone: Zone) where T.ID: Codable & Sendable {
         self.init(id: ID(type, id: id, zone: zone), json: nil, tag: nil)
     }
 
     /// A row from the app that saves `source`, the value holding `references`, at the address its references name, so
     /// a value stored under a key, as `@DataStorage` stores one, is its stored row, and a fetched value is its own. A
     /// value made in code names none, so it is `source` in `zone`, as `init(_:zone:)` saves it.
-    init<Source: Codable & Identifiable, Target: Identifiable>(_ source: Source, holding references: References<Target>, zone: Server.Zone)
+    init<Source: Codable & Identifiable, Target: Identifiable>(_ source: Source, holding references: References<Target>, zone: Zone)
     where Source.ID: Codable & Sendable, Target.ID: Decodable {
         let row = Database.Snapshot(source, zone: zone)
         // A path keeps its value's id as JSON text.
@@ -685,14 +685,14 @@ extension Database.Snapshot {
     /// A row from the app that stores `value` under `key` in `zone`.
     ///
     /// - Precondition: `value` encodes as JSON.
-    init<T: Codable>(_ value: T, forKey key: String, zone: Server.Zone) {
+    init<T: Codable>(_ value: T, forKey key: String, zone: Zone) {
         let json: Data
         do { json = try JSONEncoder().encode(value) } catch { preconditionFailure("Cannot encode \(T.self): \(error)") }
         self.init(id: ID(T.self, forKey: key, zone: zone), json: json, tag: nil)
     }
 
     /// A row from the app that removes the value of `type` stored under `key` in `zone`.
-    init<T>(removing type: T.Type, forKey key: String, zone: Server.Zone) {
+    init<T>(removing type: T.Type, forKey key: String, zone: Zone) {
         self.init(id: ID(type, forKey: key, zone: zone), json: nil, tag: nil)
     }
 }
@@ -700,7 +700,7 @@ extension Database.Snapshot {
 extension Database.Snapshot.ID {
     /// The address of the value of `type` stored under `key` in `zone`, under its storage name, such as
     /// `DataStorage_Preferences`, which no query of `Preferences` reads.
-    init<T>(_ type: T.Type, forKey key: String, zone: Server.Zone) {
+    init<T>(_ type: T.Type, forKey key: String, zone: Zone) {
         self.init(type: String(storageOf: String(describing: type)), id: key, zone: zone)
     }
 }

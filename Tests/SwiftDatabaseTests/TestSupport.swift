@@ -7,9 +7,7 @@ import Versioning
 /// A server like `Local` whose values keep a tag, text such as `"01"`, as a syncing server's do, for tests of what the
 /// database does with what a server sends.
 struct Tagged: SyncableServer {
-    typealias Zone = String
     typealias Tag = String
-    static let defaultZone: String = "Default"
 }
 
 typealias TaggedDatabase = Database<Tagged>
@@ -66,7 +64,7 @@ extension Database {
         let patch = String(decoding: try JSONEncoder().encode(base.difference(from: ours ?? .null)), as: UTF8.self)
         try execute(
             #"INSERT OR REPLACE INTO "values" (id, value, patch, modified) VALUES (?, ?, ?, ?)"#,
-            [Snapshot.ID(type: type, id: try #require(base["id"]), zone: Server.defaultZone).text, ours?.description, patch, modified?.timeIntervalSince1970]
+            [Snapshot.ID(type: type, id: try #require(base["id"]), zone: Zone.default).text, ours?.description, patch, modified?.timeIntervalSince1970]
         )
     }
 
@@ -78,7 +76,7 @@ extension Database {
 
 /// A row from the server for the value of `type` whose id is `key`.
 func serverRow<Server: SyncableServer>(
-    _ key: String, type: String = "Note", json: Data, tag: Server.Tag?, zone: Server.Zone = Server.defaultZone
+    _ key: String, type: String = "Note", json: Data, tag: Server.Tag?, zone: Zone = Zone.default
 ) -> Database<Server>.Snapshot {
     Database<Server>.Snapshot(id: Database<Server>.Snapshot.ID(type: type, id: key, zone: zone), json: json, tag: tag)
 }
@@ -86,12 +84,12 @@ func serverRow<Server: SyncableServer>(
 /// A row from the server whose id is the JSON's `"id"`.
 func server<Server: SyncableServer>(_ text: String, type: String = "Note", tag: Server.Tag?, modified: Date? = nil) -> Database<Server>.Snapshot {
     let id = JSONRepresentation(text: text)?["id"] ?? .null
-    return Database<Server>.Snapshot(id: Database<Server>.Snapshot.ID(type: type, id: id, zone: Server.defaultZone), json: Data(text.utf8), tag: tag, modified: modified)
+    return Database<Server>.Snapshot(id: Database<Server>.Snapshot.ID(type: type, id: id, zone: Zone.default), json: Data(text.utf8), tag: tag, modified: modified)
 }
 
 /// A removal from the server of the value of `type` whose id is `key`.
 func removal<Server: SyncableServer>(_ key: String, type: String = "Note") -> Database<Server>.Snapshot {
-    Database<Server>.Snapshot(id: Database<Server>.Snapshot.ID(type: type, id: key, zone: Server.defaultZone), json: nil, tag: nil)
+    Database<Server>.Snapshot(id: Database<Server>.Snapshot.ID(type: type, id: key, zone: Zone.default), json: nil, tag: nil)
 }
 
 extension DatabaseError {

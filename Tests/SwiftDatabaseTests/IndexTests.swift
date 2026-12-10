@@ -45,7 +45,7 @@ struct IndexTests {
         where T.ID: Codable & Sendable {
         let name: String = String(describing: T.self)
         var arguments: [(any Sendable)?] = []
-        let condition: String = try database.condition(of: name, where: predicate, excluding: [], in: Local.defaultZone, arguments: &arguments)
+        let condition: String = try database.condition(of: name, where: predicate, excluding: [], in: Zone.default, arguments: &arguments)
         let order: [String] = sortBy.compactMap { $0.sql(on: #""values".value"#, schema: database.schemas[name]) } + ["id"]
         let sql: String = #"EXPLAIN QUERY PLAN SELECT id, value FROM "values" WHERE \#(condition) ORDER BY \#(order.joined(separator: ", ")) LIMIT 50"#
         return try database.text(sql, arguments).map { $0.last.flatMap(\.self) ?? "" }

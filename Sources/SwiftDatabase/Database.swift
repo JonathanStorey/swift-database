@@ -83,9 +83,9 @@ public final class Database<Server: SyncableServer>: Sendable {
     ///
     /// A file belongs to no server, so an app can open it with `Local` while it is built, then with a cloud server,
     /// and keep every value. A file another server synced is taken over as it opens: that server's tokens and tags
-    /// are dropped, every value waits to be sent, and values in a zone `server` cannot decode, such as one shared
-    /// from another account, are deleted. Values without a zone move to `server`'s `defaultZone` when its zone cannot
-    /// read `null`, as a `String` cannot.
+    /// are dropped, every value waits to be sent, and values in a zone shared from another account, one with an
+    /// `owner`, are deleted. Values without a zone, from a file written before zones were named, move to
+    /// `Zone.default`.
     ///
     /// Asset files live in `<file>.assets` beside it. A type with an `@Asset` below its top level throws, since no
     /// server can send it as a file.
@@ -277,9 +277,8 @@ extension Database {
 
 extension Database {
     /// The SQL condition, and its arguments, that match every value in `zone`.
-    static func condition(for zone: Server.Zone) -> (String, [(any Sendable)?]) {
-        let json = JSONRepresentation(identifier: zone)
-        return json == .null ? ("id -> '$.zone' IS NULL", []) : ("id -> '$.zone' = json(?)", [json.text])
+    static func condition(for zone: Zone) -> (String, [(any Sendable)?]) {
+        ("id -> '$.zone' = json(?)", [JSONRepresentation(identifier: zone).text])
     }
 
     /// Reports a problem with one value, in the form `{"id":"42","type":"Item"} message`.
@@ -297,7 +296,7 @@ extension Database {
     }
 
     /// Reports `error`, caught doing what `text` says, such as `@Records could not fetch Note`: a mistake in the app's
-    /// code, which fails the same way on every run, such as a type not registered, a zone of another type or a
+    /// code, which fails the same way on every run, such as a type not registered or a
     /// predicate SQLite cannot run, with `warn(_:)`, and anything else, such as a full disk or the network, with
     /// `log(_:)`, since what failed tries again or the next save throws it too.
     func log(_ error: any Swift.Error, _ text: String) {

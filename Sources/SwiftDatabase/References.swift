@@ -27,7 +27,7 @@ public struct References<Target: Identifiable>: RandomAccessCollection, Hashable
     /// references read from no property, as a key path's placeholder decodes them.
     private(set) var source: Relationship.Reference.Path?
     /// The zone of the value these references belong to, as the database stores it, or `nil` for a value made in code,
-    /// which a context finds where it inserted the value, else in the server's `defaultZone`.
+    /// which a context finds where it inserted the value, else in `Zone.default`.
     let zone: JSONRepresentation?
     /// The value these references belong to, as it was when its property was read, so that a context that has none of
     /// it, being new or deleted here or elsewhere, inserts it again with the first reference added to it.

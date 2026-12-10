@@ -1,45 +1,22 @@
 import Foundation
 public import Versioning
 
-/// The zone of a server without zones: its only value is `.default`, the server's `defaultZone`, and it is stored as
-/// absent.
-public enum DefaultZone: Hashable, Codable, Sendable {
-    case `default`
-
-    /// Reads `null`, the only way a default zone is written.
-    public init(from decoder: any Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        guard container.decodeNil() else {
-            throw DecodingError.dataCorruptedError(in: container, debugDescription: "A default zone is always null.")
-        }
-        self = .default
-    }
-
-    /// Writes `null`, so the database stores the zone as absent.
-    public func encode(to encoder: any Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encodeNil()
-    }
-}
-
 extension Database.Snapshot {
     /// The address of one stored value: its type's name, its `Identifiable.id` as JSON, and its zone.
     ///
-    /// The database stores it as JSON with sorted keys and no `null` fields, so a zone written as `null`, such as
-    /// `nil` or `DefaultZone.default`, is stored as absent, and a server may move from `DefaultZone` to an optional
-    /// zone without losing what is stored.
+    /// The database stores it as JSON with sorted keys and no `null` fields.
     public struct ID: Hashable, Codable, Sendable {
         /// The registered type's name, such as `"Note"`.
         public let type: String
         /// The value's `Identifiable.id`, as JSON.
         public let id: JSONRepresentation
         /// The value's zone.
-        public let zone: Server.Zone
+        public let zone: Zone
 
         /// The address of the value of `type` whose `Identifiable.id` is `id`, in `zone`.
         ///
         /// - Precondition: `id` encodes as JSON.
-        public init(type: String, id: some Hashable & Codable & Sendable, zone: Server.Zone) {
+        public init(type: String, id: some Hashable & Codable & Sendable, zone: Zone) {
             self.type = type
             self.id = JSONRepresentation(identifier: id)
             self.zone = zone
@@ -51,22 +28,8 @@ extension Database.Snapshot {
         /// ```swift
         /// if transaction.ids.contains(.init(Note.self, id: note.id)) { … }
         /// ```
-        public init<T: Identifiable>(_ type: T.Type, id: T.ID, zone: Server.Zone = Server.defaultZone) where T.ID: Codable & Sendable {
+        public init<T: Identifiable>(_ type: T.Type, id: T.ID, zone: Zone = .default) where T.ID: Codable & Sendable {
             self.init(type: String(describing: type), id: id, zone: zone)
-        }
-
-        /// Reads a missing `zone` as the zone written as `null`, such as `nil` or `DefaultZone.default`, since the
-        /// database stores that zone as absent. `JSONDecoder` hands a missing key's decoder `null`, and a zone that
-        /// cannot read it, such as a `String`, throws.
-        public init(from decoder: any Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            type = try container.decode(String.self, forKey: .type)
-            id = try container.decode(JSONRepresentation.self, forKey: .id)
-            zone = try Server.Zone(from: container.superDecoder(forKey: .zone))
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case type, id, zone
         }
     }
 }

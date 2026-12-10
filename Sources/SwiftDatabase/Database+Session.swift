@@ -68,8 +68,20 @@ extension Database {
         /// ```
         ///
         /// - Throws: `DatabaseError.table` with `SQLITE_MISUSE` when part of `filter` has no SQL form.
-        public func fetch(_ type: String, where filter: JSONFilter, in zone: Server.Zone) throws(Error) -> [Snapshot] {
+        public func fetch(_ type: String, where filter: JSONFilter, in zone: Zone) throws(Error) -> [Snapshot] {
             try open().rows(of: type, where: filter, in: zone)
+        }
+
+        /// The zone named `name` that `owner` shared with the user, as the server names accounts, such as a CloudKit
+        /// zone owned by another iCloud user. Only a server makes one: an app reads zones, never their owners.
+        ///
+        /// ```swift
+        /// let zone: Zone = session.zone(named: zoneID.zoneName, owner: zoneID.ownerName == CKCurrentUserDefaultName ? nil : zoneID.ownerName)
+        /// ```
+        ///
+        /// - Precondition: `name` is valid, as `Zone.isValid(_:)` checks.
+        public func zone(named name: String, owner: String?) -> Zone {
+            Zone(name, owner: owner)
         }
 
         /// Runs `body`, then applies every operation it made, in order, in one SQLite transaction, and returns each
@@ -138,11 +150,10 @@ extension Database {
     /// - Tokens another server saved mean its tags and synced values are its own, not this server's: they are dropped,
     ///   and every value becomes one that never synced, so this server sends them all. A removal that never reached
     ///   this server is dropped with them. `Local` saves no tokens, and its values already wait to be sent.
-    /// - After such a switch, values in a zone `Zone` cannot decode, such as one shared from another account, are
-    ///   deleted: they are that account's, and this server cannot reach them. Without one they are logged and kept, so
-    ///   an app version whose `Zone` decodes less never deletes values as it launches.
-    /// - Values without a zone move to `defaultZone` when `Zone` cannot read `null`, as a `String` cannot, keeping a
-    ///   value already there.
+    /// - After such a switch, values in a zone another account shared are deleted: they are that account's, and this
+    ///   server cannot reach them.
+    /// - Values written without a zone, by a version before every server shared `Zone`, move to `Zone.default`,
+    ///   keeping a value already there.
     func adopt() throws(Error) {
         let prefix: String = tokenName("")
         try write(by: serverAuthor) { (connection, ids) throws(Error) in
@@ -151,27 +162,16 @@ extension Database {
             if switched {
                 try connection.execute("DELETE FROM sync WHERE \(others)", [prefix])
                 try rebase(where: "1", [], in: connection, changing: &ids)
+                try delete(where: "json_type(id, '$.zone') = 'object'", [], in: connection, changing: &ids)
             }
-            for columns in try connection.execute(#"SELECT DISTINCT id -> '$.zone' FROM "values""#) {
-                if let zone = columns[0] as? String {
-                    guard (try? JSONDecoder().decode(Server.Zone.self, from: Data(zone.utf8))) == nil else { continue }
-                    guard switched else {
-                        log("values in zone \(zone) kept, \(Server.self) cannot name it")
-                        continue
-                    }
-                    log("values in zone \(zone) deleted, \(Server.self) cannot name it")
-                    try delete(where: "id -> '$.zone' = json(?)", [zone], in: connection, changing: &ids)
-                } else if (try? JSONRepresentation.null.decode(Server.Zone.self)) == nil {
-                    let defaultZone: JSONRepresentation = JSONRepresentation(identifier: Server.defaultZone)
-                    for columns in try connection.execute(#"SELECT id FROM "values" WHERE id -> '$.zone' IS NULL"#) {
-                        guard let key = columns[0] as? String, case .object(var object)? = JSONRepresentation(object: Data(key.utf8)) else { continue }
-                        object.append((key: "zone", value: defaultZone))
-                        // Leaves a value whose identifier is already in the default zone where it is, deleted below.
-                        try connection.execute(#"UPDATE OR IGNORE "values" SET id = ? WHERE id = ?"#, [JSONRepresentation.object(object).text, key])
-                    }
-                    try delete(where: "id -> '$.zone' IS NULL", [], in: connection, changing: &ids)
-                }
+            let defaultZone: JSONRepresentation = JSONRepresentation(identifier: Zone.default)
+            for columns in try connection.execute(#"SELECT id FROM "values" WHERE id -> '$.zone' IS NULL"#) {
+                guard let key = columns[0] as? String, case .object(var object)? = JSONRepresentation(object: Data(key.utf8)) else { continue }
+                object.append((key: "zone", value: defaultZone))
+                // Leaves a value whose identifier is already in the default zone where it is, deleted below.
+                try connection.execute(#"UPDATE OR IGNORE "values" SET id = ? WHERE id = ?"#, [JSONRepresentation.object(object).text, key])
             }
+            try delete(where: "id -> '$.zone' IS NULL", [], in: connection, changing: &ids)
         }
     }
 
@@ -516,12 +516,12 @@ extension Database.Session {
 
         /// Moves the base of every row in `zone` to nothing, as `rebase(id:)` does for one row, such as after the
         /// server lost the zone.
-        public mutating func rebase(zone: Server.Zone) {
+        public mutating func rebase(zone: Zone) {
             operations.append(.rebaseZone(zone))
         }
 
         /// Deletes every row in `zone`, pending or not, such as after the server removed the zone.
-        public mutating func delete(zone: Server.Zone) {
+        public mutating func delete(zone: Zone) {
             operations.append(.deleteZone(zone))
         }
 
@@ -560,8 +560,8 @@ extension Database.Session {
         case rebase(Database.Snapshot)
         case revert(Database.Snapshot.ID)
         case delete(Database.Snapshot.ID)
-        case rebaseZone(Server.Zone)
-        case deleteZone(Server.Zone)
+        case rebaseZone(Zone)
+        case deleteZone(Zone)
         case rebaseAll
         case deleteAll
         case failure(Server.Failure?, id: Database.Snapshot.ID)

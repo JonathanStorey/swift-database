@@ -196,12 +196,10 @@ As the file opens with a new server:
 - **Values `Local` saved wait to be sent**, since they never synced. The first sync fetches everything the server
   holds, then sends everything local. A value the server already holds merges with the local one on the way in, so it
   is not uploaded twice.
-- **Zones that encode as a plain string are kept**, such as `Local`'s `"work"`, when the new server's own zones encode
-  the same way. Values with no zone move to the server's `defaultZone` when its `Zone` cannot be `nil`, as `Local`'s
-  cannot. A server that names its own default zone `"Default"`, as `Local` does, keeps them in its default zone too.
+- **The user's own zones are kept**, since every server names zones with the same `Zone`. `Local`'s `"work"` is the
+  new server's `"work"`, and `Zone.default` is its default zone too.
 - **Another server's tags and tokens are dropped** when the file last synced with a different server. Every value then
-  waits to be sent again, and values in a zone the new server cannot name, such as one shared from another account,
-  are deleted.
+  waits to be sent again, and values in a zone shared from another account are deleted.
 
 > [!NOTE]
 > Values meet only by address. A note made on two devices while each was local, each with its own `UUID`, becomes two
@@ -213,13 +211,8 @@ server brings it back at the first fetch.
 
 ## Group values into zones
 
-Every value lives in a zone. The server's `Zone` type decides how an app names one:
-
-- **`DefaultZone`** means a server without zones. Its only case is `.default`, the server's default zone.
-- **Any other zone**, such as `Local`'s `String` or a struct holding a CloudKit zone and its owner, names its default
-  with the server's `static var defaultZone`. `Local`'s is `"Default"`.
-
-Every database call takes `in zone:`, and leaving it out means the default zone:
+Every value lives in a zone, a `Zone`, which is the same type for every server. An app names its own zones with a
+string, and leaving a zone out means `Zone.default`, the zone named `"Default"`:
 
 ```swift
 try database.transaction { $0.insert(note, in: "work") }
@@ -227,17 +220,21 @@ let work: Note? = try database.fetch(Note.self, id: note.id, in: "work")
 try database.transaction { $0.delete(zone: "work") }   // every value in it, as deletions that sync
 ```
 
-A context works in one zone at a time, its `zone`, which starts as the server's default. Setting it moves every read
-and every change, and keeps the drafts of every zone until `save()` or `rollback()`. `@Records(in:)` and
-`@DataStorage(_:in:)` read one zone whatever the context's is.
+A zone name follows CloudKit's rules, the strictest of the services: 1 to 255 ASCII characters, not starting with
+`_`. Names compare exactly, so `"Work"` and `"work"` are two zones. An invalid name is a mistake in the code and traps
+with a message. `Zone.isValid(_:)` checks a name the user typed first.
 
-Zones follow three rules:
+A zone shared from another account also has an `owner`. Only the server makes such a zone, as it fetches one, so the
+app reads it from the values it fetched or from the server's own type.
+
+Every `Context` call takes `in:` too, and one context keeps drafts in every zone until `save()` or `rollback()`.
+`@Records(in:)` and `@DataStorage(_:in:)` read the zone they name.
+
+Zones follow two rules:
 
 - **References never cross zones.** A reference lives in the zone of the value holding it, beside both of its values.
 - **Deleting a zone deletes its values**, as deletions that sync. Removing the zone itself from the service, or sharing
   it, is a method on the server's own type.
-- **A zone's encoding is permanent.** Each stored address holds the zone as JSON, so a `Zone` type that later encodes
-  differently orphans every value stored under the old text.
 
 ## Understand how changes merge
 
@@ -272,7 +269,7 @@ The database sorts what goes wrong by who can fix it:
 | What went wrong | What happens |
 |---|---|
 | A mistake that would lose data, such as inserting a type not registered | Stops the app with a precondition failure, at the line that made it. |
-| A mistake the app survives, such as a predicate SQLite cannot run in `@Records`, a zone of another type, or an `@Asset` set to a URL that is not a file | An Xcode runtime warning in a debug build, purple in the issue navigator, as SwiftUI reports its own misuse. The view shows no values or the default. |
+| A mistake the app survives, such as a predicate SQLite cannot run in `@Records` or an `@Asset` set to a URL that is not a file | An Xcode runtime warning in a debug build, purple in the issue navigator, as SwiftUI reports its own misuse. The view shows no values or the default. |
 | A value this version cannot read, such as after a property's type changed | A runtime warning in a debug build, since it means a change older or newer versions cannot take. The value reads as missing, and the keys it cannot read are kept as they were. |
 | Something outside the code, such as a full disk or no network | Logged. The next save, or the next sync, throws it or tries again. |
 

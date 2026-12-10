@@ -5,9 +5,9 @@ public import SwiftUI
 import Foundation
 #endif
 
-/// A context `@Records` and `@Referenced` read and change without knowing its server: `@Records` gives each zone as
-/// `any Sendable`, `nil` for the server's `defaultZone` or a zone the context checks is its server's, and `@Referenced`
-/// gives a property's ``References``, which keep the value they belong to and the zone it was fetched from.
+/// A context `@Records` and `@Referenced` read and change without knowing its server: `@Records` gives each zone,
+/// `nil` for `Zone.default`, and `@Referenced` gives a property's ``References``, which keep the value they belong to
+/// and the zone it was fetched from.
 ///
 /// Its reads observe nothing. Each gives what it depends on as a ``Stamp``, which a view observes, all of it or the
 /// list's part, with `isCurrent(_:observing:)`.
@@ -15,14 +15,14 @@ import Foundation
     /// The first `limit` values of `type` in `zone` that `predicate` accepts, sorted by `sortBy`, and how many it
     /// accepts in all, as `fetch` and `count` give them.
     func fetch<T: Codable & Identifiable>(
-        _ type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], limit: Int?, zone: (any Sendable)?
+        _ type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], limit: Int?, zone: Zone?
     ) throws(DatabaseError) -> Observed<T> where T.ID: Codable & Sendable
     /// The value of `type` with `id` in `zone` as `Context.fetch(_:id:)` reads it, and what it depends on, or `nil` when
     /// there is none.
-    func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, zone: (any Sendable)?) throws(DatabaseError) -> (value: T, stamp: Stamp)?
+    func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, zone: Zone?) throws(DatabaseError) -> (value: T, stamp: Stamp)?
     where T.ID: Codable & Sendable
-    func insert<T: Codable & Identifiable>(_ value: T, zone: (any Sendable)?) throws(DatabaseError) where T.ID: Codable & Sendable
-    func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, zone: (any Sendable)?) throws(DatabaseError) where T.ID: Codable & Sendable
+    func insert<T: Codable & Identifiable>(_ value: T, zone: Zone?) throws(DatabaseError) where T.ID: Codable & Sendable
+    func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, zone: Zone?) throws(DatabaseError) where T.ID: Codable & Sendable
     /// As `Context.fetch(_:)` reads `references`: afresh, drafts included.
     func fetch<Target: Codable & Identifiable>(_ references: References<Target>) throws(DatabaseError) -> Observed<Target>
     where Target.ID: Codable & Sendable
@@ -34,11 +34,11 @@ import Foundation
     where Target.ID: Codable & Sendable
     /// The value stored under `key` in `zone`, or `defaultValue`, as `Context.fetch(forKey:default:)` reads it,
     /// observing it, since it is one value.
-    func fetch<T: Codable>(forKey key: String, default defaultValue: T, zone: (any Sendable)?) throws(DatabaseError) -> T
+    func fetch<T: Codable>(forKey key: String, default defaultValue: T, zone: Zone?) throws(DatabaseError) -> T
     /// Saves `value` under `key` in `zone` at once, as `Batch.insert(_:forKey:in:)` does, telling each view reading it.
-    func insert<T: Codable>(_ value: T, forKey key: String, zone: (any Sendable)?) throws(DatabaseError)
+    func insert<T: Codable>(_ value: T, forKey key: String, zone: Zone?) throws(DatabaseError)
     /// The zone of the value `references` belong to, as `zone:` takes it.
-    func zone<Target: Identifiable>(of references: References<Target>) throws(DatabaseError) -> any Sendable
+    func zone<Target: Identifiable>(of references: References<Target>) throws(DatabaseError) -> Zone
     /// Whether nothing `stamp` names changed since it was read, observing each part for the view reading it when
     /// `observing`.
     func isCurrent(_ stamp: Stamp, observing: Bool) -> Bool
@@ -81,7 +81,7 @@ struct Observed<Value> {
     /// the list's dependencies hold, or else `fetch`'s afresh. The view observes the list, and each value too with
     /// `observingValues`, which a list leaving its values to its rows does without.
     func read(
-        from context: any RecordsContext, for key: AnyHashable, zone: (any Sendable)?, observingValues: Bool,
+        from context: any RecordsContext, for key: AnyHashable, zone: Zone?, observingValues: Bool,
         fetch: (any RecordsContext) throws(DatabaseError) -> Observed<Value>
     ) throws(DatabaseError) -> Observed<Value> {
         if self.context === context, self.key == key, var observed, context.isCurrent(observed.stamp, observing: true) {
@@ -142,8 +142,8 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
     private let predicate: Predicate<Value>?
     private let sortBy: [SortDescriptor<Value>]
     private let batchSize: Int?
-    /// The zone the values are in, or `nil` for the server's `defaultZone`.
-    private let zone: (any Sendable)?
+    /// The zone the values are in, or `nil` for `Zone.default`.
+    private let zone: Zone?
 
     /// The values loaded, observing each.
     public var wrappedValue: [Value] {
@@ -163,7 +163,7 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
                           last: last, key: made, observingValues: observingValues) { batches.wrappedValue = $0 }
     }
 
-    /// The values of `Value` in the server's `defaultZone` that `predicate` accepts, sorted by `sortBy`, loaded
+    /// The values of `Value` in `Zone.default` that `predicate` accepts, sorted by `sortBy`, loaded
     /// `batchSize` at a time, or all at once without a batch size, as `Context.fetch(_:where:sortBy:offset:limit:in:)`
     /// reads them.
     public init(where predicate: Predicate<Value>? = nil, sortBy: [SortDescriptor<Value>] = [], batchSize: Int? = nil) {
@@ -175,15 +175,11 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
 
     /// The values of `Value` in `zone`, such as a shared zone, as `init(where:sortBy:batchSize:)` reads the default
     /// zone's.
-    ///
-    /// `zone` must be the server's `Zone` type, which only the context knows, so a zone of another type shows no
-    /// values and is an Xcode runtime warning.
-    public init<Zone: Hashable & Codable & Sendable>(where predicate: Predicate<Value>? = nil, sortBy: [SortDescriptor<Value>] = [], batchSize: Int? = nil, in zone: Zone) {
+    public init(where predicate: Predicate<Value>? = nil, sortBy: [SortDescriptor<Value>] = [], batchSize: Int? = nil, in zone: Zone) {
         self.predicate = predicate
         self.sortBy = sortBy
         self.batchSize = batchSize
-        // Boxed as itself, so a zone that is itself `nil`, such as `String?.none`, stays that zone, not the default.
-        self.zone = .some(zone as any Sendable)
+        self.zone = zone
     }
 }
 
@@ -231,8 +227,8 @@ extension Records {
         /// The context the values came from and each change goes to, or `nil` when no `database` modifier put one in
         /// the environment, as in a preview without one.
         private let context: (any RecordsContext)?
-        /// The zone the values are in, or `nil` for the server's `defaultZone`.
-        private let zone: (any Sendable)?
+        /// The zone the values are in, or `nil` for `Zone.default`.
+        private let zone: Zone?
         /// Asks the view to load this many batches.
         private let load: @MainActor (Int) -> Void
 
@@ -242,7 +238,7 @@ extension Records {
         /// SQLite cannot run, shows no values and is an Xcode runtime warning, as SwiftData's `@Query` does, and without a context there
         /// are none.
         @MainActor init(
-            where predicate: Predicate<Value>?, sortBy: [SortDescriptor<Value>], batchSize: Int?, zone: (any Sendable)?, batches: Int,
+            where predicate: Predicate<Value>?, sortBy: [SortDescriptor<Value>], batchSize: Int?, zone: Zone?, batches: Int,
             context: (any RecordsContext)?, last: LastRead<Value>, key: AnyHashable, observingValues: Bool,
             load: @escaping @MainActor (Int) -> Void
         ) {
@@ -278,7 +274,7 @@ extension Records {
             nonisolated(unsafe) var value: Value = observed.values[position]
             guard let context else { return value }
             nonisolated(unsafe) let stamp: Stamp = observed.stamps[position]
-            let zone: (any Sendable)? = zone
+            let zone: Zone? = zone
             MainActor.assumeIsolated {
                 if let fresh: Value = context.current(value, stamp: stamp, zone: zone) { value = fresh }
             }

@@ -7,8 +7,6 @@ import Versioning
 
 /// A server that tags each value with its record's version and when it last synced, as a type of its own.
 private struct VersionedServer: SyncableServer {
-    typealias Zone = String
-    static let defaultZone: String = "Default"
     typealias Token = Int
 
     struct Tag: Codable, Hashable, Sendable {
@@ -36,12 +34,12 @@ struct TagTests {
 
     /// The server's snapshot of `note`, titled `title`, as it fetched or accepted it with `tag`.
     private func fetched(_ title: String, tag: VersionedServer.Tag?) -> Snapshot {
-        Snapshot(id: Snapshot.ID(Note.self, id: note.id, zone: VersionedServer.defaultZone), json: Data(#"{"id":"1","title":"\#(title)"}"#.utf8), tag: tag)
+        Snapshot(id: Snapshot.ID(Note.self, id: note.id, zone: Zone.default), json: Data(#"{"id":"1","title":"\#(title)"}"#.utf8), tag: tag)
     }
 
     @Test func aTagIsStoredAsJSONAndHandedBackAsTheServersType() throws {
         try session.transaction { $0.merge(snapshot: fetched("A", tag: first)) }
-        let id = Snapshot.ID(Note.self, id: note.id, zone: VersionedServer.defaultZone)
+        let id = Snapshot.ID(Note.self, id: note.id, zone: Zone.default)
         #expect(try session.fetch(id: id)?.tag == first)
         #expect(try database.text(#"SELECT json_extract(CAST(tag AS TEXT), '$.version', '$.synced') FROM "values""#) == [["[1,-978306200]"]], "JSON, in whatever key order the encoder chose.")
         try database.transaction { $0.insert(Note(id: "1", title: "B")) }
@@ -51,7 +49,7 @@ struct TagTests {
     @Test func aTagThatNoLongerDecodesReadsAsNone() throws {
         try session.transaction { $0.merge(snapshot: fetched("A", tag: first)) }
         try database.execute(#"UPDATE "values" SET tag = X'01'"#)
-        let id = Snapshot.ID(Note.self, id: note.id, zone: VersionedServer.defaultZone)
+        let id = Snapshot.ID(Note.self, id: note.id, zone: Zone.default)
         let stored = try #require(try session.fetch(id: id))
         #expect(stored.tag == nil)
         #expect(stored.json != nil, "The value itself still reads.")
