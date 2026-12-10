@@ -51,7 +51,10 @@ let package = Package(
                 "SwiftDatabaseMacros",
                 .product(name: "Versioning", package: "swift-versioning"),
             ],
-            swiftSettings: swiftSettings
+            swiftSettings: swiftSettings,
+            // The module map's `link "sqlite3"` autolinks for SwiftPM, but an Xcode app target drops it, so link
+            // SQLite by name as well.
+            linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         .macro(
             name: "SwiftDatabaseMacros",
