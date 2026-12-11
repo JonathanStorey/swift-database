@@ -689,12 +689,80 @@ one does closes that gap in tests.
 
 ## Testing a server
 
-- Start with `try database.validate()`, as [Validating the round trip](#validating-the-round-trip) describes.
-- Open with `file: nil` for an in-memory database.
-- Two databases with one fake server that keeps its records in memory are two devices. The package's own
-  `CloudTests` work this way.
+The `SwiftDatabaseTesting` library plays every way an app's data moves between devices against your server, so a
+server is tested the same way as every other. Add it to your test target, conform your fake service to `SyncHarness`,
+and run each `SyncScenario`:
+
+```swift
+import SwiftDatabaseTesting
+import Testing
+
+extension MyCloud: SyncHarness {
+    /// A new device's server, which syncs with this fake service.
+    func makeServer() throws -> MyServer { MyServer(service: self) }
+
+    static func supports(_ fault: SyncFault) -> Bool {
+        switch fault {
+        case .offline, .account, .purge: true
+        default: false
+        }
+    }
+
+    func apply(_ fault: SyncFault, to device: MyServer) async throws {
+        switch fault {
+        case .offline(let isOffline): device.isOffline = isOffline
+        case .account(let account): device.account = account
+        case .purge: purgeEverything()
+        default: break
+        }
+    }
+}
+
+@Test(arguments: SyncScenarios<MyCloud>.supported)
+func syncs(_ scenario: SyncScenario) async throws {
+    try await SyncScenarios(MyCloud(), types: [Note.self, Tag.self]).run(scenario)
+}
+```
+
+Each scenario opens two databases in memory, A and B, whose servers `makeServer()` makes, works in a zone named for
+the scenario, then checks what each device holds and that neither has anything left to send. A failure names each
+problem, such as `B's Note "1" is titled "Hello", expected "Edited"`.
+
+| Scenarios | What they check |
+| --- | --- |
+| `insert`, `edit`, `delete`, `bulk` | A's changes reach B, three hundred at once included. |
+| `editsToDifferentKeys`, `laterEditWins` | Both devices edit one value and end with the same merge, the later edit winning on the same property whichever device syncs first, so the server must carry `Snapshot.modified`. |
+| `editAgainstDelete` | One device deletes what the other edits, and both end the same. |
+| `deleteZone` | Deleting a zone's values on A deletes them on B. |
+| `asset` | An `@Asset` file reaches B with its bytes, and so does its replacement. |
+| `addReference`, `removeReference`, `deleteFollowsRule` | References and the deletes their rules make reach B. |
+| `redelivery` | Every change sent again, as after an expired token, changes nothing. |
+| `offlineEdits` | Edits made while a sync fails go up once it works. |
+| `accountSwitch`, `signOut` | A device holds only its account's values, and keeps what it made while signed out. |
+| `purge`, `encryptedDataReset` | The user deleting everything deletes it on every device, and a service losing it gets it back from the devices. |
+| `refusal` | A value refused for good keeps its `failure`, is not sent again until it changes, then syncs. |
+| `roundTrip`, `roundTripThroughSync` | Samples of your `types` come back from `encode` and `decode`, then from B after a sync, as the app wrote them. |
+
+A scenario needs the faults its `faults` lists, and `supported` leaves out each one whose faults your harness cannot
+bring about, so start with none and add them as your fake grows. The round trips save samples only in the user's own
+zones, since a zone another account shared exists only on its owner's server.
+
+The library's `TestServer` is a server whose service lives in memory and plays every scenario. Use it to test an
+app's sync without a service, or read it as a model of a server: it keeps a version for each record, accepts a save
+only with the current version, and handles each fault as a real service reports it.
+
+```swift
+let cloud = TestServer.Cloud()
+let phone = try Database(for: Note.self, server: cloud.makeServer(), file: nil)
+let mac = try Database(for: Note.self, server: cloud.makeServer(), file: nil)
+```
+
+Beyond the scenarios:
+
 - Test a switch: fill a file with `LocalDatabase`, then open the same file with your server and sync.
 - Test a fetch that throws partway, then sync again, and check that it resumed from the last saved token.
+- Test against the live service too. A fake proves the server handles each case, and only the service proves the fake
+  behaves like it.
 
 ## Checklist
 
@@ -707,7 +775,7 @@ one does closes that gap in tests.
 - [ ] A server that reshapes snapshots gives them back with the same id and JSON.
 - [ ] `fetchChanges` and `sendChanges` convert only through `encode` and `decode`, and `encode` keeps only what the
       service keeps.
-- [ ] `database.validate()` passes in a test.
+- [ ] `database.validate()` passes in a test, and so does every `SyncScenario` your harness supports.
 - [ ] Saves go parents first and removals children first, where the service needs an order.
 - [ ] `x-reference` properties never become server fields.
 - [ ] References sync flattened, or folded with each one's id and JSON kept, so they round-trip exactly.

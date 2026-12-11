@@ -178,6 +178,12 @@ extension Database {
             changes.append(.zone(zone))
         }
 
+        /// Inserts `snapshot` as the app writes a value, or deletes its value when it has no JSON, such as a sample
+        /// `samples()` made.
+        package mutating func insert(snapshot: Snapshot) {
+            changes.append(.row(snapshot))
+        }
+
         /// Stores `value` under `key` in `zone`, replacing what was stored there, as `UserDefaults.set(_:forKey:)`
         /// does and `@DataStorage` writes, apart from every value of its type a query reads.
         ///

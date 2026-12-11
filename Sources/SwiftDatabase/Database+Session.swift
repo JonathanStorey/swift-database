@@ -258,7 +258,7 @@ extension Database {
         if let schema = olderSchemas[row.id.type] {
             incompatible = schema.incompatibleKeys(in: theirs)
             if !incompatible.isEmpty { warn("\(row.id.text) kept \(incompatible.sorted()) as the server sent them, since \(row.id.type) here cannot read what another version wrote there") }
-        } else {
+        } else if row.id.type != Connection.referenceType {
             log("unregistered item saved", for: row.id)
         }
 
@@ -308,7 +308,7 @@ extension Database {
 
     /// Every change the server has not confirmed, as it is sent: a row with the JSON of each pending value, and
     /// one without JSON for each local removal, with its stored tag.
-    func pending() throws(Error) -> [Snapshot] {
+    package func pending() throws(Error) -> [Snapshot] {
         try rows(where: "base IS NOT NULL")
     }
 
@@ -331,7 +331,7 @@ extension Database {
     }
 
     /// The stored row for `id`, or `nil` when there is none.
-    func fetch(id: Snapshot.ID) throws(Error) -> Snapshot? {
+    package func fetch(id: Snapshot.ID) throws(Error) -> Snapshot? {
         try rows(where: Self.condition(for: id)).first
     }
 

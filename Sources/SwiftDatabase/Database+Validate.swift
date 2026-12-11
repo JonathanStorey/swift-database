@@ -31,7 +31,7 @@ extension Database {
     /// too, so each one is a value the app could write, and its JSON is what the app writes for it. Each reference that
     /// starts from a type then joins that type's first sample to the first sample of its target, or the first three
     /// when it holds many, as the app would.
-    func samples() throws(Error) -> (snapshots: [Snapshot], lines: [String]) {
+    package func samples() throws(Error) -> (snapshots: [Snapshot], lines: [String]) {
         // The JSON the app writes for `json` decoded as `type`, with the value's id, or `nil` when `type` cannot
         // decode it or has no id that encodes.
         func written<T: Codable>(_ type: T.Type, _ json: JSONRepresentation) -> (json: JSONRepresentation, id: JSONRepresentation)? {
@@ -114,6 +114,16 @@ extension Database {
     /// named for its bytes. A snapshot that does not come back, and one that comes back but was never sent, each have a
     /// line too.
     func disagreements(_ entities: [Server.Entity], against snapshots: [Snapshot], through server: Server) -> [String] {
+        let received: [Snapshot]
+        do { received = try server.decode(entities, using: serverSchemas) } catch {
+            return ["decode(_:using:) threw \(error)"]
+        }
+        return disagreements(received, against: snapshots)
+    }
+
+    /// Every way `received` differs from `snapshots`, one line each, as `disagreements(_:against:through:)` compares
+    /// them once the server decoded its entities, such as to compare what another device saved after a sync.
+    package func disagreements(_ received: [Snapshot], against snapshots: [Snapshot]) -> [String] {
         // The JSON the app reads from `json` as `type`, as the comparison sees it.
         func read<T: Codable>(_ type: T.Type, _ json: Data, schema: JSONSchema?, assets: Set<String>) throws -> JSONRepresentation {
             let value: T = try JSONDecoder().decode(type, from: json, defaults: Self.defaults)
@@ -127,10 +137,6 @@ extension Database {
             })
         }
 
-        let received: [Snapshot]
-        do { received = try server.decode(entities, using: serverSchemas) } catch {
-            return ["decode(_:using:) threw \(error)"]
-        }
         var lines: [String] = []
         var back: [Snapshot.ID: Snapshot] = [:]
         for snapshot in received { back[snapshot.id] = snapshot }

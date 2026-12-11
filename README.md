@@ -33,6 +33,10 @@ back. Queries take `#Predicate` and `SortDescriptor`. `@Records` fills a list as
 `import SwiftDatabase` is the only import an app needs. It re-exports Versioning, home of `Mergeable`,
 `JSONDefaultable` and the JSON types the API is built on.
 
+A test target can add `.product(name: "SwiftDatabaseTesting", package: "swift-database")` for `TestServer`, an
+in-memory cloud for two-device tests, and the sync scenarios every server should pass, as
+[Building a server](Documentation/Servers.md#testing-a-server) describes.
+
 ## Quick start
 
 ```swift
@@ -93,7 +97,7 @@ switcher.
 | [How changes merge](Documentation/Merging.md) | Server and draft three-way merges, what each kind of property does by default, and `Mergeable`. |
 | [Working with a context](Documentation/Context.md) | Editing, saving, queries, deletes, undo, autosave, following changes, and writing from the background. |
 | [Building views](Documentation/SwiftUI.md) | `@Records`, `@Record`, `@Referenced` and `@DataStorage`, editors with Cancel, detail views, previews, and how views stay current. |
-| [Building a server](Documentation/Servers.md) | The `SyncableServer` protocol, the session, tokens, zones, references, validating the round trip, and what needs special care. |
+| [Building a server](Documentation/Servers.md) | The `SyncableServer` protocol, the session, tokens, zones, references, validating the round trip, testing with `SwiftDatabaseTesting`, and what needs special care. |
 
 ## Concepts
 

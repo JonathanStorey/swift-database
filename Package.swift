@@ -31,6 +31,8 @@ let package = Package(
     ],
     products: [
         .library(name: "SwiftDatabase", targets: ["SwiftDatabase"]),
+        // Sync scenarios any server can run from its tests, and an in-memory server that passes them.
+        .library(name: "SwiftDatabaseTesting", targets: ["SwiftDatabaseTesting"]),
     ],
     dependencies: [
         // Main until the Context is complete, then the next tag.
@@ -55,6 +57,11 @@ let package = Package(
             swiftSettings: swiftSettings,
             // The module map's `link "sqlite3"` autolinks for SwiftPM, but an Xcode app target can drop it.
             linkerSettings: [.linkedLibrary("sqlite3")]
+        ),
+        .target(
+            name: "SwiftDatabaseTesting",
+            dependencies: ["SwiftDatabase"],
+            swiftSettings: swiftSettings
         ),
         .macro(
             name: "SwiftDatabaseMacros",
@@ -81,6 +88,7 @@ let package = Package(
             name: "SwiftDatabaseTests",
             dependencies: [
                 "SwiftDatabase",
+                "SwiftDatabaseTesting",
                 "CSQLite",
                 .product(name: "Versioning", package: "swift-versioning"),
             ],
