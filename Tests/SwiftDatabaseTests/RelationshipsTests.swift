@@ -263,12 +263,12 @@ struct RelationshipsTests {
     @Test func aSingleValueIsSetAndRemovedThroughAContext() throws {
         let context = try context()
         let book = Book(id: "b1")
-        #expect(try book.$shelf.set(Shelf(id: "s1"), using: context))
-        #expect(try !book.$shelf.set(Shelf(id: "s1"), using: context), "Held already.")
+        #expect(try book.$shelf.insert(Shelf(id: "s1"), using: context))
+        #expect(try !book.$shelf.insert(Shelf(id: "s1"), using: context), "Held already.")
         #expect(try context.fetch(book.$shelf)?.id == "s1")
         #expect(try context.fetch(Shelf(id: "s1").$books).map(\.id) == ["b1"], "The other side reads it.")
 
-        #expect(try book.$shelf.set(Shelf(id: "s2"), using: context))
+        #expect(try book.$shelf.insert(Shelf(id: "s2"), using: context))
         #expect(try context.fetch(book.$shelf)?.id == "s2", "Setting another replaces it.")
         #expect(try context.fetch(Shelf(id: "s1").$books).isEmpty)
 
@@ -311,9 +311,9 @@ struct RelationshipsTests {
     @Test func pointingADeleteOrphansValueElsewhereLetsGoOfTheOldOne() throws {
         let context = try context()
         let book = Book(id: "b1")
-        try book.$cover.set(Cover(id: "c1"), using: context)
+        try book.$cover.insert(Cover(id: "c1"), using: context)
         try context.save()
-        try book.$cover.set(Cover(id: "c2"), using: context)
+        try book.$cover.insert(Cover(id: "c2"), using: context)
         try context.save()
         #expect(try context.fetch(Cover.self, id: "c1") == nil, "Nothing holds it.")
         #expect(try context.fetch(\Book.$cover, of: "b1")?.id == "c2")
@@ -391,7 +391,7 @@ struct RelationshipsTests {
     @Test func aViewHandedTheModelsRelationshipReadsItLiveAndBindsIt() throws {
         let context = try context()
         let book = Book(id: "b1")
-        try book.$shelf.set(Shelf(id: "s1"), using: context)
+        try book.$shelf.insert(Shelf(id: "s1"), using: context)
 
         let seen = Seen()
         _ = ImageRenderer(content: BookShelf(book: book, seen: seen).databaseContext(context)).cgImage

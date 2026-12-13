@@ -41,10 +41,10 @@ public macro Relationship<Root>(from inverse: PartialKeyPath<Root>) =
 ///
 /// ```swift
 /// note.$folder.id              // the folder's id, as the note was fetched
-/// try note.$folder.set(folder, using: context)
+/// try note.$folder.insert(folder, using: context)
 ///
 /// // in a view holding `@Relationship var folder: Folder?`, set from `note.$folder`
-/// $folder.set(other)           // through the context in the environment
+/// $folder.insert(other)           // through the context in the environment
 /// Picker("Folder", selection: $folder.binding) { … }
 /// ```
 ///
@@ -136,29 +136,29 @@ extension Related {
     /// no context or it refuses, which is a runtime warning. A value the context has none of is inserted with it. The
     /// value let go of follows the rule, as `remove()` describes.
     @MainActor @discardableResult
-    public func set(_ value: Target) -> Bool {
+    public func insert(_ value: Target) -> Bool {
         #if canImport(SwiftUI)
         guard let context else {
-            Database<Local>.warn("Related.set(_:) has no context. Give the view a database modifier, or use set(_:using:).")
+            Database<Local>.warn("Related.insert(_:) has no context. Give the view a database modifier, or use insert(_:using:).")
             return false
         }
-        do throws(DatabaseError) { return try set(value, through: context) } catch {
-            context.log(error, "Related could not set \(references.source?.name ?? "?") to \(Target.self) \(value.id)")
+        do throws(DatabaseError) { return try insert(value, through: context) } catch {
+            context.log(error, "Related could not insert into \(references.source?.name ?? "?") \(Target.self) \(value.id)")
             return false
         }
         #else
-        Database<Local>.warn("Related.set(_:) has no context outside a view. Use set(_:using:).")
+        Database<Local>.warn("Related.insert(_:) has no context outside a view. Use insert(_:using:).")
         return false
         #endif
     }
 
-    /// Points the property at `value` through `context`, as `set(_:)` does, wherever it is held, and returns whether
+    /// Points the property at `value` through `context`, as `insert(_:)` does, wherever it is held, and returns whether
     /// it changed.
     ///
     /// - Throws: `DatabaseError.schema` when this relationship belongs to no value's property.
     @MainActor @discardableResult
-    public func set<Server>(_ value: Target, using context: Database<Server>.Context) throws(DatabaseError) -> Bool {
-        try set(value, through: context)
+    public func insert<Server>(_ value: Target, using context: Database<Server>.Context) throws(DatabaseError) -> Bool {
+        try insert(value, through: context)
     }
 
     /// Removes the property's reference, through the context in the view's environment, and returns whether there was
@@ -190,7 +190,7 @@ extension Related {
     }
 
     /// Points the property at `value` through `context`, unless it holds it already.
-    @MainActor private func set(_ value: Target, through context: any RecordsContext) throws(DatabaseError) -> Bool {
+    @MainActor private func insert(_ value: Target, through context: any RecordsContext) throws(DatabaseError) -> Bool {
         guard try context.fetch(references).values.last?.id != value.id else { return false }
         // A side holding one value lets go of the one it held when it is given another.
         try context.apply(CollectionDifference([.insert(offset: 0, element: value, associatedWith: nil)])!, to: references)
@@ -241,7 +241,7 @@ extension Related: DynamicProperty {
     }
 
     /// A binding to the value, as a `Picker`'s selection or a detail view's: setting a value with the same id drafts
-    /// the edit of the value itself, one with another id points the property at it, as `set(_:)` does, and `nil`
+    /// the edit of the value itself, one with another id points the property at it, as `insert(_:)` does, and `nil`
     /// removes the reference, as `remove()` does. Each goes through the context in the environment, and without one
     /// changes nothing, which is a runtime warning.
     ///
@@ -258,7 +258,7 @@ extension Related: DynamicProperty {
                 return
             }
             guard newValue.id == wrappedValue?.id else {
-                set(newValue)
+                insert(newValue)
                 return
             }
             guard let context else {

@@ -237,8 +237,8 @@ struct BookShelf: View {
 - `$shelf` is a `Related<Shelf>`, the singular `Relationships`. It is named `Related` because `Relationship` is the
   namespace of `Relationship.DeleteRule`. It carries `id: Shelf.ID?` (the stored id, readable anywhere),
   `deleteRule`, `inverse` and `isLive`.
-- `$shelf.set(_:)` points the book at another shelf, replacing the reference, and `$shelf.remove()` drops it. Both
-  use the environment's context, warn without one, and return whether they changed anything. `set(_:using:)` and
+- `$shelf.insert(_:)` points the book at another shelf, replacing the reference, and `$shelf.remove()` drops it. Both
+  use the environment's context, warn without one, and return whether they changed anything. `insert(_:using:)` and
   `remove(using:)` take a context and work anywhere. The shelf let go of follows the rule, as for the plural.
 - `$shelf.binding` is a `Binding<Shelf?>` for a `Picker` or a detail view. Setting a value with the same id drafts an
   edit of the shelf itself, another id points the book at it, and `nil` removes the reference. It never deletes.
