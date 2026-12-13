@@ -264,7 +264,7 @@ extension Relationships: DynamicProperty {
     /// The values `update()` read, observing, for the body reading them, which values there are and the values at
     /// `positions`, or every value for `nil`, so the view refreshes when a reference of the property, or one of those
     /// values, changes. None without a context.
-    private func loaded(observing positions: Range<Int>?) -> [Target] {
+    fileprivate func loaded(observing positions: Range<Int>?) -> [Target] {
         guard let context, references.source != nil else { return [] }
         let last: LastRead<Target> = last
         // Views read it on the main actor, which a collection's requirements cannot say.
@@ -278,6 +278,66 @@ extension Relationships: DynamicProperty {
             values = observed.values
         }
         return values
+    }
+
+    /// A binding to `value`, found again by its id each time it is read, which drafts each edit of the value itself
+    /// through the context in the environment, in the zone of the value the references belong to. Once the property
+    /// no longer holds it, reading gives the value last seen. An edit changing the id changes nothing, which is a
+    /// runtime warning: which values the property holds changes through `insert(_:)` and `remove(_:)`.
+    @MainActor fileprivate func binding(to value: Target) -> Binding<Target> {
+        let id: Target.ID = value.id
+        return Binding(get: { @MainActor in
+            // Found by id, since another value added or removed moves it.
+            guard let position: Int = last.observed?.values.firstIndex(where: { $0.id == id }) else { return value }
+            return loaded(observing: position..<position + 1)[position]
+        }, set: { @MainActor (newValue: Target) in
+            guard newValue.id == id else {
+                return Database<Local>.warn("A Relationships binding cannot change \(Target.self) \(id) into \(newValue.id). Use insert(_:) and remove(_:).")
+            }
+            guard let context else {
+                return Database<Local>.warn("A Relationships binding has no context. Give the view a database modifier.")
+            }
+            do throws(DatabaseError) { try context.insert(newValue, zone: context.zone(of: references)) } catch {
+                context.log(error, "Relationships could not edit \(Target.self) \(id)")
+            }
+        })
+    }
+}
+
+extension ForEach where Content: View {
+    /// A view for each value of a `@Relationships` property, given a binding that edits the value itself as a draft,
+    /// as SwiftUI's own `ForEach` does for a `Binding` to a collection, but finding each value by its id rather than
+    /// its position.
+    ///
+    /// ```swift
+    /// ForEach($tags) { $tag in TextField("Name", text: $tag.name) }
+    /// ```
+    ///
+    /// Each row reads its value through its binding, so an edit refreshes that row alone, not the list. An edit that
+    /// changes the id changes nothing, which is a runtime warning.
+    @MainActor public init<Target>(_ relationships: Relationships<Target>, @ViewBuilder content: @escaping (Binding<Target>) -> Content)
+    where Data == [Target.ID], ID == Target.ID {
+        // Observes which values there are, not each value: each row's binding observes its own.
+        let values: [Target] = relationships.loaded(observing: 0..<0)
+        let byID: [Target.ID: Target] = Dictionary(values.map { ($0.id, $0) }) { first, _ in first }
+        self.init(values.map(\.id), id: \.self) { id in
+            // Every id laid out is one of `values`.
+            content(relationships.binding(to: byID[id]!))
+        }
+    }
+}
+
+extension List where SelectionValue == Never {
+    /// A list of a row for each value of a `@Relationships` property, given a binding that edits the value itself as a
+    /// draft, as the matching `ForEach` initializer does.
+    ///
+    /// ```swift
+    /// List($tags) { $tag in TextField("Name", text: $tag.name) }
+    /// ```
+    @MainActor public init<Target, RowContent: View>(
+        _ relationships: Relationships<Target>, @ViewBuilder rowContent: @escaping (Binding<Target>) -> RowContent
+    ) where Content == ForEach<[Target.ID], Target.ID, RowContent> {
+        self.init { ForEach(relationships, content: rowContent) }
     }
 }
 #endif
