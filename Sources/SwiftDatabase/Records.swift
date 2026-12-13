@@ -82,7 +82,7 @@ struct Observed<Value> {
     /// What it was read for, as the property and its view name it.
     private var key: AnyHashable?
     /// The values read, as changed since.
-    private var observed: Observed<Value>?
+    private(set) var observed: Observed<Value>?
 
     /// Nothing read yet, made wherever the view's state is made.
     nonisolated init() {}

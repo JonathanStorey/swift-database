@@ -71,10 +71,8 @@ public struct Relationships<Target: Codable & Identifiable>: RandomAccessCollect
 
     #if canImport(SwiftUI)
     @Environment(\.recordsContext) private var context: (any RecordsContext)?
-    /// What the view read last, kept as long as the view.
+    /// What the view read last, kept as long as the view, which `update()` reads again before each body.
     @State private var last = LastRead<Target>()
-    /// The values the view read before its body ran, or none outside a view.
-    private var loaded: Observed<Target> = Observed()
     #endif
 
     /// No references, belonging to no value, as a property's storage starts.
@@ -92,8 +90,7 @@ public struct Relationships<Target: Codable & Identifiable>: RandomAccessCollect
     /// The values, as `[Target]`, which the macro's property reads.
     public var wrappedValue: [Target] {
         #if canImport(SwiftUI)
-        observe(loaded.stamps.indices)
-        return loaded.values
+        return loaded(observing: nil)
         #else
         return []
         #endif
@@ -103,8 +100,7 @@ public struct Relationships<Target: Codable & Identifiable>: RandomAccessCollect
 
     public var endIndex: Int {
         #if canImport(SwiftUI)
-        observe(0..<0)
-        return loaded.values.count
+        return loaded(observing: 0..<0).count
         #else
         return 0
         #endif
@@ -113,8 +109,7 @@ public struct Relationships<Target: Codable & Identifiable>: RandomAccessCollect
     /// The value at `position`, observed for whoever reads it, such as a row.
     public subscript(position: Int) -> Target {
         #if canImport(SwiftUI)
-        observe(position..<position + 1)
-        return loaded.values[position]
+        return loaded(observing: position..<position + 1)[position]
         #else
         preconditionFailure("A model's Relationships holds no values.")
         #endif
@@ -238,36 +233,39 @@ extension Relationships {
 extension Relationships: DynamicProperty {
     /// Reads the values before the view's body runs: the ones read last, each changed one read again, while the
     /// property's references hold, or else all of them afresh.
-    public mutating func update() {
+    public func update() {
         let references: References<Target> = references
         let last: LastRead<Target> = last
-        let context: (any RecordsContext)? = context
-        nonisolated(unsafe) var loaded: Observed<Target> = Observed()
+        guard let context, references.source != nil else { return }
         MainActor.assumeIsolated {
-            guard let context, references.source != nil else { return }
             do throws(DatabaseError) {
                 let zone: Zone = try context.zone(of: references)
-                loaded = try last.read(from: context, for: references, zone: zone, observingValues: false) { (context) throws(DatabaseError) in
+                _ = try last.read(from: context, for: references, zone: zone, observingValues: false) { (context) throws(DatabaseError) in
                     try context.fetch(references)
                 }
             } catch {
                 context.log(error, "Relationships could not fetch \(references.source?.name ?? "?")")
             }
         }
-        self.loaded = loaded
     }
 
-    /// Observes, for the body reading them, which values there are and the values at `positions`, so the view
-    /// refreshes when a reference of the property, or one of those values, changes.
-    private func observe(_ positions: Range<Int>) {
-        guard let context else { return }
-        let loaded: Observed<Target> = loaded
+    /// The values `update()` read, observing, for the body reading them, which values there are and the values at
+    /// `positions`, or every value for `nil`, so the view refreshes when a reference of the property, or one of those
+    /// values, changes. None without a context.
+    private func loaded(observing positions: Range<Int>?) -> [Target] {
+        guard let context, references.source != nil else { return [] }
+        let last: LastRead<Target> = last
+        // Views read it on the main actor, which a collection's requirements cannot say.
+        nonisolated(unsafe) var values: [Target] = []
         MainActor.assumeIsolated {
-            _ = context.isCurrent(loaded.stamp, observing: true)
-            for position in positions where loaded.stamps.indices.contains(position) {
-                _ = context.isCurrent(loaded.stamps[position], observing: true)
+            guard let observed: Observed<Target> = last.observed else { return }
+            _ = context.isCurrent(observed.stamp, observing: true)
+            for position in positions ?? observed.stamps.indices where observed.stamps.indices.contains(position) {
+                _ = context.isCurrent(observed.stamps[position], observing: true)
             }
+            values = observed.values
         }
+        return values
     }
 }
 #endif

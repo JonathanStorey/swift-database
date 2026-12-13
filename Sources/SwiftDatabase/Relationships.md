@@ -126,14 +126,14 @@ No type is both, and a type that were would be ambiguous at compile time rather 
 `Relationships` conforms to `DynamicProperty` (with SwiftUI only) and keeps:
 
 - `@Environment(\.recordsContext)`, the context the `database` modifier puts in the environment,
-- `@State` `LastRead<Book>`, the same cache `@Records` and `@Referenced` keep, which lives as long as the view,
-- `loaded`, the values read for the current body.
+- `@State` `LastRead<Book>`, the same cache `@Records` and `@Referenced` keep, which lives as long as the view.
 
-Before each body, `update()` asks `LastRead` for the values: the ones read last, with each changed value read again,
-while the property's references are unchanged, or else everything afresh with one query for the references and one
-batched query for their values. While the body runs, `wrappedValue`, `endIndex` and the subscript register keyed
-observation: the list's dependencies on every read, and a value's own dependency when that value is read. A reference
-added or removed refreshes the list, and an edit to one book refreshes only the views that read that book.
+Before each body, `update()` asks `LastRead` to bring the values up to date: the ones read last, with each changed
+value read again, while the property's references are unchanged, or else everything afresh with one query for the
+references and one batched query for their values. While the body runs, `wrappedValue`, `endIndex` and the subscript
+read what `LastRead` holds and register keyed observation: the list's dependencies on every read, and a value's own
+dependency when that value is read. A reference added or removed refreshes the list, and an edit to one book refreshes
+only the views that read that book.
 
 ### Writing
 
