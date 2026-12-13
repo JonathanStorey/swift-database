@@ -328,7 +328,7 @@ extension Database {
         }
 
         /// Removes `target` from the `@Relationships` property at `keyPath` of `source` in `zone`. Both values stay,
-        /// whatever the delete rule.
+        /// unless the property is `.deleteOrphans` and nothing holds `target` when the transaction ends.
         public mutating func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, from source: Source, at keyPath: KeyPath<Source, Relationships<Target>>, in zone: Zone = .default
         ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
@@ -338,9 +338,50 @@ extension Database {
         }
 
         /// Removes the value with `targetID` from the `@Relationships` property at `keyPath` of the value with `sourceID`
-        /// in `zone`. Both values stay.
+        /// in `zone`, as `remove(_:from:at:in:)` does.
         public mutating func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             id targetID: Target.ID, from sourceID: Source.ID, at keyPath: KeyPath<Source, Relationships<Target>>, in zone: Zone = .default
+        ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            changes.append(.reference(source: Snapshot(removing: Source.self, id: sourceID, zone: zone), target: Snapshot(removing: Target.self, id: targetID, zone: zone),
+                                      name: keyPath.relationshipEnd()?.path, isAdded: false))
+        }
+
+        /// Points the `@Relationship` property at `keyPath` of `source` in `zone` at `target`, replacing what it held:
+        ///
+        /// ```swift
+        /// try database.transaction { batch in batch.insert(folder, into: note, at: \.$folder) }
+        /// ```
+        public mutating func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, into source: Source, at keyPath: KeyPath<Source, Related<Target>>, in zone: Zone = .default
+        ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            let references: References<Target> = source[keyPath: keyPath].references
+            changes.append(.reference(source: Snapshot(source, holding: references, zone: zone), target: Snapshot(target, zone: zone),
+                                      name: references.source?.path, isAdded: true))
+        }
+
+        /// Points the `@Relationship` property at `keyPath` of the value with `sourceID` in `zone` at the value with
+        /// `targetID`, replacing what it held, inserting no value.
+        public mutating func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            id targetID: Target.ID, into sourceID: Source.ID, at keyPath: KeyPath<Source, Related<Target>>, in zone: Zone = .default
+        ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            changes.append(.reference(source: Snapshot(removing: Source.self, id: sourceID, zone: zone), target: Snapshot(removing: Target.self, id: targetID, zone: zone),
+                                      name: keyPath.relationshipEnd()?.path, isAdded: true))
+        }
+
+        /// Removes `target` from the `@Relationship` property at `keyPath` of `source` in `zone`, when it holds it,
+        /// as the `@Relationships` overload does.
+        public mutating func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, from source: Source, at keyPath: KeyPath<Source, Related<Target>>, in zone: Zone = .default
+        ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            let references: References<Target> = source[keyPath: keyPath].references
+            changes.append(.reference(source: Snapshot(source, holding: references, zone: zone), target: Snapshot(removing: Target.self, id: target.id, zone: zone),
+                                      name: references.source?.path, isAdded: false))
+        }
+
+        /// Removes the value with `targetID` from the `@Relationship` property at `keyPath` of the value with
+        /// `sourceID` in `zone`, as `remove(_:from:at:in:)` does.
+        public mutating func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            id targetID: Target.ID, from sourceID: Source.ID, at keyPath: KeyPath<Source, Related<Target>>, in zone: Zone = .default
         ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             changes.append(.reference(source: Snapshot(removing: Source.self, id: sourceID, zone: zone), target: Snapshot(removing: Target.self, id: targetID, zone: zone),
                                       name: keyPath.relationshipEnd()?.path, isAdded: false))

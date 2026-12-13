@@ -108,6 +108,11 @@ public enum Relationship {
         /// A relationship counts from either side, so a tag stays while any note holds it, and while a property of
         /// its own answers a value that stays. A one-sided reference counts only for its target: a value's own
         /// one-sided references never keep it.
+        ///
+        /// Removing a reference from a `@Relationship` or `@Relationships` property under this rule lets go of its
+        /// target the same way: when the context saves, or the transaction ends, a target nothing holds is deleted.
+        /// So a value moved from one holder to another within one save stays. `.cascade` and `.nullify` act only on
+        /// deleting the holder.
         case deleteOrphans
     }
 }

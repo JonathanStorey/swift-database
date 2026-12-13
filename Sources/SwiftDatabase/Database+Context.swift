@@ -581,9 +581,26 @@ extension Database {
             try insert(target, into: source[keyPath: keyPath].references)
         }
 
-        /// Removes `target` from the `@Relationships` property at `keyPath` of `source`. Both values stay.
+        /// Removes `target` from the `@Relationships` property at `keyPath` of `source`. Both values stay, unless the
+        /// property is `.deleteOrphans` and nothing holds `target` when the context saves.
         public func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, from source: Source, at keyPath: KeyPath<Source, Relationships<Target>>
+        ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            try remove(target, from: source[keyPath: keyPath].references)
+        }
+
+        /// Points the `@Relationship` property at `keyPath` of `source` at `target`, replacing what it held, such as
+        /// `try context.insert(folder, into: note, at: \.$folder)`.
+        public func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, into source: Source, at keyPath: KeyPath<Source, Related<Target>>
+        ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            try insert(target, into: source[keyPath: keyPath].references)
+        }
+
+        /// Removes `target` from the `@Relationship` property at `keyPath` of `source`, when it holds it, as the
+        /// `@Relationships` overload does.
+        public func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, from source: Source, at keyPath: KeyPath<Source, Related<Target>>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             try remove(target, from: source[keyPath: keyPath].references)
         }

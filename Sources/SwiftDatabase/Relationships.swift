@@ -199,7 +199,8 @@ extension Relationships {
     }
 
     /// Removes the reference to `value`, through the context in the view's environment, and returns whether there was
-    /// one. Both values stay. Without a context, or when it refuses, it removes nothing, which is a runtime warning.
+    /// one. Both values stay, unless the property is `.deleteOrphans` and nothing holds `value` when the context saves.
+    /// Without a context, or when it refuses, it removes nothing, which is a runtime warning.
     @MainActor @discardableResult
     public func remove(_ value: Target) -> Bool {
         #if canImport(SwiftUI)
@@ -394,10 +395,10 @@ extension KeyPath where Root: Decodable {
 }
 
 /// The property each `@Relationships` key path was found to read, or `nil` when it has none.
-private let relationshipEnds = Mutex<[RelationshipKeyPath: (type: String, path: String)?]>([:])
+let relationshipEnds = Mutex<[RelationshipKeyPath: (type: String, path: String)?]>([:])
 
 /// A key path as a cache key. A key path is immutable once made, so sharing one between threads is safe.
-private struct RelationshipKeyPath: Hashable, @unchecked Sendable {
+struct RelationshipKeyPath: Hashable, @unchecked Sendable {
     let keyPath: AnyKeyPath
 
     init(_ keyPath: AnyKeyPath) {

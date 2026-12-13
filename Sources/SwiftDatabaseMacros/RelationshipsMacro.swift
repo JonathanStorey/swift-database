@@ -17,7 +17,7 @@ public import SwiftSyntaxMacros
 ///     typealias Holder = Folder
 ///     typealias Target = Note
 ///     static var name: String { "notes" }
-///     static var isMany: Bool { true }
+///     static var isMany: Bool { \(raw: isMany) }
 ///     static var deleteRule: Relationship.DeleteRule { .cascade }
 ///     static var source: String? { nil }
 /// }
@@ -37,7 +37,7 @@ extension RelationshipsMacro: AccessorMacro {
         in context: some MacroExpansionContext
     ) throws -> [AccessorDeclSyntax] {
         // The peer expansion reports a property that does not fit.
-        guard let property: (name: String, target: String) = try? declaration.relationshipsProperty() else { return [] }
+        guard let property: (name: String, target: String) = try? declaration.relationshipProperty(isMany: true) else { return [] }
         return ["get { _\(raw: property.name).wrappedValue }"]
     }
 }
@@ -48,7 +48,18 @@ extension RelationshipsMacro: PeerMacro {
         providingPeersOf declaration: some DeclSyntaxProtocol,
         in context: some MacroExpansionContext
     ) throws -> [DeclSyntax] {
-        let property: (name: String, target: String) = try declaration.relationshipsProperty()
+        try peers(of: node, providingPeersOf: declaration, in: context, isMany: true)
+    }
+
+    /// The storage, marker, description and `$` property of a `@Relationships` property, for `isMany`, or of a
+    /// `@Relationship` property, which differ only in their shape, their storage type and `isMany`.
+    static func peers(
+        of node: AttributeSyntax, providingPeersOf declaration: some DeclSyntaxProtocol, in context: some MacroExpansionContext, isMany: Bool
+    ) throws -> [DeclSyntax] {
+        let attribute: String = isMany ? "@Relationships" : "@Relationship"
+        let possessive: String = isMany ? "@Relationships'" : "@Relationship's"
+        let storage: String = isMany ? "Relationships" : "Related"
+        let property: (name: String, target: String) = try declaration.relationshipProperty(isMany: isMany)
         let marker: String = "_Relationship_" + property.name
 
         // The arguments as written: `deleteRule: .cascade`, or `from:` with a key path to a property of the target,
@@ -60,18 +71,18 @@ extension RelationshipsMacro: PeerMacro {
             case "deleteRule":
                 guard let rule = argument.expression.as(MemberAccessExprSyntax.self)?.declName.baseName.text,
                       ["nullify", "cascade", "deleteOrphans"].contains(rule) else {
-                    throw MacroExpansionErrorMessage("@Relationships' deleteRule is .nullify, .cascade or .deleteOrphans.")
+                    throw MacroExpansionErrorMessage("\(possessive) deleteRule is .nullify, .cascade or .deleteOrphans.")
                 }
                 deleteRule = rule
             case "from":
                 guard let path = argument.expression.as(KeyPathExprSyntax.self), path.root?.trimmedDescription == property.target,
                       path.components.count == 1,
                       let name = path.components.first?.component.as(KeyPathPropertyComponentSyntax.self)?.declName.baseName.text else {
-                    throw MacroExpansionErrorMessage("@Relationships' from: is a key path to a property of \(property.target), such as \\\(property.target).items, or \\\(property.target).self for its own other side.")
+                    throw MacroExpansionErrorMessage("\(possessive) from: is a key path to a property of \(property.target), such as \\\(property.target).items, or \\\(property.target).self for its own other side.")
                 }
                 source = name
             default:
-                throw MacroExpansionErrorMessage("@Relationships takes no \(argument.label.map { "\($0.text):" } ?? "unlabeled argument").")
+                throw MacroExpansionErrorMessage("\(attribute) takes no \(argument.label.map { "\($0.text):" } ?? "unlabeled argument").")
             }
         }
 
@@ -80,7 +91,7 @@ extension RelationshipsMacro: PeerMacro {
             scope.as(StructDeclSyntax.self)?.name.text ?? scope.as(ClassDeclSyntax.self)?.name.text ?? scope.as(ActorDeclSyntax.self)?.name.text
         }.first
         guard let holder else {
-            throw MacroExpansionErrorMessage("@Relationships must be on a property of a struct, class or actor.")
+            throw MacroExpansionErrorMessage("\(attribute) must be on a property of a struct, class or actor.")
         }
 
         // `$notes` is as visible as the property, so whoever reads `notes` can hand its relationships to a view.
@@ -89,20 +100,20 @@ extension RelationshipsMacro: PeerMacro {
             .map { $0.name.text + " " }.joined() ?? ""
 
         return [
-            "private var _\(raw: property.name) = Relationships<\(raw: property.target)>()",
+            "private var _\(raw: property.name) = \(raw: storage)<\(raw: property.target)>()",
             "private var _relationship_\(raw: property.name) = _RelationshipStorage<\(raw: marker)>()",
             """
             private enum \(raw: marker): _RelationshipDescription {
                 typealias Holder = \(raw: holder)
                 typealias Target = \(raw: property.target)
                 static var name: String { "\(raw: property.name)" }
-                static var isMany: Bool { true }
+                static var isMany: Bool { \(raw: isMany) }
                 static var deleteRule: Relationship.DeleteRule { .\(raw: deleteRule) }
                 static var source: String? { \(raw: source.map { "\"\($0)\"" } ?? "nil") }
             }
             """,
             """
-            \(raw: access)var $\(raw: property.name): Relationships<\(raw: property.target)> {
+            \(raw: access)var $\(raw: property.name): \(raw: storage)<\(raw: property.target)> {
                 _\(raw: property.name).held(by: self, from: _relationship_\(raw: property.name))
             }
             """,
@@ -111,29 +122,35 @@ extension RelationshipsMacro: PeerMacro {
 }
 
 private extension DeclSyntaxProtocol {
-    /// The property `@Relationships` is attached to: its name and its target's type as written.
+    /// The property `@Relationships`, for `isMany`, or `@Relationship` is attached to: its name and its target's type
+    /// as written.
     ///
-    /// - Throws: Unless it is one `var` of type `[Target]` with no initial value or accessors. A type naming the target
-    ///   another way, such as `References<Note>`, `Note`, `Note?` or `[Note]?`, is refused with a Fix-It writing
-    ///   `[Note]` in its place.
-    func relationshipsProperty() throws -> (name: String, target: String) {
+    /// - Throws: Unless it is one `var` of type `[Target]`, for `isMany`, or `Target?`, with no initial value or
+    ///   accessors. A type naming the target another way, such as `References<Note>`, `Note`, `Note?` or `[Note]?`, is
+    ///   refused with a Fix-It writing the right shape in its place.
+    func relationshipProperty(isMany: Bool) throws -> (name: String, target: String) {
+        let attribute: String = isMany ? "@Relationships" : "@Relationship"
+        let possessive: String = isMany ? "@Relationships'" : "@Relationship's"
         guard let variable = self.as(VariableDeclSyntax.self), variable.bindingSpecifier.tokenKind == .keyword(.var),
               variable.bindings.count == 1, let binding = variable.bindings.first,
               let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text else {
-            throw MacroExpansionErrorMessage("@Relationships must be on a single var.")
+            throw MacroExpansionErrorMessage("\(attribute) must be on a single var.")
         }
         guard binding.initializer == nil, binding.accessorBlock == nil else {
-            throw MacroExpansionErrorMessage("@Relationships' property has no initial value or accessors: the database fills it.")
+            throw MacroExpansionErrorMessage("\(possessive) property has no initial value or accessors: the database fills it.")
         }
         guard let type = binding.typeAnnotation?.type else {
-            throw MacroExpansionErrorMessage("@Relationships' property needs its type, [Target], where Target is the type it points at.")
+            throw MacroExpansionErrorMessage("\(possessive) property needs its type, \(isMany ? "[Target]" : "Target?"), where Target is the type it points at.")
         }
-        if let array = type.as(ArrayTypeSyntax.self) {
+        if isMany, let array = type.as(ArrayTypeSyntax.self) {
             return (name, array.element.trimmedDescription)
         }
+        if !isMany, let optional = type.as(OptionalTypeSyntax.self), !optional.wrappedType.is(ArrayTypeSyntax.self) {
+            return (name, optional.wrappedType.trimmedDescription)
+        }
 
-        // The type does not fit: offer `[Target]` for the target it names, as `Note`, `Note?`, `[Note]?`,
-        // `Reference<Note>` or `References<Note>`.
+        // The type does not fit: offer the right shape for the target it names, as `Note`, `Note?`, `[Note]`,
+        // `[Note]?`, `Reference<Note>`, `References<Note>`, `Relationships<Note>` or `Related<Note>`.
         var element: TypeSyntax = type
         if let wrapped = element.as(OptionalTypeSyntax.self)?.wrappedType ?? element.as(ImplicitlyUnwrappedOptionalTypeSyntax.self)?.wrappedType {
             element = wrapped
@@ -141,15 +158,52 @@ private extension DeclSyntaxProtocol {
         if let array = element.as(ArrayTypeSyntax.self) {
             element = array.element
         }
-        if let generic = element.as(IdentifierTypeSyntax.self), ["Reference", "References", "Relationships"].contains(generic.name.text),
+        if let generic = element.as(IdentifierTypeSyntax.self), ["Reference", "References", "Relationships", "Related"].contains(generic.name.text),
            let argument = generic.genericArgumentClause?.arguments.first {
             element = TypeSyntax(stringLiteral: argument.argument.trimmedDescription)
         }
-        let offer: String = "[\(element.trimmedDescription)]"
+        let offer: String = isMany ? "[\(element.trimmedDescription)]" : "\(element.trimmedDescription)?"
         throw DiagnosticsError(diagnostics: [
-            Diagnostic(node: type, message: MacroExpansionErrorMessage("@Relationships' property is \(offer), not \(type.trimmedDescription)."),
+            Diagnostic(node: type, message: MacroExpansionErrorMessage("\(possessive) property is \(offer), not \(type.trimmedDescription)."),
                        fixIts: [FixIt(message: MacroExpansionFixItMessage("Use \(offer)"),
                                       changes: [.replace(oldNode: Syntax(type), newNode: Syntax(TypeSyntax(stringLiteral: offer).with(\.trailingTrivia, type.trailingTrivia)))])]),
         ])
+    }
+}
+
+/// `@Relationship`: turns `var folder: Folder?` into a property reading its storage, as `@Relationships` does for a
+/// list, with `$folder` a `Related<Folder>` reaching the value.
+///
+/// ```swift
+/// @Relationship(from: \Folder.notes) var folder: Folder?
+///
+/// // inside `struct Note`, expands to
+/// var folder: Folder? { get { _folder.wrappedValue } }
+/// private var _folder = Related<Folder>()
+/// private var _relationship_folder = _RelationshipStorage<_Relationship_folder>()
+/// private enum _Relationship_folder: _RelationshipDescription { … static var isMany: Bool { false } … }
+/// var $folder: Related<Folder> { _folder.held(by: self, from: _relationship_folder) }
+/// ```
+public struct RelationshipMacro {}
+
+extension RelationshipMacro: AccessorMacro {
+    public static func expansion(
+        of node: AttributeSyntax,
+        providingAccessorsOf declaration: some DeclSyntaxProtocol,
+        in context: some MacroExpansionContext
+    ) throws -> [AccessorDeclSyntax] {
+        // The peer expansion reports a property that does not fit.
+        guard let property: (name: String, target: String) = try? declaration.relationshipProperty(isMany: false) else { return [] }
+        return ["get { _\(raw: property.name).wrappedValue }"]
+    }
+}
+
+extension RelationshipMacro: PeerMacro {
+    public static func expansion(
+        of node: AttributeSyntax,
+        providingPeersOf declaration: some DeclSyntaxProtocol,
+        in context: some MacroExpansionContext
+    ) throws -> [DeclSyntax] {
+        try RelationshipsMacro.peers(of: node, providingPeersOf: declaration, in: context, isMany: false)
     }
 }
