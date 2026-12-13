@@ -22,6 +22,13 @@ struct RelationshipsTests {
         var title: String = ""
         @Reference(from: \Shelf.books) var shelf: Reference<Shelf>
         @Relationships var authors: [Author]
+        @Relationships(deleteRule: .deleteOrphans) var tags: [Tag]
+        init(id: String) { self.id = id }
+    }
+
+    struct Tag: Codable, Hashable, Identifiable {
+        var id: String
+        @Relationships(from: \Book.tags) var books: [Book]
         init(id: String) { self.id = id }
     }
 
@@ -32,7 +39,7 @@ struct RelationshipsTests {
     }
 
     func context() throws -> LocalDatabase.Context {
-        LocalDatabase.Context(try LocalDatabase(for: [Shelf.self, Book.self, Author.self], file: nil))
+        LocalDatabase.Context(try LocalDatabase(for: [Shelf.self, Book.self, Author.self, Tag.self], file: nil))
     }
 
     @Test func aModelHoldsNoValuesButKnowsItsProperty() {
@@ -62,7 +69,7 @@ struct RelationshipsTests {
         let author: String = try JSONSchema(for: Author.self).description
         #expect(author.contains(#""x-reference":"Author.books: References<Book>","x-source":"authors""#), "\(author)")
 
-        let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self], file: nil)
+        let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self, Tag.self], file: nil)
         #expect(database.relationships["Shelf.books"]?.kind == .oneToMany)
         #expect(database.relationships["Shelf.books"]?.deleteRule == .cascade)
         #expect(database.relationships["Book.authors"]?.kind == .manyToMany)
@@ -157,7 +164,7 @@ struct RelationshipsTests {
     }
 
     @Test func aBatchWritesByKeyPathAndID() throws {
-        let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self], file: nil)
+        let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self, Tag.self], file: nil)
         let shelf = Shelf(id: "s1")
         try database.transaction { batch in
             batch.insert(Book(id: "b1"), into: shelf, at: \.$books)
@@ -172,6 +179,65 @@ struct RelationshipsTests {
         }
         #expect(try database.fetch(\Shelf.$books, of: "s1").map(\.id) == ["b2"])
         #expect(try database.fetch(Book.self, id: "b1") != nil, "Both values stay.")
+    }
+
+    @Test func removingFromADeleteOrphansPropertyDeletesWhatNothingHoldsAtSave() throws {
+        let context = try context()
+        let (one, two) = (Book(id: "b1"), Book(id: "b2"))
+        try one.$tags.insert(Tag(id: "lone"), using: context)
+        try one.$tags.insert(Tag(id: "shared"), using: context)
+        try two.$tags.insert(Tag(id: "shared"), using: context)
+        try context.save()
+
+        try one.$tags.remove(Tag(id: "lone"), using: context)
+        try one.$tags.remove(Tag(id: "shared"), using: context)
+        #expect(try context.fetch(Tag.self, id: "lone") != nil, "Checked at save, not at the remove.")
+        try context.save()
+        #expect(try context.fetch(Tag.self, id: "lone") == nil, "Nothing holds it.")
+        #expect(try context.fetch(Tag.self, id: "shared") != nil, "Another book holds it.")
+    }
+
+    @Test func aValueMovedWithinOneSaveStays() throws {
+        let context = try context()
+        let (one, two) = (Book(id: "b1"), Book(id: "b2"))
+        try one.$tags.insert(Tag(id: "t"), using: context)
+        try context.insert(two)
+        try context.save()
+
+        try one.$tags.remove(Tag(id: "t"), using: context)
+        try two.$tags.insert(Tag(id: "t"), using: context)
+        try context.save()
+        #expect(try context.fetch(Tag.self, id: "t") != nil)
+        #expect(try context.fetch(\Book.$tags, of: "b2").map(\.id) == ["t"])
+    }
+
+    @Test func removingFromOtherRulesKeepsBothValues() throws {
+        let context = try context()
+        let book = Book(id: "b1")
+        try book.$authors.insert(Author(id: 1), using: context)
+        try Shelf(id: "s1").$books.insert(book, using: context)
+        try context.save()
+        try book.$authors.remove(Author(id: 1), using: context)
+        try Shelf(id: "s1").$books.remove(book, using: context)
+        try context.save()
+        #expect(try context.fetch(Author.self, id: 1) != nil, ".nullify")
+        #expect(try context.fetch(Book.self, id: "b1") != nil, ".cascade is for deleting the holder only.")
+    }
+
+    @Test func aBatchRemoveDeletesOrphansAtTheEndOfItsTransaction() throws {
+        let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self, Tag.self], file: nil)
+        try database.transaction { batch in
+            batch.insert(Tag(id: "t"), into: Book(id: "b1"), at: \.$tags)
+            batch.insert(Tag(id: "u"), into: Book(id: "b1"), at: \.$tags)
+            batch.insert(Book(id: "b2"))
+        }
+        try database.transaction { batch in
+            batch.remove(id: "t", from: "b1", at: \Book.$tags)
+            batch.remove(id: "u", from: "b1", at: \Book.$tags)
+            batch.insert(id: "u", into: "b2", at: \Book.$tags)
+        }
+        #expect(try database.fetch(Tag.self, id: "t") == nil)
+        #expect(try database.fetch(Tag.self, id: "u") != nil, "Moved in the same transaction.")
     }
 
     @Test func withoutAContextAModelChangesNothing() {

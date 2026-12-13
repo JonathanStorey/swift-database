@@ -446,7 +446,11 @@ extension Database {
     /// is saved when it applies. A context's `editing` changes do neither, since the context already did.
     func apply(_ changes: [Batch.Change]) throws(Error) {
         guard !changes.isEmpty else { return }
+        let referenceType: String = String(describing: Relationship.Reference.self)
         try write(by: nil) { (connection, ids) throws(Error) in
+            // Each reference removed without deleting a value, with its zone, whose `.deleteOrphans` ends are checked once
+            // every change is written.
+            var released: [(reference: Relationship.Reference, zone: Zone)] = []
             for change in changes {
                 switch change {
                 case .row(let row):
@@ -475,6 +479,7 @@ extension Database {
                     guard isAdded else {
                         try remove(Snapshot(id: referenceID, json: nil, tag: nil), in: connection)
                         ids.insert(referenceID)
+                        released.append((found.reference, source.id.zone))
                         continue
                     }
                     for value in [source, target] {
@@ -490,6 +495,7 @@ extension Database {
                             let oldID = Snapshot.ID(Relationship.Reference.self, id: old.id, zone: source.id.zone)
                             try remove(Snapshot(id: oldID, json: nil, tag: nil), in: connection)
                             ids.insert(oldID)
+                            released.append((old, source.id.zone))
                         }
                     }
                     try connection.update(referenceID.key, adding: found.reference, modified: .now)
@@ -507,6 +513,10 @@ extension Database {
                         try store(edited, json: json, in: connection)
                     } else {
                         try remove(edited, in: connection)
+                        // A context's removed reference, saved.
+                        if row.id.type == referenceType, let reference = try? base?.decode(Relationship.Reference.self) {
+                            released.append((reference, row.id.zone))
+                        }
                     }
                     ids.insert(row.id)
                 case .updating(let selecting, let edit):
@@ -535,6 +545,35 @@ extension Database {
                         try remove(Snapshot(id: id, json: nil, tag: nil), in: connection)
                         ids.insert(id)
                     }
+                }
+            }
+
+            // Each value a `.deleteOrphans` property let go of by removing its reference, rather than by deleting its
+            // holder, is deleted, by its own rules, when nothing holds it now that every change is written. So a value
+            // moved within one save, removed from one holder and added to another, stays.
+            var candidates: [Snapshot.ID] = []
+            for (reference, zone) in released {
+                for (near, far) in [(reference.source, reference.target), (reference.target, reference.source)] {
+                    guard let path = near.path, relationships["\(near.type).\(path)"]?.deleteRule == .deleteOrphans,
+                          let id = JSONRepresentation(text: far.id) else { continue }
+                    let candidate = Snapshot.ID(type: far.type, id: id, zone: zone)
+                    if !candidates.contains(candidate) { candidates.append(candidate) }
+                }
+            }
+            for candidate in candidates {
+                guard try connection.stored(candidate.key)?.value != nil else { continue }
+                // Its own one-sided references never keep it, as `deleteOrphans` describes.
+                let isOrphan: Bool = try references(of: candidate, in: connection).allSatisfy { reference in
+                    let isSource: Bool = reference.source.type == candidate.type && reference.source.id == candidate.id.text
+                    let far: Relationship.Reference.Path = isSource ? reference.target : reference.source
+                    return (isSource && far.path == nil) || (far.type == candidate.type && far.id == candidate.id.text)
+                }
+                guard isOrphan else { continue }
+                let deletion = try Self.deletion(of: candidate, following: relationships) { (id) throws(Error) in try references(of: id, in: connection) }
+                let removed: [Snapshot.ID] = deletion.values + deletion.references.map { Snapshot.ID(Relationship.Reference.self, id: $0.id, zone: candidate.zone) }
+                for id in removed {
+                    try remove(Snapshot(id: id, json: nil, tag: nil), in: connection)
+                    ids.insert(id)
                 }
             }
         }
