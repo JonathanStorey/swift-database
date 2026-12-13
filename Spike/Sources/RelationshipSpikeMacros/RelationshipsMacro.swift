@@ -26,11 +26,29 @@ public struct RelationshipsMacro: AccessorMacro, PeerMacro {
     public static func expansion(of node: AttributeSyntax, providingPeersOf declaration: some DeclSyntaxProtocol,
                                  in context: some MacroExpansionContext) throws -> [DeclSyntax] {
         guard let parts = parts(of: node, declaration) else { return [] }
+        // The enclosing type, which the description names as the holder.
+        let holder: String = context.lexicalContext.lazy.compactMap { (syntax: Syntax) -> String? in
+            if let type = syntax.as(StructDeclSyntax.self) { return type.name.text }
+            if let type = syntax.as(ClassDeclSyntax.self) { return type.name.text }
+            if let type = syntax.as(ExtensionDeclSyntax.self) { return type.extendedType.trimmedDescription }
+            return nil
+        }.first ?? "Never"
+        let name: String = parts.name, element: String = parts.element
+        let rule: String = parts.rule == "nil" ? ".nullify" : parts.rule
         return [
-            "var _\(raw: parts.name): Relationships<\(raw: parts.element)> = Relationships<\(raw: parts.element)>()",
+            "var _\(raw: name): Relationships<\(raw: element)> = Relationships<\(raw: element)>()",
+            "var _\(raw: name)_relationship: _Relationship<_\(raw: name)_Description> = _Relationship<_\(raw: name)_Description>()",
             """
-            var $\(raw: parts.name): Relationships<\(raw: parts.element)> {
-                _\(raw: parts.name).held(by: self, name: "\(raw: parts.name)", deleteAction: \(raw: parts.rule))
+            enum _\(raw: name)_Description: RelationshipDescription {
+                typealias Holder = \(raw: holder)
+                typealias Target = \(raw: element)
+                static let name: String = "\(raw: name)"
+                static let deleteAction: DeleteAction = \(raw: rule)
+            }
+            """,
+            """
+            var $\(raw: name): Relationships<\(raw: element)> {
+                _\(raw: name).held(by: self, as: _\(raw: name)_Description.self)
             }
             """,
         ]

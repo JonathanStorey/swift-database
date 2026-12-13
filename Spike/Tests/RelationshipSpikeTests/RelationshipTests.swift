@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import Testing
 import RelationshipSpike
+import Versioning
 
 struct Child: Codable, Sendable, Identifiable, Equatable {
     var id: String
@@ -62,4 +63,11 @@ struct ChildList: View {
     _ = ImageRenderer(content: ChildList(record: Record(id: "r1"), seen: none)).cgImage
     print("seen without context:", none.counts)
     #expect(none.counts.last == 0)
+}
+
+@Test func schemaReadsTheRuleFromTheType() throws {
+    let schema: String = try JSONSchema(for: Record.self).description
+    print("schema:", schema)
+    #expect(schema.contains(#""x-delete-rule":"cascade""#))
+    #expect(schema.contains("Record.children: Relationships<Child>"))
 }
