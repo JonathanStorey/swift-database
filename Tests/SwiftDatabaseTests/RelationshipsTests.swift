@@ -115,6 +115,64 @@ struct RelationshipsTests {
         #expect(try context.database.fetch(Book.self, id: "b1") == nil)
     }
 
+    @Test func aKeyPathNamesItsProperty() {
+        #expect((\Shelf.$books).relationshipEnd().map { [$0.type, $0.path] } == ["Shelf", "books"])
+        #expect((\Author.$books).relationshipEnd().map { [$0.type, $0.path] } == ["Author", "books"])
+    }
+
+    @Test func aHoldersRelationshipsReadByIDAlone() throws {
+        let context = try context()
+        try Book(id: "b1").$authors.insert(Author(id: 1), using: context)
+        try Book(id: "b2").$authors.insert(Author(id: 1), using: context)
+        #expect(try context.fetch(\Author.$books, of: 1).map(\.id) == ["b1", "b2"], "Drafts included.")
+        #expect(try context.fetch(\Book.$authors, of: "b1").map(\.id) == [1])
+        try context.save()
+        #expect(try context.database.fetch(\Author.$books, of: 1).map(\.id) == ["b1", "b2"])
+        #expect(try context.database.fetch(\Author.$books, of: 9).isEmpty)
+    }
+
+    @Test func aPredicateReadsTheIDs() throws {
+        let context = try context()
+        try Book(id: "b1").$authors.insert(Author(id: 1), using: context)
+        try Book(id: "b2").$authors.insert(Author(id: 2), using: context)
+        try context.database.transaction { $0.insert(Book(id: "b3")) }
+        try context.save()
+        let database: LocalDatabase = context.database
+        let one: Int = 1
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.$authors.ids.contains(one) }).map(\.id) == ["b1"])
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.$authors.ids.contains { $0 == one } }).map(\.id) == ["b1"])
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.$authors.ids.isEmpty }).map(\.id) == ["b3"])
+        #expect(try database.fetch(Author.self, where: #Predicate { $0.$books.ids.contains("b2") }).map(\.id) == [2], "From the answering side.")
+        #expect(try context.fetch(Book.self, where: #Predicate { !$0.$authors.ids.contains(one) }).map(\.id).sorted() == ["b2", "b3"])
+    }
+
+    @Test func aContextWritesByKeyPath() throws {
+        let context = try context()
+        let shelf = Shelf(id: "s1")
+        try context.insert(Book(id: "b1"), into: shelf, at: \.$books)
+        try context.insert(Book(id: "b2"), into: shelf, at: \.$books)
+        try context.remove(Book(id: "b1"), from: shelf, at: \.$books)
+        #expect(try context.fetch(shelf.$books).map(\.id) == ["b2"])
+    }
+
+    @Test func aBatchWritesByKeyPathAndID() throws {
+        let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self], file: nil)
+        let shelf = Shelf(id: "s1")
+        try database.transaction { batch in
+            batch.insert(Book(id: "b1"), into: shelf, at: \.$books)
+            batch.insert(Book(id: "b2"))
+            batch.insert(id: "b2", into: "s1", at: \Shelf.$books)
+            batch.insert(Book(id: "b3"), into: shelf, at: \.$books)
+        }
+        #expect(try database.fetch(\Shelf.$books, of: "s1").map(\.id) == ["b1", "b2", "b3"])
+        try database.transaction { batch in
+            batch.remove(Book(id: "b1"), from: shelf, at: \.$books)
+            batch.remove(id: "b3", from: "s1", at: \Shelf.$books)
+        }
+        #expect(try database.fetch(\Shelf.$books, of: "s1").map(\.id) == ["b2"])
+        #expect(try database.fetch(Book.self, id: "b1") != nil, "Both values stay.")
+    }
+
     @Test func withoutAContextAModelChangesNothing() {
         #expect(!Shelf(id: "s1").$books.insert(Book(id: "b1")), "Outside a view there is no context, which is a runtime warning.")
         #expect(!Shelf(id: "s1").$books.remove(Book(id: "b1")))

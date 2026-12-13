@@ -1,3 +1,5 @@
+import Synchronization
+import Versioning
 #if canImport(SwiftUI)
 public import SwiftUI
 #endif
@@ -114,6 +116,16 @@ public struct Relationships<Target: Codable & Identifiable>: RandomAccessCollect
         preconditionFailure("A model's Relationships holds no values.")
         #endif
     }
+
+    /// The targets' ids, in the order they were added, as the property's references held them when its value was
+    /// read: a fetched model's, as the database saved them, or none for a value made in code. A view's values are
+    /// read live instead. A predicate reads a property's references through it:
+    ///
+    /// ```swift
+    /// #Predicate<Book> { $0.$authors.ids.contains(authorID) }
+    /// #Predicate<Book> { $0.$authors.ids.isEmpty }
+    /// ```
+    public var ids: [Target.ID] { references.ids }
 
     /// Whether a view holds these relationships with a context in its environment, so they hold the values there are.
     /// A model's never do, and a view's without a `database` modifier, as in a preview, do not either.
@@ -294,7 +306,80 @@ extension KeyedEncodingContainer {
     public mutating func encode<Target>(_ value: Relationships<Target>, forKey key: Key) throws {}
 }
 
+extension KeyPath where Root: Decodable {
+    /// The type and property name of the `@Relationships` property this key path reads, such as `("Book", "authors")`
+    /// for `\Book.$authors`, read from a placeholder value, whose `$authors` names its own property, or `nil` when the
+    /// type has no placeholder. Each key path is looked up once.
+    func relationshipEnd<Target>() -> (type: String, path: String)? where Value == Relationships<Target> {
+        let key = RelationshipKeyPath(self)
+        if let cached = relationshipEnds.withLock({ $0[key] }) { return cached }
+        let found: (type: String, path: String)? = (try? JSONSchema.placeholder(for: Root.self).value).flatMap { placeholder in
+            placeholder[keyPath: self].references.source.flatMap { source in source.path.map { (source.type, $0) } }
+        }
+        relationshipEnds.withLock { $0[key] = found }
+        return found
+    }
+
+    /// The relationships of the value of `Root` with `id` in `zone` that this key path reads, such as `\Book.$authors`,
+    /// as that value's `$authors` holds them, without the value itself.
+    ///
+    /// - Throws: `DatabaseError.schema` when `Root` has no placeholder to name the property by.
+    func relationships<Target>(of id: some Encodable, in zone: Zone) throws(DatabaseError) -> Relationships<Target> where Value == Relationships<Target> {
+        guard let end = relationshipEnd() else {
+            throw .schema("\(Root.self) cannot be decoded as a placeholder, so \(self) names no @Relationships property.")
+        }
+        let source = Relationship.Reference.Path(type: end.type, path: end.path, id: JSONRepresentation(identifier: id))
+        return Relationships(References(source: source, zone: try? JSONRepresentation(zone)), deleteRule: .nullify, inverse: nil)
+    }
+}
+
+/// The property each `@Relationships` key path was found to read, or `nil` when it has none.
+private let relationshipEnds = Mutex<[RelationshipKeyPath: (type: String, path: String)?]>([:])
+
+/// A key path as a cache key. A key path is immutable once made, so sharing one between threads is safe.
+private struct RelationshipKeyPath: Hashable, @unchecked Sendable {
+    let keyPath: AnyKeyPath
+
+    init(_ keyPath: AnyKeyPath) {
+        self.keyPath = keyPath
+    }
+}
+
+extension Database {
+    /// The values the `@Relationships` property at `keyPath` of the value with `holderID` in `zone` points at, in the
+    /// order they were added, leaving out any deleted one, without fetching the holder:
+    ///
+    /// ```swift
+    /// let books: [Book] = try database.fetch(\Author.$books, of: 1)
+    /// ```
+    ///
+    /// - Throws: `DatabaseError.schema` when `Holder` has no placeholder to name the property by.
+    public func fetch<Holder: Decodable, T: Codable & Identifiable>(
+        _ keyPath: KeyPath<Holder, Relationships<T>>, of holderID: some Encodable, in zone: Zone = .default
+    ) throws(DatabaseError) -> [T] where T.ID: Codable & Sendable {
+        let relationships: Relationships<T> = try keyPath.relationships(of: holderID, in: zone)
+        // Set by `relationships(of:in:)`, which names the holder.
+        let source: Relationship.Reference.Path = relationships.references.source!
+        let saved: [Relationship.Reference] = try references(of: [Snapshot.ID(type: source.type, id: JSONRepresentation(identifier: holderID), zone: zone)])
+        return try fetch(References<T>(saved, from: source, zone: relationships.references.zone))
+    }
+}
+
 extension Database.Context {
+    /// The values the `@Relationships` property at `keyPath` of the value with `holderID` in `zone` points at, as this
+    /// context has them now, drafts included, in the order they were added, without fetching the holder:
+    ///
+    /// ```swift
+    /// let books: [Book] = try context.fetch(\Author.$books, of: 1)
+    /// ```
+    ///
+    /// - Throws: `DatabaseError.schema` when `Holder` has no placeholder to name the property by.
+    public func fetch<Holder: Decodable, T: Codable & Identifiable>(
+        _ keyPath: KeyPath<Holder, Relationships<T>>, of holderID: some Encodable, in zone: Zone = .default
+    ) throws(DatabaseError) -> [T] where T.ID: Codable & Sendable {
+        try fetch(try keyPath.relationships(of: holderID, in: zone))
+    }
+
     /// The values `relationships` point at, as this context has them now, drafts included, in the order they were
     /// added, as `fetch(_:)` reads a `@References` property: what a view holding them shows.
     ///

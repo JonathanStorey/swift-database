@@ -53,6 +53,31 @@ or `Book?`, is refused with a Fix-It that writes `[Book]`.
   `try shelf.$books.remove(book, using: context)`. Each returns whether it changed anything. A book the context has
   none of is inserted with its reference, and so is the shelf.
 - Reads go through a context too: `try context.fetch(shelf.$books)` gives `[Book]`, drafts included.
+- `$books.ids` is the books' ids as the references held them when the shelf was read, in the order they were added.
+
+### Without the holder: key paths and ids
+
+| Call | What it does |
+| --- | --- |
+| `try context.fetch(\Author.$books, of: 1)` | The author's books, drafts included, without fetching the author. `Database` has the same. |
+| `try context.insert(book, into: shelf, at: \.$books)` | Adds a reference, as `insert(_:using:)` does. |
+| `try context.remove(book, from: shelf, at: \.$books)` | Removes a reference. Both values stay. |
+| `batch.insert(book, into: shelf, at: \.$books)` | Adds a reference in a transaction, inserting either value the database has none of. |
+| `batch.insert(id: "b1", into: "s1", at: \Shelf.$books)` | Adds a reference by ids alone, inserting no value, for an import or a seed. |
+| `batch.remove(book, from: shelf, at: \.$books)`, `batch.remove(id:from:at:)` | Remove a reference. Both values stay. |
+
+### In a predicate
+
+A predicate reads a property's references through `ids`:
+
+```swift
+#Predicate<Book> { $0.$authors.ids.contains(authorID) }
+#Predicate<Book> { $0.$authors.ids.contains { $0 == authorID } }
+#Predicate<Book> { $0.$authors.ids.isEmpty }
+```
+
+Each runs in SQLite as the same indexed subquery on the references table that `@References` predicates use, so it
+combines with the rest of a predicate and works in `@Records(where:)`.
 
 ### In a view
 
@@ -135,6 +160,17 @@ read what `LastRead` holds and register keyed observation: the list's dependenci
 dependency when that value is read. A reference added or removed refreshes the list, and an edit to one book refreshes
 only the views that read that book.
 
+### Key paths and predicates
+
+A `$books` key path cannot be found in the JSON, since `$books` is computed. Instead, `relationshipEnd()` reads it on
+Versioning's placeholder value, whose `$books` names its own type and property, and keeps the answer per key path. The
+id-only reads and writes combine that with the id to make a `Relationship.Reference.Path`, the address each end of a
+reference row has, and reuse what `@References` uses: one indexed read of the holder's references, then its targets.
+
+In a predicate, `\Book.$authors.ids` is found by the placeholder too: the marker decodes the placeholder's ids, and
+`ids` encodes as them, so Versioning finds the path `$._relationship_authors`, whose `x-reference` names the property.
+From there the predicate translator treats it exactly as a `@References` property.
+
 ### Writing
 
 `insert` and `remove` read the property's current values through the context, then hand the context a one-element
@@ -149,9 +185,6 @@ are touched only on the main actor, inside `MainActor.assumeIsolated`.
 
 ## Not yet
 
-- **Predicates.** `#Predicate { $0.books.contains(...) }` has no path into the JSON, because `books` is a computed
-  property. Query through the other side, or through a `@References` property, until the plain-text reference fetch
-  exists.
-- **Batch and key-path writes.** `Batch.insert(_:into:at:)` and `Context.insert(_:into:at:)` take
-  `@Reference`/`@References` key paths. A `@Relationships` property is written with `insert(_:using:)` on a context.
+- **Predicates on the values themselves.** A predicate tests the ids, not the related values' properties, as
+  `$0.$authors.contains { $0.name == "A" }` would. Fetch the authors first, then test their ids.
 - **To-one.** A singular `@Relationship` is the next step. Until then, `@Reference` holds one.
