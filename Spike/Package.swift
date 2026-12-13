@@ -1,11 +1,18 @@
 // swift-tools-version: 6.0
+import CompilerPluginSupport
 import PackageDescription
 
 let package = Package(
     name: "RelationshipSpike",
     platforms: [.macOS(.v15), .iOS(.v18)],
+    products: [.library(name: "RelationshipSpike", targets: ["RelationshipSpike"])],
+    dependencies: [.package(url: "https://github.com/swiftlang/swift-syntax", "603.0.0"..<"605.0.0")],
     targets: [
-        .target(name: "RelationshipSpike"),
+        .macro(name: "RelationshipSpikeMacros", dependencies: [
+            .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
+            .product(name: "SwiftCompilerPlugin", package: "swift-syntax"),
+        ]),
+        .target(name: "RelationshipSpike", dependencies: ["RelationshipSpikeMacros"]),
         .testTarget(name: "RelationshipSpikeTests", dependencies: ["RelationshipSpike"]),
     ]
 )

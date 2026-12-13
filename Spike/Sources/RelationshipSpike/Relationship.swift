@@ -10,18 +10,27 @@ extension EnvironmentValues {
     @Entry public var relationshipContext: RelationshipContext? = nil
 }
 
-/// The spike: a DynamicProperty stored on a plain Codable, Sendable model struct.
+public enum DeleteAction: String, Codable, Sendable { case nullify, cascade }
+
+/// On a model property: makes it always empty and adds `$name`, the live collection's address.
+@attached(accessor, names: named(get))
+@attached(peer, names: prefixed(`$`))
+public macro Relationships(deleteAction: DeleteAction = .nullify) =
+    #externalMacro(module: "RelationshipSpikeMacros", type: "RelationshipsMacro")
+
+/// The spike: inert inside a model, alive once a view stores it.
 @propertyWrapper
 public struct Relationships<Child: Codable & Sendable>: Sendable, RandomAccessCollection {
-    public enum DeleteAction: String, Codable, Sendable { case nullify, cascade }
-
     public let deleteAction: DeleteAction
-    /// The holder's id, which the wrapper cannot learn from its enclosing struct.
-    public private(set) var holder: String?
+    /// The holder's id and the property's name, which the macro supplies.
+    public let holder: String?
+    public let name: String?
     @Environment(\.relationshipContext) private var context: RelationshipContext?
 
-    public init(deleteAction: DeleteAction = .nullify) {
+    public init(deleteAction: DeleteAction = .nullify, holder: String? = nil, name: String? = nil) {
         self.deleteAction = deleteAction
+        self.holder = holder
+        self.name = name
     }
 
     public var wrappedValue: [Child] {
@@ -31,28 +40,9 @@ public struct Relationships<Child: Codable & Sendable>: Sendable, RandomAccessCo
 
     public var projectedValue: Self { self }
 
-    public func held(by id: String) -> Self {
-        var copy: Self = self
-        copy.holder = id
-        return copy
-    }
-}
-
-extension Relationships: DynamicProperty {}
-
-extension Relationships: Codable {
-    public init(from decoder: any Decoder) throws {
-        self.init()
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode([String]())
-    }
-}
-
-extension Relationships {
     public var startIndex: Int { 0 }
     public var endIndex: Int { wrappedValue.count }
     public subscript(position: Int) -> Child { wrappedValue[position] }
 }
+
+extension Relationships: DynamicProperty {}

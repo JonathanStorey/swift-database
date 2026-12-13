@@ -14,3 +14,11 @@ jobs:
           swift --version
       - run: swift test 2>&1
         working-directory: Spike
+      - name: Clash, plain @Relationships in a view
+        continue-on-error: true
+        run: swift build --target Plain 2>&1
+        working-directory: Spike/Clash
+      - name: Clash, @Relationships<Child> in a view
+        continue-on-error: true
+        run: swift build --target Generic 2>&1
+        working-directory: Spike/Clash
