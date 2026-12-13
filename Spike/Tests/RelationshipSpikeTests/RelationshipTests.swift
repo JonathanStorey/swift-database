@@ -64,3 +64,24 @@ struct ChildList: View {
     print("seen without context:", none.counts)
     #expect(none.counts.last == 0)
 }
+
+/// No attribute at all: the wrapper type stored as a plain `let`, handed over by the memberwise init.
+struct PlainChildList: View {
+    let children: Relationships<Child>
+    let seen: Seen
+
+    var body: some View {
+        let _ = seen.counts.append(children.count)
+        ForEach(children) { Text($0.id) }
+    }
+}
+
+@MainActor @Test func aliveAsAPlainStoredProperty() {
+    let context = RelationshipContext()
+    context.children["r1"] = [Child(id: "a"), Child(id: "b")]
+    let seen = Seen()
+    let record = Record(id: "r1")
+    _ = ImageRenderer(content: PlainChildList(children: record.$children, seen: seen).environment(\.relationshipContext, context)).cgImage
+    print("plain let seen:", seen.counts)
+    #expect(seen.counts.last == 2)
+}
