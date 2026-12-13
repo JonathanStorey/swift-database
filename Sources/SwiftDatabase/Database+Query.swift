@@ -185,11 +185,17 @@ extension Database {
 }
 
 extension JSONSchema {
-    /// The name of each top-level `@Reference` and `@References` property, such as `tags` for the macro's `_tags`.
+    /// The name of each top-level `@Reference`, `@References` and `@Relationships` property, such as `tags`, read
+    /// from its `x-reference`, such as `"Note.tags: References<Tag>"`, whatever key the macro stores it under.
     var referenceNames: [String] {
         guard case .object(let properties, _) = self else { return [] }
         return properties.compactMap { property in
-            property.value.annotations.contains { if case .keyword("reference", _) = $0 { true } else { false } } ? String(property.key.dropFirst()) : nil
+            for case .keyword("reference", let values) in property.value.annotations {
+                guard let declared = values.first, let colon = declared.firstRange(of: ": "),
+                      let dot = declared[..<colon.lowerBound].firstIndex(of: ".") else { continue }
+                return String(declared[declared.index(after: dot)..<colon.lowerBound])
+            }
+            return nil
         }
     }
 }

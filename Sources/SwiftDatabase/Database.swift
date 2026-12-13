@@ -332,10 +332,16 @@ extension Database {
     /// cannot read: an Xcode runtime warning in a debug build, purple in the issue navigator as SwiftUI reports its own
     /// misuse, and `log(_:)` otherwise.
     func warn(_ text: String) {
+        Self.warn(text)
+    }
+
+    /// Reports a mistake in the app's code, as `warn(_:)` does, where no database is at hand, such as a
+    /// `Relationships` without a context.
+    static func warn(_ text: String) {
         #if DEBUG && canImport(os) && canImport(MachO)
         os_log(.fault, dso: runtimeIssueImage, log: runtimeIssues, "%@", text)
         #else
-        log(text)
+        Connection.log(text)
         #endif
     }
 }
