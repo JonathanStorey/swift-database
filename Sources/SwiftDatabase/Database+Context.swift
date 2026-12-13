@@ -573,6 +573,21 @@ extension Database {
             try remove(target, from: source[keyPath: keyPath].references)
         }
 
+        /// Adds `target` to the `@Relationships` property at `keyPath` of `source`, after the others, as
+        /// `insert(_:into:at:)` adds to a `@References` property, such as `try context.insert(book, into: shelf, at: \.$books)`.
+        public func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, into source: Source, at keyPath: KeyPath<Source, Relationships<Target>>
+        ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            try insert(target, into: source[keyPath: keyPath].references)
+        }
+
+        /// Removes `target` from the `@Relationships` property at `keyPath` of `source`. Both values stay.
+        public func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, from source: Source, at keyPath: KeyPath<Source, Relationships<Target>>
+        ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            try remove(target, from: source[keyPath: keyPath].references)
+        }
+
         /// The values of `type` in `zone` that `predicate` accepts, sorted by `sortBy`, past the first `offset`, and at
         /// most `limit` of them, as this context has them, as `ModelContext.fetch(_:)`, so a view shows any zone without
         /// touching the drafts this context keeps in others.

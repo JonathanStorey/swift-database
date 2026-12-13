@@ -89,9 +89,11 @@ extension Database {
                 guard let source = ids[holder]?.first else { continue }
                 // Whether the property holds many, from its declaration, such as "Note.tags: References<Tag>".
                 var isMany: Bool = false
-                if case .object(let properties, _)? = schemas[holder], let property = properties.first(where: { $0.key == "_" + name }) {
-                    for case .keyword("reference", let values) in property.value.annotations {
-                        isMany = values.first?.contains(": References<") ?? false
+                if case .object(let properties, _)? = schemas[holder] {
+                    for property in properties {
+                        for case .keyword("reference", let values) in property.value.annotations where values.first?.hasPrefix("\(holder).\(name): ") == true {
+                            isMany = values.first?.contains(": References<") ?? false
+                        }
                     }
                 }
                 let targets = (ids[relationship.target] ?? []).filter { relationship.target != holder || $0 != source }.prefix(isMany ? 3 : 1)

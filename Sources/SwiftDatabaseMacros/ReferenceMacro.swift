@@ -212,5 +212,5 @@ private extension DeclSyntaxProtocol {
 
 @main
 struct SwiftDatabaseMacrosPlugin: CompilerPlugin {
-    let providingMacros: [any Macro.Type] = [ReferenceMacro.self]
+    let providingMacros: [any Macro.Type] = [ReferenceMacro.self, RelationshipsMacro.self]
 }
