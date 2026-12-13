@@ -189,6 +189,34 @@ extension Related {
         try remove(through: context)
     }
 
+    /// Removes the reference to `value`, through the context in the view's environment, when the property holds that
+    /// value, as `Relationships.remove(_:)` does, and returns whether it did. A value it does not hold, such as one
+    /// another device has already replaced, is left alone.
+    @MainActor @discardableResult
+    public func remove(_ value: Target) -> Bool {
+        #if canImport(SwiftUI)
+        guard let context else {
+            Database<Local>.warn("Related.remove(_:) has no context. Give the view a database modifier, or use remove(_:using:).")
+            return false
+        }
+        do throws(DatabaseError) { return try remove(value.id, through: context) } catch {
+            context.log(error, "Related could not remove \(Target.self) \(value.id) from \(references.source?.name ?? "?")")
+            return false
+        }
+        #else
+        Database<Local>.warn("Related.remove(_:) has no context outside a view. Use remove(_:using:).")
+        return false
+        #endif
+    }
+
+    /// Removes the reference to `value` through `context`, as `remove(_:)` does, and returns whether it did.
+    ///
+    /// - Throws: `DatabaseError.schema` when this relationship belongs to no value's property.
+    @MainActor @discardableResult
+    public func remove<Server>(_ value: Target, using context: Database<Server>.Context) throws(DatabaseError) -> Bool {
+        try remove(value.id, through: context)
+    }
+
     /// Points the property at `value` through `context`, unless it holds it already.
     @MainActor private func insert(_ value: Target, through context: any RecordsContext) throws(DatabaseError) -> Bool {
         guard try context.fetch(references).values.last?.id != value.id else { return false }
@@ -197,9 +225,9 @@ extension Related {
         return true
     }
 
-    /// Removes the reference through `context`, when the property holds a value.
-    @MainActor private func remove(through context: any RecordsContext) throws(DatabaseError) -> Bool {
-        guard let held: Target = try context.fetch(references).values.last else { return false }
+    /// Removes the reference through `context`, when the property holds a value, or for an `id`, only that value.
+    @MainActor private func remove(_ id: Target.ID? = nil, through context: any RecordsContext) throws(DatabaseError) -> Bool {
+        guard let held: Target = try context.fetch(references).values.last, id == nil || held.id == id else { return false }
         try context.apply(CollectionDifference([.remove(offset: 0, element: held, associatedWith: nil)])!, to: references)
         return true
     }

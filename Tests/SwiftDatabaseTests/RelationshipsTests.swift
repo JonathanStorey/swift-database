@@ -272,8 +272,12 @@ struct RelationshipsTests {
         #expect(try context.fetch(book.$shelf)?.id == "s2", "Setting another replaces it.")
         #expect(try context.fetch(Shelf(id: "s1").$books).isEmpty)
 
-        #expect(try book.$shelf.remove(using: context))
+        #expect(try !book.$shelf.remove(Shelf(id: "s1"), using: context), "Not the shelf it holds.")
+        #expect(try context.fetch(book.$shelf)?.id == "s2")
+        #expect(try book.$shelf.remove(Shelf(id: "s2"), using: context))
         #expect(try !book.$shelf.remove(using: context))
+        try book.$shelf.insert(Shelf(id: "s2"), using: context)
+        #expect(try book.$shelf.remove(using: context))
         #expect(try context.fetch(book.$shelf) == nil)
         #expect(try context.fetch(Shelf.self, id: "s2") != nil, ".nullify keeps it.")
     }
