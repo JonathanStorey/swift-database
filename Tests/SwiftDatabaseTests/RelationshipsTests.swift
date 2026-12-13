@@ -19,6 +19,7 @@ struct RelationshipsTests {
 
     struct Book: Codable, Hashable, Identifiable {
         var id: String
+        var title: String = ""
         @Reference(from: \Shelf.books) var shelf: Reference<Shelf>
         @Relationships var authors: [Author]
         init(id: String) { self.id = id }
@@ -183,6 +184,7 @@ struct RelationshipsTests {
     final class Seen {
         var books: [[String]] = []
         var isLive: [Bool] = []
+        var bindings: [Binding<Book>] = []
     }
 
     /// The same attribute as the model, bare, set from the model's `$books`.
@@ -217,6 +219,48 @@ struct RelationshipsTests {
         _ = ImageRenderer(content: ShelfBooks(shelf: shelf, seen: none)).cgImage
         #expect(none.books.last == [], "Without a context there are no values.")
         #expect(none.isLive.last == false)
+    }
+
+    /// Each book as a binding, in a `ForEach` and in a `List`.
+    struct EditableBooks: View {
+        @Relationships var books: [Book]
+        let seen: Seen
+
+        init(shelf: Shelf, seen: Seen) {
+            _books = shelf.$books
+            self.seen = seen
+        }
+
+        var body: some View {
+            ForEach($books) { $book in
+                let _ = seen.bindings.append($book)
+                TextField("Title", text: $book.title)
+            }
+            List($books) { $book in Text(book.title) }
+        }
+    }
+
+    @Test func eachValueIsABindingFoundByIdThatDraftsEdits() throws {
+        let context = try context()
+        let shelf = Shelf(id: "s1")
+        try shelf.$books.insert(Book(id: "b1"), using: context)
+        try shelf.$books.insert(Book(id: "b2"), using: context)
+
+        let seen = Seen()
+        _ = ImageRenderer(content: EditableBooks(shelf: shelf, seen: seen).databaseContext(context)).cgImage
+        let bindings: [Binding<Book>] = Array(seen.bindings.prefix(2))
+        #expect(bindings.map(\.wrappedValue.id) == ["b1", "b2"])
+
+        bindings[1].wrappedValue.title = "Edited"
+        #expect(try context.fetch(Book.self, id: "b2")?.title == "Edited", "An edit drafts the value itself.")
+
+        _ = try shelf.$books.remove(Book(id: "b1"), using: context)
+        #expect(bindings[1].wrappedValue.id == "b2", "Found by id, not position.")
+        #expect(bindings[0].wrappedValue.id == "b1", "A value no longer held reads as last seen.")
+
+        bindings[1].wrappedValue = Book(id: "b9")
+        #expect(try context.fetch(Book.self, id: "b9") == nil, "Changing the id changes nothing, which is a runtime warning.")
+        #expect(try context.fetch(Book.self, id: "b2")?.title == "Edited")
     }
     #endif
 }

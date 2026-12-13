@@ -93,6 +93,12 @@ combines with the rest of a predicate and works in `@Records(where:)`.
   here too.
 - `count` is the number of values there are to show. A reference whose value is missing, because it was deleted on
   another device and not cleaned up yet or because sync delivered the reference first, is left out.
+- `ForEach($books) { $book in }` and `List($books) { $book in }` hand each row a `Binding<Book>`.
+  `TextField("Title", text: $book.title)` edits the book itself as a draft, with autosave and undo as for any draft.
+  Each binding finds its book by id, never by position, so rows stay right while books are added or removed. A book
+  the property no longer holds reads as last seen. An edit that changes the id changes nothing, which is a runtime
+  warning: which books the shelf holds changes only through `insert` and `remove`. `Relationships` itself stays a
+  read-only collection, not a `MutableCollection`.
 - All values load at once, with no paging. A very large one-to-many list, such as every track in a genre, is better
   read with `@Records(where:)`.
 
@@ -176,6 +182,13 @@ From there the predicate translator treats it exactly as a `@References` propert
 `insert` and `remove` read the property's current values through the context, then hand the context a one-element
 `CollectionDifference`, as `@Referenced` does. The context writes the reference row as a draft in the holder's zone,
 replaces the old one on a side that holds one, and inserts a value it has none of.
+
+### Bindings
+
+The `ForEach` initializer observes which values there are (the list's membership stamp), lays out rows by id, and
+builds each row a binding with the private `binding(to:)`. Its getter looks the id up in the values `update()` read and
+observes only that value's stamp, so an edit refreshes its row alone. Its setter checks the id, then calls
+`context.insert(_:zone:)` in the zone of the holder. The `List` initializer wraps the same `ForEach`.
 
 ### Equality, hashing and concurrency
 
