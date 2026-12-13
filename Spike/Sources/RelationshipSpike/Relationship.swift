@@ -12,7 +12,7 @@ extension EnvironmentValues {
 
 /// The spike: a DynamicProperty stored on a plain Codable, Sendable model struct.
 @propertyWrapper
-public struct Relationship<Child: Codable & Sendable>: Sendable {
+public struct Relationships<Child: Codable & Sendable>: Sendable, RandomAccessCollection {
     public enum DeleteAction: String, Codable, Sendable { case nullify, cascade }
 
     public let deleteAction: DeleteAction
@@ -38,9 +38,9 @@ public struct Relationship<Child: Codable & Sendable>: Sendable {
     }
 }
 
-extension Relationship: DynamicProperty {}
+extension Relationships: DynamicProperty {}
 
-extension Relationship: Codable {
+extension Relationships: Codable {
     public init(from decoder: any Decoder) throws {
         self.init()
     }
@@ -49,4 +49,10 @@ extension Relationship: Codable {
         var container = encoder.singleValueContainer()
         try container.encode([String]())
     }
+}
+
+extension Relationships {
+    public var startIndex: Int { 0 }
+    public var endIndex: Int { wrappedValue.count }
+    public subscript(position: Int) -> Child { wrappedValue[position] }
 }

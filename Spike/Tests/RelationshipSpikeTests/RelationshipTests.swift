@@ -9,7 +9,7 @@ struct Child: Codable, Sendable, Identifiable, Equatable {
 
 struct Record: Codable, Sendable, Identifiable {
     var id: String
-    @Relationship(deleteAction: .cascade) var children: [Child]
+    @Relationships(deleteAction: .cascade) var children: [Child]
 }
 
 @MainActor final class Seen {
@@ -17,7 +17,7 @@ struct Record: Codable, Sendable, Identifiable {
 }
 
 struct ChildList: View {
-    @Relationship<Child> var children: [Child]
+    @Relationships<Child> var children: [Child]
     let seen: Seen
 
     init(record: Record, seen: Seen) {
@@ -58,4 +58,28 @@ struct ChildList: View {
     _ = ImageRenderer(content: ChildList(record: Record(id: "r1"), seen: none)).cgImage
     print("seen without context:", none.counts)
     #expect(none.counts.last == 0)
+}
+
+struct ChildCollection: View {
+    @Relationships<Child> var children: [Child]
+    let seen: Seen
+
+    init(record: Record, seen: Seen) {
+        _children = record.$children.held(by: record.id)
+        self.seen = seen
+    }
+
+    var body: some View {
+        let _ = seen.counts.append($children.count)
+        ForEach($children) { Text($0.id) }
+    }
+}
+
+@MainActor @Test func projectedValueIsTheCollection() {
+    let context = RelationshipContext()
+    context.children["r1"] = [Child(id: "a"), Child(id: "b"), Child(id: "c")]
+    let seen = Seen()
+    _ = ImageRenderer(content: ChildCollection(record: Record(id: "r1"), seen: seen).environment(\.relationshipContext, context)).cgImage
+    print("collection seen:", seen.counts)
+    #expect(seen.counts.last == 3)
 }
