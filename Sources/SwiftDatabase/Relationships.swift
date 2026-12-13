@@ -264,7 +264,7 @@ extension Relationships: DynamicProperty {
     /// The values `update()` read, observing, for the body reading them, which values there are and the values at
     /// `positions`, or every value for `nil`, so the view refreshes when a reference of the property, or one of those
     /// values, changes. None without a context.
-    private func loaded(observing positions: Range<Int>?) -> [Target] {
+    fileprivate func loaded(observing positions: Range<Int>?) -> [Target] {
         guard let context, references.source != nil else { return [] }
         let last: LastRead<Target> = last
         // Views read it on the main actor, which a collection's requirements cannot say.
@@ -284,7 +284,7 @@ extension Relationships: DynamicProperty {
     /// through the context in the environment, in the zone of the value the references belong to. Once the property
     /// no longer holds it, reading gives the value last seen. An edit changing the id changes nothing, which is a
     /// runtime warning: which values the property holds changes through `insert(_:)` and `remove(_:)`.
-    @MainActor private func binding(to value: Target) -> Binding<Target> {
+    @MainActor fileprivate func binding(to value: Target) -> Binding<Target> {
         let id: Target.ID = value.id
         return Binding(get: { @MainActor in
             // Found by id, since another value added or removed moves it.
