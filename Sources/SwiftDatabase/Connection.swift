@@ -16,6 +16,9 @@ struct Connection: ~Copyable {
     /// How many of SQLite's counted writes were rolled back on purpose, as a context's drafts written in for one query,
     /// so `changes` leaves them out.
     var discarded: Int = 0
+    /// `changes` when the statistics were last brought up to date, so a write that adds or changes many rows since,
+    /// such as a first sync or a seed, refreshes them.
+    var optimized: Int = 0
 
     init(path: String) throws(DatabaseError) {
         var handle: OpaquePointer?
@@ -39,6 +42,8 @@ struct Connection: ~Copyable {
 
     deinit {
         for statement in statements.pointee.values { sqlite3_finalize(statement) }
+        // Statistics for what this connection wrote since they were last refreshed, as SQLite advises before closing.
+        sqlite3_exec(handle, "PRAGMA optimize", nil, nil, nil)
         statements.deinitialize(count: 1)
         statements.deallocate()
         sqlite3_close_v2(handle)
@@ -59,7 +64,7 @@ extension Connection {
     /// combining accent, as it does in a `Predicate`. Each `JSONFilter.StringMethod` is a function of
     /// its name, such as `contains(value ->> '$.title', 'ab')`, which tests text with the method itself and is `0` for
     /// anything else, and `character_count` counts text's characters as `String.count` does.
-    func configure() throws(DatabaseError) {
+    mutating func configure() throws(DatabaseError) {
         try execute("PRAGMA journal_mode = WAL")
         try execute("PRAGMA synchronous = NORMAL")
         // Each collation compares text as Swift does, so SQL filters and sorts exactly as Swift would: `SWIFT` with
@@ -278,11 +283,20 @@ extension Connection {
 
 extension Connection {
     /// Runs `body` inside one transaction that commits when it returns and rolls back when it throws.
-    func transaction<Result>(_ body: (borrowing Connection) throws(DatabaseError) -> Result) throws(DatabaseError) -> Result {
+    ///
+    /// Once 500 rows or more have changed since the statistics were last refreshed, `PRAGMA optimize` refreshes those
+    /// of each table whose size changed enough to matter. Without them SQLite prefers the primary key's range of a
+    /// type to an `@Indexed` property's index, so an equality on a seeded table scanned every value of the type.
+    mutating func transaction<Result>(_ body: (borrowing Connection) throws(DatabaseError) -> Result) throws(DatabaseError) -> Result {
         try execute("BEGIN IMMEDIATE")
         do {
             let result = try body(self)
             try execute("COMMIT")
+            if changes - optimized >= 500 {
+                // Only a faster plan depends on it, so a failure is no reason to report a committed write as failed.
+                _ = try? execute("PRAGMA optimize = 0x10002")
+                optimized = changes
+            }
             return result
         } catch {
             _ = try? execute("ROLLBACK")

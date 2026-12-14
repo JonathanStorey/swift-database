@@ -141,7 +141,7 @@ struct FilterSQLTests {
         try database.transaction { $0.insert(Self.items) }
         for predicate in Self.predicates {
             let filter = try #require(JSONFilter(predicate))
-            let found = Set(try database.rows(of: "Item", where: filter, in: Zone.default).map(\.id.id))
+            let found = Set(try database.rows(of: "Item", where: filter, in: Zone.default).map(\.id.value))
             let expected = Set(try Self.items.filter { try predicate.evaluate($0) }.map { JSONRepresentation(identifier: $0.id) })
             #expect(found == expected, "\(filter)")
         }
@@ -152,7 +152,7 @@ struct FilterSQLTests {
         try database.transaction { $0.insert(Self.items) }
         // Built by hand, since only Apple's Foundation translates the method from a predicate.
         for search in ["", "E", "\u{E9}", "zeb"] {
-            let found = Set(try database.rows(of: "Item", where: .string(["title"], .localizedStandardContains, search), in: Zone.default).map(\.id.id))
+            let found = Set(try database.rows(of: "Item", where: .string(["title"], .localizedStandardContains, search), in: Zone.default).map(\.id.value))
             let expected = Set(Self.items.filter { $0.title.localizedStandardContains(search) }.map { JSONRepresentation(identifier: $0.id) })
             #expect(found == expected, "localizedStandardContains(\(search))")
         }

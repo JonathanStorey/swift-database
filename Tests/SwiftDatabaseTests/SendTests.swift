@@ -98,7 +98,7 @@ struct SendTests {
         try database.transaction { $0.insert([Note(id: "1", title: "B"), Note(id: "2", title: "C")]) }
         try await database.sync()
         let sent = server.sent.withLock { $0 }
-        #expect(sent.map(\.id.id) == ["1", "2"])
+        #expect(sent.map(\.id.value) == ["1", "2"])
         #expect(sent.map(\.tag) == ["01", nil])
         #expect(sent.map { $0.json.flatMap(JSONRepresentation.init(data:)) } == [json(#"{"id":"1","title":"B"}"#), json(#"{"id":"2","title":"C"}"#)])
     }

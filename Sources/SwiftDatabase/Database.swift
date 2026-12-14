@@ -136,7 +136,7 @@ public final class Database<Server: SyncableServer>: Sendable {
         } else {
             path = ":memory:"
         }
-        let connection = try Connection(path: path)
+        var connection = try Connection(path: path)
         try connection.configure()
         self.connection = Mutex(connection)
         try adopt()

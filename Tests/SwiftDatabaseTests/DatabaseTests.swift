@@ -176,4 +176,17 @@ struct DatabaseTests {
         let database = try LocalDatabase(for: [V2.Item.self], file: file)
         #expect(database.schemas["Item"] == (try JSONSchema(for: V2.Item.self)))
     }
+
+    @Test func anIDIsItsStoredTextAndEncodesItsValue() throws {
+        typealias ID = LocalDatabase.Snapshot.ID
+        let number = ID(type: "Note", id: 42, zone: .default), text = ID(type: "Note", id: "a/b", zone: "Work")
+        #expect(number.id == "42" && text.id == #""a/b""#, "Canonical JSON text, as the id column holds it.")
+        #expect(number == ID(type: "Note", stored: "42", zone: .default))
+        #expect(number.value == 42 && text.value == "a/b")
+        #expect(number.text == #"{"id":42,"type":"Note","zone":"Default"}"#, "Encoded with the id as its JSON value, as before.")
+        #expect(ID(text: text.text) == text)
+        let database = try LocalDatabase(for: [Note.self], file: nil)
+        try database.transaction { $0.insert(Note(id: "a/b", title: "A")) }
+        #expect(try database.rows(where: "type = 'Note'", from: #""values""#).map(\.id) == [ID(Note.self, id: "a/b")], "A row read back is the id made in code.")
+    }
 }

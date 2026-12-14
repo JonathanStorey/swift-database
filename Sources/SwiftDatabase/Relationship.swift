@@ -200,7 +200,7 @@ extension _RelationshipStorage: Codable {
     public init(from decoder: any Decoder) throws {
         // A value stored under a key is held under its storage name, which the decoder names.
         let holderType: String = decoder.userInfo[.holderType] as? String ?? String(describing: Description.Holder.self)
-        guard let references = decoder.userInfo[.references] as? [Relationship.Reference], let id = decoder.userInfo[.holder] as? JSONRepresentation else {
+        guard let references = decoder.userInfo[.references] as? [Relationship.Reference], let id = decoder.userInfo[.holder] as? String else {
             let container = try? decoder.singleValueContainer()
             let ids: [Description.Target.ID] = Description.isMany
                 ? (try? container?.decode([Description.Target.ID].self)) ?? []
@@ -208,7 +208,7 @@ extension _RelationshipStorage: Codable {
             self.init(References(ids))
             return
         }
-        let holder = Relationship.Reference.Path(type: holderType, path: Description.name, id: id)
+        let holder = Relationship.Reference.Path(type: holderType, path: Description.name, stored: id)
         self.init(References(references, from: holder, zone: decoder.userInfo[.zone] as? JSONRepresentation,
                              read: decoder.userInfo[.read] as? References<Description.Target>.Read))
     }
@@ -258,7 +258,7 @@ extension CodingUserInfoKey {
     /// Every saved reference touching the value being decoded, as `[Relationship.Reference]`, which fill its
     /// `@Reference` and `@References` properties.
     static let references = CodingUserInfoKey(rawValue: "SwiftDatabase.references")!
-    /// The id of the value being decoded, as `JSONRepresentation`, which names it in its references.
+    /// The id of the value being decoded, as its stored JSON text, which names it in its references.
     static let holder = CodingUserInfoKey(rawValue: "SwiftDatabase.holder")!
     /// The zone of the value being decoded, as `JSONRepresentation`, which its references keep so their targets are
     /// read from the same zone.

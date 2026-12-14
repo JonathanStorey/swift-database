@@ -99,7 +99,7 @@ struct ObserveTests {
         let database = try TaggedDatabase(for: [Note.self], file: nil)
         let seen = Mutex<[String]>([])
         let observer = database.observe { transaction in
-            let keys = transaction.ids.compactMap { try? JSONDecoder().decode(String.self, from: Data($0.id.text.utf8)) }
+            let keys = transaction.ids.compactMap { try? JSONDecoder().decode(String.self, from: Data($0.id.utf8)) }
             let titles = keys.compactMap { try? database.fetch(Note.self, id: $0) }.map(\.title)
             seen.withLock { $0 += titles }
             // A write from a handler is delivered after the one being handled, never during it.

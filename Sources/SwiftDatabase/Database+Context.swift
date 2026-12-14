@@ -456,7 +456,7 @@ extension Database {
             for identifier in identifiers {
                 let json: Data? = drafts[identifier].map { $0.ours.map { Data($0.description.utf8) } } ?? saved[identifier]
                 guard let json else { continue }
-                let userInfo: [CodingUserInfoKey: any Sendable] = [.references: references[[identifier.type, identifier.id.text], default: []], .holder: identifier.id, .zone: JSONRepresentation(identifier: identifier.zone), .read: read]
+                let userInfo: [CodingUserInfoKey: any Sendable] = [.references: references[[identifier.type, identifier.id], default: []], .holder: identifier.id, .zone: JSONRepresentation(identifier: identifier.zone), .read: read]
                 if let value: T = database.decode(type, from: json, id: identifier, userInfo: userInfo) { values.append(value) }
             }
             return values
@@ -758,7 +758,7 @@ extension Database {
                 guard saved == nil, id.type != referenceType, drafts[id]?.ours == nil else { continue }
                 for (key, draft) in drafts where key.type == referenceType && key.zone == id.zone {
                     guard let reference = draft.ours.flatMap({ try? $0.decode(Relationship.Reference.self) }),
-                          [reference.source, reference.target].contains(where: { $0.type == id.type && $0.id == id.id.text }) else { continue }
+                          [reference.source, reference.target].contains(where: { $0.type == id.type && $0.id == id.id }) else { continue }
                     drafts[key] = nil
                     changed(key, from: draft.ours, to: nil)
                 }
@@ -804,16 +804,15 @@ extension Database {
         ///
         /// - Throws: `.schema` when `references` were read from no property pointing at `T`.
         private func id<T: Identifiable>(of references: References<T>) throws(Error) -> Snapshot.ID {
-            guard let source = references.source, database.relationships[source.name]?.target == String(describing: T.self),
-                  let id = JSONRepresentation(text: source.id) else {
+            guard let source = references.source, database.relationships[source.name]?.target == String(describing: T.self) else {
                 throw .schema("\(references.source?.name ?? "These references") is not a @Reference or @References property pointing at \(T.self).")
             }
             if let zone: Zone = references.zone.flatMap({ try? $0.decode(Zone.self) }) {
-                return Snapshot.ID(type: source.type, id: id, zone: zone)
+                return Snapshot.ID(type: source.type, stored: source.id, zone: zone)
             }
             // A value made in code knows no zone, so it is where this context holds it, such as `insert(_:in:)` put it.
-            let zones: [Zone] = drafts.compactMap { key, draft in key.type == source.type && key.id == id && draft.ours != nil ? key.zone : nil }
-            return Snapshot.ID(type: source.type, id: id, zone: zones.count == 1 ? zones[0] : Zone.default)
+            let zones: [Zone] = drafts.compactMap { key, draft in key.type == source.type && key.id == source.id && draft.ours != nil ? key.zone : nil }
+            return Snapshot.ID(type: source.type, stored: source.id, zone: zones.count == 1 ? zones[0] : Zone.default)
         }
 
         /// Every reference touching the value `id`, from its own properties or as a one-sided reference's target: its
@@ -829,7 +828,7 @@ extension Database {
             let saved: [Relationship.Reference] = try database.references(of: ids)
             var references: [Relationship.Reference] = saved.filter { drafts[Snapshot.ID(type: type, id: $0.id, zone: zone)] == nil }
             // Each value as a reference's end names it: its type and its id's text.
-            let values: Set<[String]> = Set(ids.map { [$0.type, $0.id.text] })
+            let values: Set<[String]> = Set(ids.map { [$0.type, $0.id] })
             for (key, draft) in drafts where key.type == type && key.zone == zone {
                 guard let reference = draft.ours.flatMap({ try? $0.decode(Relationship.Reference.self) }),
                       [reference.source, reference.target].contains(where: { values.contains([$0.type, $0.id]) }) else { continue }
@@ -894,8 +893,7 @@ extension Database {
             }
             guard let reference = (new ?? old).flatMap({ try? $0.decode(Relationship.Reference.self) }) else { return }
             for end in [reference.source, reference.target] {
-                guard let id: JSONRepresentation = JSONRepresentation(text: end.id) else { continue }
-                notify(.value(Snapshot.ID(type: end.type, id: id, zone: zone)))
+                notify(.value(Snapshot.ID(type: end.type, stored: end.id, zone: zone)))
                 notify(.references(end, zone))
                 notify(.property(nil, of: end.type, zone))
                 if let path: String = end.path { notify(.property(path, of: end.type, zone)) }
