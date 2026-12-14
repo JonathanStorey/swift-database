@@ -89,6 +89,9 @@ extension Relationship {
 }
 
 extension Relationship.Reference {
+    /// The type name references are stored under, `"Reference"`.
+    static let typeName: String = String(describing: Relationship.Reference.self)
+
     /// The reference a row of `references` holds, its columns from `source_type` to `timestamp` in order, an empty
     /// path for an end without a property, or `nil` when they cannot be read.
     init?(columns: [(any Sendable)?]) {
@@ -144,20 +147,5 @@ extension Relationship.Reference: Mergeable {
 
     func merging(with theirs: Self) -> Self {
         theirs.timestamp > timestamp ? theirs : self
-    }
-}
-
-extension Dictionary where Key == [String], Value == [Relationship.Reference] {
-    /// `references` sorted out by the value at each end, keyed by its type and its id's JSON text, such as
-    /// `["Note", "\"n1\""]`, so a value read with many others decodes only its own references rather than scan them all.
-    init(byEnd references: [Relationship.Reference]) {
-        self.init()
-        for reference in references {
-            self[[reference.source.type, reference.source.id], default: []].append(reference)
-            // A reference from a value to itself is listed once.
-            if reference.target.type != reference.source.type || reference.target.id != reference.source.id {
-                self[[reference.target.type, reference.target.id], default: []].append(reference)
-            }
-        }
     }
 }

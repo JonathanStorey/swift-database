@@ -180,14 +180,12 @@ note's record. Whatever it stores must let it rebuild each snapshot it was sent,
 folding references keeps each one's id and JSON in that field. Then it never needs the database's rules, such as how
 a reference's id is made.
 
-**Joins read the database.** `session.fetch(_:where:in:)` returns the snapshots of one type in one zone that a
-`JSONFilter` accepts, as `CKQuery(recordType:predicate:)` finds records, such as every reference to or from a note:
+**Joins read the database.** `session.fetch(_:in:)` returns every snapshot of one type in one zone, as
+`CKQuery(recordType:predicate:)` finds records of one type, such as every reference, from which a server folding
+references keeps those whose `source` or `target` names the note:
 
 ```swift
-let note: String = noteID.text   // the note's id, as a reference stores it
-let references: [Database<NotesServer>.Snapshot] = try session.fetch("Reference", where: .or(
-    .comparison(["source", "id"], .equal, .string(note)),
-    .comparison(["target", "id"], .equal, .string(note))), in: zone)
+let references: [Database<NotesServer>.Snapshot] = try session.fetch("Reference", in: zone)
 ```
 
 ## The session
@@ -226,7 +224,7 @@ so whatever differs stays pending on top, and **revert** throws the local change
 | `pending()` | `[Snapshot]` | Get everything to send, each with its `patch` and `tag`. A removal has no JSON. |
 | `fetch(pending:)` | `[Snapshot]` | Get the pending snapshots of the ids an engine asks for. |
 | `fetch(id:)` | `Snapshot?` | Read one stored snapshot, such as a holder to send along with its references. |
-| `fetch(_:where:in:)` | `[Snapshot]` | Find the snapshots of one type in one zone that a `JSONFilter` accepts. |
+| `fetch(_:in:)` | `[Snapshot]` | Get every snapshot of one type in one zone. |
 | `observe(_:)` | `Observer` | Hear each committed transaction, such as the app's own changes. |
 
 ### Writing
@@ -571,7 +569,7 @@ Then:
   field. On every fetch of the holder's record, merge one reference snapshot for each entry, and call `delete(id:)`
   with the stored id of each entry the service dropped. The server never needs the database's rule for reference ids.
 - **Send the holder whenever one of its references changes.** For each pending reference, find every reference of its
-  holder with `session.fetch("Reference", where:in:)` and send the holder's record with all of them. Then rebase each
+  holder from `session.fetch("Reference", in:)` and send the holder's record with all of them. Then rebase each
   reference snapshot with the record's new tag.
 - **Merge lists yourself.** A folded to-many list gives up per-reference merging on the service: two devices adding
   different tags conflict on one record. Merge the two lists by reference id before saving.

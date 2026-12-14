@@ -38,9 +38,7 @@ extension View {
         autosync: Database<Server>.SyncStrategy? = .whenIdle(for: .seconds(2)),
         onSetup: @escaping (Result<Database<Server>, DatabaseError>) -> Void = { _ in }
     ) -> some View {
-        let opened: Database<Server> = openedDatabase(for: types, server: server, inMemory: inMemory, autosave: autosave,
-                                                      autosync: autosync, onSetup: onSetup)
-        return databaseContext(opened.mainContext)
+        database(openedDatabase(for: types, server: server, inMemory: inMemory, autosave: autosave, autosync: autosync, onSetup: onSetup))
     }
 
     /// Opens a `LocalDatabase` for `types`, once, and puts its `mainContext` in the environment, as
@@ -165,9 +163,7 @@ extension Scene {
         autosync: Database<Server>.SyncStrategy? = .whenIdle(for: .seconds(2)),
         onSetup: @escaping (Result<Database<Server>, DatabaseError>) -> Void = { _ in }
     ) -> some Scene {
-        let context: Database<Server>.Context = openedDatabase(for: types, server: server, inMemory: inMemory, autosave: autosave,
-                                                               autosync: autosync, onSetup: onSetup).mainContext
-        return environment(context).environment(\.recordsContext, context)
+        database(openedDatabase(for: types, server: server, inMemory: inMemory, autosave: autosave, autosync: autosync, onSetup: onSetup))
     }
 
     /// Opens a `LocalDatabase` for `types`, once, and puts its `mainContext` in the environment of every window. It never
@@ -188,7 +184,8 @@ extension Scene {
 
     /// Puts `database.mainContext` in the environment of every window, for a database the app opened itself.
     public func database<Server: SyncableServer>(_ database: Database<Server>) -> some Scene {
-        environment(database.mainContext).environment(\.recordsContext, database.mainContext)
+        let context: Database<Server>.Context = database.mainContext
+        return environment(context).environment(\.recordsContext, context)
     }
 
     /// Puts `zone` in the environment of every window, as `View.databaseZone(_:)` describes.

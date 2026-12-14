@@ -262,7 +262,7 @@ struct SessionTests {
         _ = observer
     }
 
-    @Test func aServerFetchesTheRowsOfATypeThatAFilterAccepts() throws {
+    @Test func aServerFetchesEveryRowOfATypeInAZone() throws {
         try database.transaction { batch in
             batch.insert(Note(id: "1", title: "A"))
             batch.insert(Note(id: "2", title: "B"))
@@ -270,14 +270,13 @@ struct SessionTests {
             batch.insert(Note(id: "4", title: "A"))
         }
         try database.transaction { $0.delete(Note.self, id: "4") }
-        let found = try session.fetch("Note", where: .comparison(["title"], .equal, .string("A")), in: .default)
-        #expect(found.map(\.id) == [id("1")])
-        #expect(try session.fetch("Note", where: .comparison(["title"], .equal, .string("A")), in: "work").map(\.id) == [id("3", in: "work")])
-        #expect(try session.fetch("Tag", where: .constant(true), in: .default).isEmpty)
+        #expect(try session.fetch("Note", in: .default).map(\.id) == [id("1"), id("2")], "A removal is left out.")
+        #expect(try session.fetch("Note", in: "work").map(\.id) == [id("3", in: "work")])
+        #expect(try session.fetch("Tag", in: .default).isEmpty)
     }
 }
 
-/// A server joining values with their references through `Session.fetch(_:where:in:)`.
+/// A server joining values with their references through `Session.fetch(_:in:)`.
 @MainActor
 struct SessionReferenceTests {
     typealias Note = ReferenceTests.Note
@@ -293,9 +292,12 @@ struct SessionReferenceTests {
         try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.$notes)
         try context.save()
         let note: String = JSONRepresentation.string("n1").text
-        let references = try LocalDatabase.Session(database: database).fetch(
-            "Reference", where: .or(.comparison(["source", "id"], .equal, .string(note)), .comparison(["target", "id"], .equal, .string(note))), in: "Default")
-        #expect(references.count == 3)
-        #expect(Set(try references.map { try JSONDecoder().decode(Relationship.Reference.self, from: #require($0.json)).source.type }) == ["Note", "Folder"])
+        let references: [Relationship.Reference] = try LocalDatabase.Session(database: database).fetch("Reference", in: "Default").map {
+            try JSONDecoder().decode(Relationship.Reference.self, from: #require($0.json))
+        }
+        #expect(references.count == 4)
+        let held: [Relationship.Reference] = references.filter { $0.source.id == note || $0.target.id == note }
+        #expect(held.count == 3)
+        #expect(Set(held.map(\.source.type)) == ["Note", "Folder"])
     }
 }

@@ -94,9 +94,8 @@ extension Dictionary where Key == String {
     /// `Preferences`, so values stored under keys are read, merged and synced as their type is, leaving out the
     /// reference rows, which are never stored under a key.
     func addingStorage() -> Self {
-        let referenceType: String = String(describing: Relationship.Reference.self)
         var all: Self = self
-        for (name, value) in self where name != referenceType {
+        for (name, value) in self where name != Relationship.Reference.typeName {
             all[String(storageOf: name)] = value
         }
         return all

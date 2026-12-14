@@ -85,7 +85,6 @@ struct ReferencesTests {
         #expect(database.relationships["Shelf.books"]?.deleteRule == .cascade)
         #expect(database.relationships["Book.authors"]?.kind == .manyToMany)
         #expect(database.relationships["Author.books"]?.inverse == "authors")
-        #expect(try JSONSchema(for: Shelf.self).referenceNames == ["books"])
     }
 
     @Test func insertAndRemoveGoThroughAContext() throws {

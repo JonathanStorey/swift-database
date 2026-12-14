@@ -57,8 +57,7 @@ extension Connection {
     /// `values` is keyed by `zone`, `owner` (`''` for the user's own zone), `type` and `id` (the id's JSON text), in that
     /// order, so a type in a zone, or one value, is a range of the key. `references` is keyed by `zone`, `owner` and the
     /// reference's id, with each end in columns of its own, `''` for an end held by no property, and indexes on each
-    /// end. Every `@Indexed` property has an index of its own on `values`, which `Database.updateIndexes()` makes. An
-    /// older file, which kept the whole address as one JSON `id` and a `patch` back to the base, moves over once here.
+    /// end. Every `@Indexed` property has an index of its own on `values`, which `Database.updateIndexes()` makes.
     ///
     /// The `SWIFT` collation compares text as Swift's `String` does, so `"é"` written as one scalar equals `"e"` with a
     /// combining accent, as it does in a `Predicate`. Each `JSONFilter.StringMethod` is a function of
@@ -149,18 +148,7 @@ extension Connection {
             sqlite3_result_int64(context, Int64(string.count))
         }, nil, nil, nil)
         guard code == SQLITE_OK else { throw DatabaseError(code: code, handle: handle) }
-        // A file from before the identity had columns of its own is moved over once, in one transaction.
-        if try !execute(#"SELECT 1 FROM pragma_table_info('values') WHERE name = 'patch'"#).isEmpty {
-            try transaction { (connection) throws(DatabaseError) in
-                try connection.execute(#"DROP VIEW IF EXISTS "references""#)
-                try connection.execute(#"ALTER TABLE "values" RENAME TO values_old"#)
-                try connection.makeTables()
-                try connection.moveOldValues()
-                try connection.execute("DROP TABLE values_old")
-            }
-        } else {
-            try makeTables()
-        }
+        try makeTables()
         try execute("CREATE TABLE IF NOT EXISTS sync (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID")
     }
 
@@ -364,14 +352,14 @@ struct Stored {
 extension Connection {
     func stored(_ key: Key) throws(DatabaseError) -> Stored? {
         // A value is read from its own table, without the view's work of building each reference's JSON.
-        let table: String = key.type == Self.referenceType ? "snapshots" : #""values""#
+        let table: String = key.type == Relationship.Reference.typeName ? "snapshots" : #""values""#
         return try execute(#"SELECT value, base, modified FROM \#(table) WHERE zone = ? AND owner = ? AND type = ? AND id = ?"#, [key.zone, key.owner, key.type, key.id])
             .first.map { Stored(value: $0[0] as? String, base: $0[1] as? String, modified: Date(stored: $0[2])) }
     }
 
     /// Stores `value`, `base` and `modified`, keeping any stored tag and clearing any error.
     func update(_ key: Key, value: String?, base: String?, modified: Date?) throws(DatabaseError) {
-        guard key.type == Self.referenceType else {
+        guard key.type == Relationship.Reference.typeName else {
             try execute(#"""
                 INSERT INTO "values" (zone, owner, type, id, value, base, modified) VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT DO UPDATE SET value = excluded.value, base = excluded.base, modified = excluded.modified, error = NULL
@@ -407,7 +395,7 @@ extension Connection {
     /// Stores `tag`, keeping any stored value and base and clearing any error. A reference without a row has no ends
     /// to store it with, so it is left out.
     func update(_ key: Key, tag: Data?) throws(DatabaseError) {
-        if key.type == Self.referenceType {
+        if key.type == Relationship.Reference.typeName {
             try execute(#"UPDATE "references" SET tag = ?, error = NULL WHERE zone = ? AND owner = ? AND id = ?"#, [tag, key.zone, key.owner, key.id])
         } else {
             try execute(#"""
@@ -420,7 +408,7 @@ extension Connection {
     /// Stores `failure` in an existing row, changing nothing else, and returns whether the row held another.
     func update(_ key: Key, failure: Data?) throws(DatabaseError) -> Bool {
         // The column kept its first name, `error`, so files written before keep working.
-        if key.type == Self.referenceType {
+        if key.type == Relationship.Reference.typeName {
             return !(try execute(#"UPDATE "references" SET error = ? WHERE zone = ? AND owner = ? AND id = ? AND error IS NOT ? RETURNING id"#,
                                  [failure, key.zone, key.owner, key.id, failure])).isEmpty
         }
@@ -430,7 +418,7 @@ extension Connection {
 
     /// Stores `tag`, `value`, `base` and `modified`, clearing any error.
     func replace(_ key: Key, tag: Data?, value: String?, base: String?, modified: Date?) throws(DatabaseError) {
-        guard key.type == Self.referenceType else {
+        guard key.type == Relationship.Reference.typeName else {
             try execute(#"INSERT OR REPLACE INTO "values" (zone, owner, type, id, tag, value, base, modified) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"#,
                         [key.zone, key.owner, key.type, key.id, tag, value, base, modified?.timeIntervalSince1970])
             return
@@ -443,15 +431,13 @@ extension Connection {
     }
 
     func delete(_ key: Key) throws(DatabaseError) {
-        if key.type == Self.referenceType {
+        if key.type == Relationship.Reference.typeName {
             try execute(#"DELETE FROM "references" WHERE zone = ? AND owner = ? AND id = ?"#, [key.zone, key.owner, key.id])
         } else {
             try execute(#"DELETE FROM "values" WHERE zone = ? AND owner = ? AND type = ? AND id = ?"#, [key.zone, key.owner, key.type, key.id])
         }
     }
 
-    /// The type name a reference is stored under.
-    static var referenceType: String { String(describing: Relationship.Reference.self) }
 
     /// The columns of the reference `value` and `base`, the JSON of a `Relationship.Reference` or of a removal, in
     /// the order `references` lists them from `source_type` to `base`: both ends, then the timestamp of `value` and
@@ -476,39 +462,6 @@ extension Connection {
             return nil
         }
         return ends + [nil, baseTimestamp]
-    }
-
-    /// Moves every row of `values_old`, a file's table from before each row's address had columns of its own, into
-    /// `values` and `references`. The address was one JSON object of `type`, `id` and `zone`, where a version before
-    /// zones wrote none, which reads as `Zone.default`. The pending patch becomes the base it led back to.
-    fileprivate func moveOldValues() throws(DatabaseError) {
-        // Files from before a column was added lack it, and read it as `NULL`.
-        let names: Set<String> = Set(try execute("SELECT name FROM pragma_table_info('values_old')").compactMap { $0[0] as? String })
-        let selected: String = ["id", "value", "patch", "tag", "error", "modified"].map { names.contains($0) ? $0 : "NULL" }.joined(separator: ", ")
-        for columns in try execute("SELECT \(selected) FROM values_old") {
-            guard let text = columns[0] as? String, case .object(let address)? = JSONRepresentation(text: text),
-                  let typeValue = address.first(where: { $0.key == "type" })?.value, case .string(let type) = typeValue,
-                  let id = address.first(where: { $0.key == "id" })?.value else {
-                Self.log("\(columns[0] as? String ?? "?") unreadable identifier, left out")
-                continue
-            }
-            let zone: Zone = address.first(where: { $0.key == "zone" }).flatMap { try? $0.value.decode(Zone.self) } ?? .default
-            let value: String? = columns[1] as? String
-            var base: String? = nil
-            if let patch = columns[2] as? String {
-                let stored: Stored = Stored(value: value, base: nil)
-                guard let current = stored.current, let difference = JSONDifference(text: patch), let synced = current.applying(difference) else {
-                    Self.log("\(text) unreadable local changes, left out")
-                    continue
-                }
-                base = synced == .null ? "null" : synced.storedText
-            }
-            let key: Key = (zone.name, zone.owner ?? "", type, id.text)
-            // A value a version before zones wrote yields to one already in the default zone.
-            if try stored(key) != nil { continue }
-            try replace(key, tag: columns[3] as? Data, value: value, base: base, modified: Date(stored: columns[5]))
-            if let failure = columns[4] as? Data { _ = try update(key, failure: failure) }
-        }
     }
 
     /// Reports a problem the connection found, as `Database.log(_:)` does, on its own since it has no database.
@@ -553,23 +506,6 @@ extension JSONRepresentation {
         case .object(let object): .object(object.map { (key: $0.key, value: $0.value.sortingKeys) }.sorted { $0.key < $1.key })
         default: self
         }
-    }
-}
-
-extension JSONDifference {
-    /// The difference `text` encodes, or `nil` when it cannot be read.
-    init?(text: String) {
-        guard let value = try? JSONDecoder().decode(JSONDifference.self, from: Data(text.utf8)) else { return nil }
-        self = value
-    }
-
-    /// The difference encoded as JSON text with sorted keys, so equal differences store the same text, or `nil`
-    /// when it is empty.
-    var text: String? {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        guard !isEmpty, let data = try? encoder.encode(self) else { return nil }
-        return String(decoding: data, as: UTF8.self)
     }
 }
 
