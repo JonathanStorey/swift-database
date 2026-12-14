@@ -243,7 +243,8 @@ extension Database {
         where T.ID: Codable & Sendable {
             let identifier = Snapshot.ID(type, id: id, zone: zone)
             observe(.value(identifier))
-            observe(.values(Self.referenceType, zone))
+            // A type with only `@Relationships` and `@Relationship` properties carries no references.
+            if database.schemas[identifier.type]?.readsReferences != false { observe(.values(Self.referenceType, zone)) }
             return try fetch(type, at: identifier)
         }
 
@@ -450,13 +451,19 @@ extension Database {
                 }
             }
             // Every value's references at once, sorted out by value, so each decodes only its own.
+            // None for a type with only `@Relationships` and `@Relationship` properties, which hold no ids.
+            let readsReferences: Bool = database.schemas[String(describing: type)]?.readsReferences == true
             let read = readStamp
-            let references: [[String]: [Relationship.Reference]] = .init(byEnd: try self.references(of: identifiers))
+            let references: [[String]: [Relationship.Reference]] = readsReferences ? .init(byEnd: try self.references(of: identifiers)) : [:]
             var values: [T] = []
             for identifier in identifiers {
                 let json: Data? = drafts[identifier].map { $0.ours.map { Data($0.description.utf8) } } ?? saved[identifier]
                 guard let json else { continue }
-                let userInfo: [CodingUserInfoKey: any Sendable] = [.references: references[[identifier.type, identifier.id], default: []], .holder: identifier.id, .zone: JSONRepresentation(identifier: identifier.zone), .read: read]
+                var userInfo: [CodingUserInfoKey: any Sendable] = [.holder: identifier.id, .zone: JSONRepresentation(identifier: identifier.zone)]
+                if readsReferences {
+                    userInfo[.references] = references[[identifier.type, identifier.id], default: []]
+                    userInfo[.read] = read
+                }
                 if let value: T = database.decode(type, from: json, id: identifier, userInfo: userInfo) { values.append(value) }
             }
             return values
@@ -478,9 +485,13 @@ extension Database {
         /// What decoding the value at `identifier` needs to fill its references as this context has them: each one
         /// touching it, its id, its zone, and its type's name, which a value stored under a key names its own.
         private func referenceInfo(for identifier: Snapshot.ID) throws(Error) -> [CodingUserInfoKey: any Sendable] {
+            var info: [CodingUserInfoKey: any Sendable] = [.holder: identifier.id, .holderType: identifier.type, .zone: JSONRepresentation(identifier: identifier.zone)]
+            // None for a type with only `@Relationships` and `@Relationship` properties, which hold no ids.
+            guard database.schemas[identifier.type]?.readsReferences == true else { return info }
             let read = readStamp
-            return [.references: try references(of: identifier), .holder: identifier.id, .holderType: identifier.type,
-                    .zone: JSONRepresentation(identifier: identifier.zone), .read: read]
+            info[.references] = try references(of: identifier)
+            info[.read] = read
+            return info
         }
 
         /// When this context reads references now: the database's write count, this context, and its draft count,
@@ -872,7 +883,7 @@ extension Database {
 
         /// Tells each view that read what changing the value `identifier` from `old` to `new` changed: the value, each
         /// property whose JSON differs, which values its type has when it came or went, and what is unsaved. A
-        /// reference changes the values at both ends and the properties holding it.
+        /// reference changes the properties holding it, and the values at both ends that carry their references.
         private func changed(_ identifier: Snapshot.ID, from old: JSONRepresentation?, to new: JSONRepresentation?) {
             guard old != new else { return }
             // A `Draft` changes in place, which `drafts` never sees.
@@ -895,9 +906,13 @@ extension Database {
             }
             guard let reference = (new ?? old).flatMap({ try? $0.decode(Relationship.Reference.self) }) else { return }
             for end in [reference.source, reference.target] {
-                notify(.value(Snapshot.ID(type: end.type, stored: end.id, zone: zone)))
+                // A value carries its references only through `@Reference` and `@References`, so one with only
+                // `@Relationships` and `@Relationship` properties reads the same.
+                if database.schemas[end.type]?.readsReferences != false {
+                    notify(.value(Snapshot.ID(type: end.type, stored: end.id, zone: zone)))
+                    notify(.property(nil, of: end.type, zone))
+                }
                 notify(.references(end, zone))
-                notify(.property(nil, of: end.type, zone))
                 if let path: String = end.path { notify(.property(path, of: end.type, zone)) }
             }
         }
@@ -983,8 +998,8 @@ extension Database.Context {
         return read.values
     }
 
-    /// What a query on the values of `type` in `zone` depends on as a list: which values there are, every reference,
-    /// which each value carries, and each property `predicate` and `sortBy` read, or any property when one cannot be
+    /// What a query on the values of `type` in `zone` depends on as a list: which values there are, every reference
+    /// when each value carries its references or the predicate tests one, and each property `predicate` and `sortBy` read, or any property when one cannot be
     /// named.
     private func dependencies<T: Codable & Identifiable>(
         of type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], in zone: Zone
@@ -1012,7 +1027,13 @@ extension Database.Context {
                 properties.insert(nil)
             }
         }
-        return [.values(name, zone), .values(Self.referenceType, zone)] + properties.map { .property($0, of: name, zone) } + targets
+        // Every reference, when each value carries its references, or the predicate tests one, or reads what cannot be
+        // named. A type with only `@Relationships` and `@Relationship` properties carries none.
+        let schema: JSONSchema? = database.schemas[name]
+        let readsReferences: Bool = schema?.readsReferences != false || properties.contains(nil)
+            || !properties.isDisjoint(with: (schema?.referenceNames ?? []).map(Optional.some))
+        return [.values(name, zone)] + (readsReferences ? [.values(Self.referenceType, zone)] : [])
+            + properties.map { .property($0, of: name, zone) } + targets
     }
 
     /// One value's unsaved change: the value as the app changed it, and the saved value it started from.

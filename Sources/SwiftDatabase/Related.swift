@@ -40,7 +40,7 @@ public macro Relationship<Root>(from inverse: PartialKeyPath<Root>) =
 /// context in the environment has it, drafts included.
 ///
 /// ```swift
-/// note.$folder.id              // the folder's id, as the note was fetched
+/// note.$folder.id              // nil: a model holds no id
 /// try note.$folder.insert(folder, using: context)
 ///
 /// // in a view holding `@Relationship var folder: Folder?`, set from `note.$folder`
@@ -48,9 +48,11 @@ public macro Relationship<Root>(from inverse: PartialKeyPath<Root>) =
 /// Picker("Folder", selection: $folder.binding) { … }
 /// ```
 ///
-/// Equality and hashing compare the references alone, so a model holding one stays `Hashable`.
+/// It holds no id: a fetched model's is as empty as one made in code, since a fetch reads no references for it. Equality
+/// and hashing compare the address alone, as ``Relationships`` does.
 public struct Related<Target: Codable & Identifiable>: Hashable where Target.ID: Codable & Sendable {
-    /// The references of the property, the newest of which is the one it holds.
+    /// The property's address: the value it belongs to, its zone and its type and property, as references with no
+    /// ids, which a context reads afresh each time, the newest of which is the value it holds.
     let references: References<Target>
     /// What deleting the value it belongs to does to its target, as the attribute says.
     public let deleteRule: Relationship.DeleteRule
@@ -84,14 +86,14 @@ public struct Related<Target: Codable & Identifiable>: Hashable where Target.ID:
         #endif
     }
 
-    /// The target's id, as the property's reference held it when its value was read: a fetched model's, as the
-    /// database saved it, or `nil` for a value made in code. A predicate reads the property through it:
+    /// The id of the value the property holds, as a view reads it, or `nil` in a model, which holds none. A predicate
+    /// reads the property's reference through it:
     ///
     /// ```swift
     /// #Predicate<Note> { $0.$folder.id == folderID }
     /// #Predicate<Note> { $0.$folder.id == nil }
     /// ```
-    public var id: Target.ID? { references.ids.last }
+    public var id: Target.ID? { wrappedValue?.id }
 
     /// Whether a view holds this relationship with a context in its environment, so it holds the value there is.
     public var isLive: Bool {
@@ -111,14 +113,14 @@ public struct Related<Target: Codable & Identifiable>: Hashable where Target.ID:
     }
 }
 
-extension Related: Sendable {}
+extension Related: Sendable, RelationshipHandle {}
 
 extension Related {
-    /// In a model: the relationship of `holder`'s property, read from `storage`, which decoding filled with its
-    /// references, and stamped with the attribute's rule, so it reaches that property on its own.
+    /// In a model: the relationship of `holder`'s property, addressed by `storage`, which decoding gave the holder's
+    /// zone, and stamped with the attribute's rule, so it reaches that property on its own.
     public func held<Description>(by holder: Description.Holder, from storage: _RelationshipStorage<Description>) -> Self
     where Description.Holder: Encodable & Identifiable & Sendable, Description.Holder.ID: Encodable, Description.Target == Target {
-        Related(storage.references(of: holder), deleteRule: Description.deleteRule, inverse: Description.source)
+        Related(storage.references(of: holder).address, deleteRule: Description.deleteRule, inverse: Description.source)
     }
 
     #if canImport(SwiftUI)
@@ -325,18 +327,6 @@ extension KeyedEncodingContainer {
 }
 
 extension KeyPath where Root: Decodable {
-    /// The type and property name of the `@Relationship` property this key path reads, such as `("Note", "folder")`
-    /// for `\Note.$folder`, read from a placeholder value, as the `Relationships` overload does.
-    func relationshipEnd<Target>() -> (type: String, path: String)? where Value == Related<Target> {
-        let key = RelationshipKeyPath(self)
-        if let cached = relationshipEnds.withLock({ $0[key] }) { return cached }
-        let found: (type: String, path: String)? = (try? JSONSchema.placeholder(for: Root.self).value).flatMap { placeholder in
-            placeholder[keyPath: self].references.source.flatMap { source in source.path.map { (source.type, $0) } }
-        }
-        relationshipEnds.withLock { $0[key] = found }
-        return found
-    }
-
     /// The relationship of the value of `Root` with `id` in `zone` that this key path reads, such as `\Note.$folder`,
     /// as that value's `$folder` holds it, without the value itself.
     ///

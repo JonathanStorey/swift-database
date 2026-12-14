@@ -59,6 +59,7 @@ extension Database {
         let order: String = (isSorted ? terms.compactMap(\.self) : []).map { $0 + ", " }.joined() + "id"
         if isSorted { arguments += [Int64(limit ?? -1), Int64(offset)] }
         let hasReferences: Bool = schemas[name]?.referenceNames.isEmpty == false
+        let readsReferences: Bool = schemas[name]?.readsReferences == true
         let sql: String = #"SELECT zone, owner, type, id, value FROM "values" WHERE \#(condition) ORDER BY \#(order)\#(isSorted ? " LIMIT ? OFFSET ?" : "")"#
         let (rows, found): ([(id: Snapshot.ID, json: String)], [Relationship.Reference]) = try reading(drafts) { (connection) throws(Error) in
             var rows: [(id: Snapshot.ID, json: String)] = []
@@ -67,14 +68,15 @@ extension Database {
                 rows.append((id, json))
             }
             // Every value's references in one statement, sorted out by value, rather than a statement for each.
-            return (rows, hasReferences ? try self.references(of: rows.map(\.id), in: connection) : [])
+            return (rows, readsReferences ? try self.references(of: rows.map(\.id), in: connection) : [])
         }
-        let references: [[String]: [Relationship.Reference]] = hasReferences ? .init(byEnd: found) : [:]
+        let references: [[String]: [Relationship.Reference]] = readsReferences ? .init(byEnd: found) : [:]
         var values: [T] = []
         for (id, json) in rows {
-            let userInfo: [CodingUserInfoKey: any Sendable] = hasReferences
-                ? [.references: references[[id.type, id.id], default: []], .holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
+            var userInfo: [CodingUserInfoKey: any Sendable] = hasReferences
+                ? [.holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
                 : [:]
+            if readsReferences { userInfo[.references] = references[[id.type, id.id], default: []] }
             if let value: T = decode(type, from: resolvingAssets(in: Data(json.utf8), type: name), id: id, userInfo: userInfo) { values.append(value) }
         }
         guard !isSorted else { return values }
@@ -150,7 +152,9 @@ extension Database {
     /// as inside a write.
     func referenceInfo(for id: Snapshot.ID, in connection: borrowing Connection) throws(Error) -> [CodingUserInfoKey: any Sendable] {
         guard schemas[id.type]?.referenceNames.isEmpty == false else { return [:] }
-        return [.references: try references(of: id, in: connection), .holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
+        var info: [CodingUserInfoKey: any Sendable] = [.holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
+        if schemas[id.type]?.readsReferences == true { info[.references] = try references(of: id, in: connection) }
+        return info
     }
 
     /// Every saved reference touching the value `id`, through any of its `@Reference` and `@References` properties or
@@ -211,6 +215,18 @@ extension Database {
 }
 
 extension JSONSchema {
+    /// Whether a value of this type is decoded with its references: whether it has a `@Reference` or `@References`
+    /// property, which holds its targets' ids. A `@Relationships` or `@Relationship` property holds none, only its
+    /// address, so a type with only those is fetched without reading a reference.
+    var readsReferences: Bool {
+        guard case .object(let properties, _) = self else { return false }
+        // The macros store a `@Relationships` or `@Relationship` property's description under `_relationship_books`.
+        for (key, property) in properties where !key.hasPrefix("_relationship_") {
+            for case .keyword("reference", _) in property.annotations { return true }
+        }
+        return false
+    }
+
     /// The name of each top-level `@Reference`, `@References` and `@Relationships` property, such as `tags`, read
     /// from its `x-reference`, such as `"Note.tags: References<Tag>"`, whatever key the macro stores it under.
     var referenceNames: [String] {
