@@ -630,7 +630,7 @@ extension Database {
         private func fetch<T: Codable & Identifiable>(
             _ type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], offset: Int, limit: Int?, observing zone: Zone
         ) throws(Error) -> [T] where T.ID: Codable & Sendable {
-            try database.fetch(type, where: predicate, sortBy: sortBy, offset: offset, limit: limit, drafts: changedDrafts(in: zone), in: zone)
+            try database.fetch(type, where: predicate, sortBy: sortBy, offset: offset, limit: limit, drafts: changedDrafts(of: String(describing: type), in: zone), in: zone)
         }
 
         /// How many values of `type` in `zone` `predicate` accepts, as this context has them, as
@@ -647,14 +647,23 @@ extension Database {
 
         /// How many values `count(_:where:in:)` counts, observing nothing.
         private func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?, observing zone: Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
-            try database.count(type, where: predicate, drafts: changedDrafts(in: zone), in: zone)
+            try database.count(type, where: predicate, drafts: changedDrafts(of: String(describing: type), in: zone), in: zone)
         }
 
-        /// Each draft in `zone` that differs from what is saved, values and references alike, as the row `save()` would
-        /// write for it, so a query reads them as saved.
-        private func changedDrafts(in zone: Zone) -> [Snapshot] {
-            drafts.compactMap { id, draft in
+        /// Each draft in `zone` that a query of type `name` reads and that differs from what is saved, as the row
+        /// `save()` would write for it, so the query reads them as saved: the values of `name`, and each reference with
+        /// an end of `name`, which its predicate and its values' relationships read. A predicate reads only a reference's
+        /// ids, never the values at its other end, so no draft of another type is written.
+        private func changedDrafts(of name: String, in zone: Zone) -> [Snapshot] {
+            let referenceType: String = Self.referenceType
+            return drafts.compactMap { id, draft in
                 guard id.zone == zone, draft.ours != draft.base else { return nil }
+                if id.type == referenceType {
+                    guard let reference = (draft.ours ?? draft.base).flatMap({ try? $0.decode(Relationship.Reference.self) }),
+                          reference.source.type == name || reference.target.type == name else { return nil }
+                } else if id.type != name {
+                    return nil
+                }
                 return Snapshot(id: id, json: draft.ours.map { Data($0.description.utf8) }, tag: nil)
             }
         }

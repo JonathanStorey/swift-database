@@ -45,8 +45,8 @@ extension Database {
         try fetch(type, where: predicate, sortBy: sortBy, offset: offset, limit: limit, drafts: [], in: zone)
     }
 
-    /// The values the public `fetch` returns as if each of `drafts`, a context's changed values and references, were
-    /// saved: one statement answers for both, paging and all, as `reading(_:_:)` describes.
+    /// The values the public `fetch` returns as if each of `drafts`, a context's changed values of `type` and references
+    /// touching it, were saved: one statement answers for both, paging and all, as `reading(_:_:)` describes.
     func fetch<T: Codable & Identifiable>(
         _ type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], offset: Int, limit: Int?, drafts: [Snapshot], in zone: Zone
     ) throws(Error) -> [T] where T.ID: Codable & Sendable {
