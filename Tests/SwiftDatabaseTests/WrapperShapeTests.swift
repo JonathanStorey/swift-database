@@ -14,6 +14,7 @@ private struct NoteHeader: View {
     typealias Folder = ReferenceTests.Folder
 
     @Record var note: Note?
+    @Recordable var editable: Note?
     @Referenced var folder: Folder?
     @Referenced var tags: [Tag]
 
@@ -26,6 +27,8 @@ private struct NoteHeader: View {
             $tags.append(Tag(id: 9))
             $folder.wrappedValue = nil      // removes the reference
             $note.wrappedValue = nil        // changes nothing
+            if let copy = editable { editable = copy }   // drafts the edit
+            $editable.wrappedValue = nil    // deletes it
             _ = note?.id
         }
         .onDatabaseError { error in _ = error.localizedDescription }
@@ -45,7 +48,7 @@ private struct NoteList: View {
     var body: some View {
         List {
             ForEach($notes) { $note in
-                NoteHeader(note: Record(note), folder: Referenced(note.folder), tags: Referenced(note.tags))
+                NoteHeader(note: Record(note), editable: Recordable(note), folder: Referenced(note.folder), tags: Referenced(note.tags))
             }
             .onDelete { try? $notes.delete(atOffsets: $0) }
         }
