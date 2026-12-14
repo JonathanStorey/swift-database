@@ -32,11 +32,11 @@ extension Database {
             /// names no `@Reference` or `@References` property.
             case reference(source: Snapshot, target: Snapshot, name: String?, isAdded: Bool)
             /// Edits each stored value the SQL condition `selecting` builds names, as it is when this change applies.
-            /// `edit` takes a value's address, its JSON and what fills its references, and returns its edited JSON, or
+            /// `edit` takes a value's address and its JSON, and returns its edited JSON, or
             /// `nil` when its type cannot read it or the edit changed nothing.
             case updating(
                 selecting: @Sendable (Database) throws(Error) -> (condition: String, arguments: [(any Sendable)?]),
-                edit: @Sendable (Database, Snapshot.ID, Data, [CodingUserInfoKey: any Sendable]) -> Data?
+                edit: @Sendable (Database, Snapshot.ID, Data) -> Data?
             )
         }
 
@@ -131,9 +131,9 @@ extension Database {
         /// - Precondition: `edit` keeps what `id` reads, the value's `id`, which is part of its address.
         private static func editing<T: Codable>(
             _ type: T.Type, keeping id: (@Sendable (T) -> AnyHashable)? = nil, with edit: @escaping @Sendable (inout T) -> Void
-        ) -> @Sendable (Database, Snapshot.ID, Data, [CodingUserInfoKey: any Sendable]) -> Data? {
-            { database, address, json, userInfo in
-                guard var value: T = database.decode(type, from: json, id: address, userInfo: userInfo) else { return nil }
+        ) -> @Sendable (Database, Snapshot.ID, Data) -> Data? {
+            { database, address, json in
+                guard var value: T = database.decode(type, from: json, id: address) else { return nil }
                 let original: AnyHashable? = id?(value)
                 let before: Data = encoded(value)
                 edit(&value)
@@ -341,11 +341,34 @@ extension Database {
     ///
     /// Each `@Reference` and `@References` property holds its address, which `fetch(\Note.$tags, of:)` reads.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Zone = .default) throws(Error) -> T? where T.ID: Codable & Sendable {
-        let identifier = Snapshot.ID(type, id: id, zone: zone)
-        let (condition, arguments) = Self.condition(for: identifier)
-        guard let text = try execute(#"SELECT value FROM "values" WHERE "# + condition, arguments).first?.first as? String else { return nil }
-        let userInfo: [CodingUserInfoKey: any Sendable] = referenceInfo(for: identifier)
-        return decode(type, from: resolvingAssets(in: Data(text.utf8), type: identifier.type), id: identifier, userInfo: userInfo)
+        try fetch(type, ids: [id], in: zone).first
+    }
+
+    /// The saved values of `type` with `ids` in `zone` that `type` reads, in the order of `ids`, read in one statement,
+    /// each with its draft in `drafted` in place of what is saved, `nil` for one deleted there, as a context reads them.
+    func fetch<T: Codable & Identifiable>(
+        _ type: T.Type, ids: [T.ID], in zone: Zone, drafted: [Snapshot.ID: Data?] = [:]
+    ) throws(Error) -> [T] where T.ID: Codable & Sendable {
+        let identifiers: [Snapshot.ID] = ids.map { Snapshot.ID(type, id: $0, zone: zone) }
+        let saved: [Snapshot.ID: Data] = try json(of: identifiers.filter { drafted[$0] == nil })
+        return identifiers.compactMap { identifier in
+            (drafted[identifier] ?? saved[identifier]).flatMap { decode(type, from: $0, id: identifier) }
+        }
+    }
+
+    /// The saved JSON of each of `ids` that has a value, with its assets as files, read in one statement.
+    func json(of ids: [Snapshot.ID]) throws(Error) -> [Snapshot.ID: Data] {
+        guard !ids.isEmpty else { return [:] }
+        let (condition, arguments) = ids.count == 1 ? Self.condition(for: ids[0]) : Self.condition(for: ids)
+        // References are read as their JSON, which only the `snapshots` view builds. A list reads `values` alone, since
+        // SQLite before 3.47 reads every row of a view to match one.
+        let table: String = ids.count == 1 && ids[0].type == Relationship.Reference.typeName ? "snapshots" : #""values""#
+        var found: [Snapshot.ID: Data] = [:]
+        for columns in try execute("SELECT zone, owner, type, id, value FROM \(table) WHERE value IS NOT NULL AND \(condition)", arguments) {
+            guard let id = Snapshot.ID(columns: columns), let text = columns[4] as? String else { continue }
+            found[id] = resolvingAssets(in: Data(text.utf8), type: id.type)
+        }
+        return found
     }
 
     /// The value stored under `key` in `zone`, or `defaultValue` when none is, as `@DataStorage` reads it and
@@ -363,22 +386,17 @@ extension Database {
         guard schemas[identifier.type] != nil else {
             throw .schema("\(T.self) is not registered, so no value of it can be stored under \"\(key)\".")
         }
-        let userInfo: [CodingUserInfoKey: any Sendable] = referenceInfo(for: identifier)
-        let (condition, arguments) = Self.condition(for: identifier)
-        if let text = try execute(#"SELECT value FROM "values" WHERE "# + condition, arguments).first?.first as? String,
-           let value: T = decode(T.self, from: resolvingAssets(in: Data(text.utf8), type: identifier.type), id: identifier, userInfo: userInfo) {
-            return value
-        }
-        // Read as if stored, so its references name where it is stored. A type without any needs no reading.
-        guard !userInfo.isEmpty, let json: Data = try? JSONEncoder().encode(defaultValue) else { return defaultValue }
-        return decode(T.self, from: json, id: identifier, userInfo: userInfo) ?? defaultValue
+        if let json: Data = try json(of: [identifier])[identifier], let value: T = decode(T.self, from: json, id: identifier) { return value }
+        // Read as if stored, so its references name where it is stored.
+        guard let json: Data = try? JSONEncoder().encode(defaultValue) else { return defaultValue }
+        return decode(T.self, from: json, id: identifier) ?? defaultValue
     }
 
-    /// The value of `type` that `json` holds for `id`, decoded as `fetch` describes with `userInfo`, which fills its
-    /// relationships, or `nil` when `type` cannot read it.
-    func decode<T: Decodable>(_ type: T.Type, from json: Data, id: Snapshot.ID, userInfo: [CodingUserInfoKey: any Sendable]) -> T? {
+    /// The value of `type` that `json` holds for `id`, decoded as `fetch` describes, its `@Reference` and
+    /// `@References` properties given their address, or `nil` when `type` cannot read it.
+    func decode<T: Decodable>(_ type: T.Type, from json: Data, id: Snapshot.ID) -> T? {
         let decoder = JSONDecoder()
-        decoder.userInfo = userInfo
+        decoder.userInfo = [.holder: Relationship.Reference.Path(type: id.type, path: nil, stored: id.id), .zone: id.zone]
         do { return try decoder.decode(type, from: json, defaults: Self.defaults) } catch {
             // A value this version cannot read means a property's type changed in a way this version cannot take.
             warn("\(id.text) cannot be read as \(T.self), fetched as missing: \(error)")
@@ -392,7 +410,6 @@ extension Database {
     /// is saved when it applies. A context's `editing` changes do neither, since the context already did.
     func apply(_ changes: [Batch.Change]) throws(Error) {
         guard !changes.isEmpty else { return }
-        let referenceType: String = String(describing: Relationship.Reference.self)
         try write(by: nil) { (connection, ids) throws(Error) in
             // Each reference removed without deleting a value, with its zone, whose `.deleteOrphans` ends are checked once
             // every change is written.
@@ -409,12 +426,7 @@ extension Database {
                     precondition(row.json == nil || row.id.type.isStorageName || types[row.id.type] != nil,
                                  "\(row.id.type) is not registered, so no value of it can be stored. Add it to Database(for:).")
                     guard let json = row.json else {
-                        let deletion = try Self.deletion(of: row.id, following: relationships) { (id) throws(Error) in try references(of: id, in: connection) }
-                        let removed: [Snapshot.ID] = deletion.values + deletion.references.map { Snapshot.ID(Relationship.Reference.self, id: $0.id, zone: row.id.zone) }
-                        for id in removed {
-                            try remove(Snapshot(id: id, json: nil, tag: nil), in: connection)
-                            ids.insert(id)
-                        }
+                        try delete(row.id, in: connection, changing: &ids)
                         continue
                     }
                     try store(row, json: json, in: connection)
@@ -423,8 +435,7 @@ extension Database {
                     let found = try Self.reference(from: source.id, at: name, to: target.id, following: relationships)
                     let referenceID = Snapshot.ID(Relationship.Reference.self, id: found.reference.id, zone: source.id.zone)
                     guard isAdded else {
-                        try remove(Snapshot(id: referenceID, json: nil, tag: nil), in: connection)
-                        ids.insert(referenceID)
+                        try remove(referenceID, in: connection, changing: &ids)
                         released.append((found.reference, source.id.zone))
                         continue
                     }
@@ -439,8 +450,7 @@ extension Database {
                     for end in found.replacing {
                         for old in try references(at: [end.path], in: source.id.zone, in: connection) {
                             let oldID = Snapshot.ID(Relationship.Reference.self, id: old.id, zone: source.id.zone)
-                            try remove(Snapshot(id: oldID, json: nil, tag: nil), in: connection)
-                            ids.insert(oldID)
+                            try remove(oldID, in: connection, changing: &ids)
                             released.append((old, source.id.zone))
                         }
                     }
@@ -454,13 +464,12 @@ extension Database {
                        let text = merging(ours, from: base, onto: current, type: row.id.type)?.storedText {
                         json = Data(text.utf8)
                     }
-                    let edited = Snapshot(id: row.id, json: json, tag: nil)
                     if let json {
-                        try store(edited, json: json, in: connection)
+                        try store(Snapshot(id: row.id, json: json, tag: nil), json: json, in: connection)
                     } else {
-                        try remove(edited, in: connection)
+                        try remove(row.id, in: connection, changing: &ids)
                         // A context's removed reference, saved.
-                        if row.id.type == referenceType, let reference = try? base?.decode(Relationship.Reference.self) {
+                        if row.id.type == Relationship.Reference.typeName, let reference = try? base?.decode(Relationship.Reference.self) {
                             released.append((reference, row.id.zone))
                         }
                     }
@@ -474,8 +483,7 @@ extension Database {
                         rows.append((id, json))
                     }
                     for (id, json) in rows {
-                        let userInfo: [CodingUserInfoKey: any Sendable] = referenceInfo(for: id)
-                        guard let edited: Data = edit(self, id, resolvingAssets(in: Data(json.utf8), type: id.type), userInfo) else { continue }
+                        guard let edited: Data = edit(self, id, resolvingAssets(in: Data(json.utf8), type: id.type)) else { continue }
                         try store(Snapshot(id: id, json: edited, tag: nil), json: edited, in: connection)
                         ids.insert(id)
                     }
@@ -483,8 +491,7 @@ extension Database {
                     let (condition, arguments) = Self.condition(for: zone)
                     for columns in try connection.execute("SELECT \(Snapshot.ID.columns) FROM snapshots WHERE value IS NOT NULL AND " + condition, arguments) {
                         guard let id = Snapshot.ID(columns: columns) else { continue }
-                        try remove(Snapshot(id: id, json: nil, tag: nil), in: connection)
-                        ids.insert(id)
+                        try remove(id, in: connection, changing: &ids)
                     }
                 }
             }
@@ -503,18 +510,13 @@ extension Database {
             for candidate in candidates {
                 guard try connection.stored(candidate.key)?.value != nil else { continue }
                 // Its own one-sided references never keep it, as `deleteOrphans` describes.
-                let isOrphan: Bool = try references(of: candidate, in: connection).allSatisfy { reference in
+                let isOrphan: Bool = try references(of: [candidate], in: connection).allSatisfy { reference in
                     let isSource: Bool = reference.source.type == candidate.type && reference.source.id == candidate.id
                     let far: Relationship.Reference.Path = isSource ? reference.target : reference.source
                     return (isSource && far.path == nil) || (far.type == candidate.type && far.id == candidate.id)
                 }
                 guard isOrphan else { continue }
-                let deletion = try Self.deletion(of: candidate, following: relationships) { (id) throws(Error) in try references(of: id, in: connection) }
-                let removed: [Snapshot.ID] = deletion.values + deletion.references.map { Snapshot.ID(Relationship.Reference.self, id: $0.id, zone: candidate.zone) }
-                for id in removed {
-                    try remove(Snapshot(id: id, json: nil, tag: nil), in: connection)
-                    ids.insert(id)
-                }
+                try delete(candidate, in: connection, changing: &ids)
             }
         }
     }
@@ -532,7 +534,7 @@ extension Database {
             // Each reference to remove, with its zone.
             var removed: [(reference: Relationship.Reference, zone: Zone)] = []
             for value in deleted {
-                removed += try references(of: value, in: connection).map { ($0, value.zone) }
+                removed += try references(of: [value], in: connection).map { ($0, value.zone) }
             }
             for id in merged {
                 guard let text = try connection.stored(id.key)?.value,
@@ -541,7 +543,7 @@ extension Database {
                     guard let path = end.path, relationships["\(end.type).\(path)"]?.isMany == false else { continue }
                     let value = Snapshot.ID(type: end.type, stored: end.id, zone: id.zone)
                     // In the order a property reads them, so the last is the one it shows.
-                    let held: [Relationship.Reference] = try references(of: value, in: connection)
+                    let held: [Relationship.Reference] = try references(of: [value], in: connection)
                         .filter { $0.source == end || $0.target == end }
                         .sorted { ($0.timestamp, $0.id.uuidString) < ($1.timestamp, $1.id.uuidString) }
                     removed += held.dropLast().map { ($0, id.zone) }
@@ -549,8 +551,7 @@ extension Database {
             }
             for (reference, zone) in removed {
                 let id = Snapshot.ID(Relationship.Reference.self, id: reference.id, zone: zone)
-                try remove(Snapshot(id: id, json: nil, tag: nil), in: connection)
-                ids.insert(id)
+                try remove(id, in: connection, changing: &ids)
             }
         }
     }
@@ -570,8 +571,7 @@ extension Database {
             let sql: String = #"SELECT r.zone, r.owner, 'Reference', r.id FROM "references" AS r WHERE r.timestamp IS NOT NULL AND ("# + missing("source") + " OR " + missing("target") + ")"
             for columns in try connection.execute(sql) {
                 guard let id = Snapshot.ID(columns: columns) else { continue }
-                try remove(Snapshot(id: id, json: nil, tag: nil), in: connection)
-                ids.insert(id)
+                try remove(id, in: connection, changing: &ids)
             }
         }
     }
@@ -713,16 +713,27 @@ extension Database {
         try connection.update(key, value: value.storedText, base: synced == value ? nil : synced.baseText, modified: .now)
     }
 
-    /// Removes an app value: outright when it never synced, otherwise as a removal to send.
-    private func remove(_ row: Snapshot, in connection: borrowing Connection) throws(Error) {
-        let key: Key = row.id.key
+    /// Deletes the app value `id` with everything its delete rules delete, as `deletion(of:following:)` finds it, and
+    /// names each in `ids`.
+    private func delete(_ id: Snapshot.ID, in connection: borrowing Connection, changing ids: inout Set<Snapshot.ID>) throws(Error) {
+        let deletion = try Self.deletion(of: id, following: relationships) { (id) throws(Error) in try references(of: [id], in: connection) }
+        for value in deletion.values { try remove(value, in: connection, changing: &ids) }
+        for reference in deletion.references {
+            try remove(Snapshot.ID(Relationship.Reference.self, id: reference.id, zone: id.zone), in: connection, changing: &ids)
+        }
+    }
+
+    /// Removes the app value `id`, outright when it never synced, otherwise as a removal to send, and names it in `ids`.
+    private func remove(_ id: Snapshot.ID, in connection: borrowing Connection, changing ids: inout Set<Snapshot.ID>) throws(Error) {
+        ids.insert(id)
+        let key: Key = id.key
         guard let stored = try connection.stored(key), stored.value != nil else { return }
         guard let current = stored.current else {
-            log("unreadable value removed locally only", for: row.id)
+            log("unreadable value removed locally only", for: id)
             return try connection.delete(key)
         }
         let synced = stored.synced ?? current
-        if stored.synced == nil { log("unreadable local changes, measured from the stored value", for: row.id) }
+        if stored.synced == nil { log("unreadable local changes, measured from the stored value", for: id) }
         if synced == .null {
             try connection.delete(key)
         } else {

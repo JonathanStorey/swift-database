@@ -87,16 +87,7 @@ extension Database {
                 let holder: String = String(path.prefix(while: { $0 != "." }))
                 let name: String = String(path.drop(while: { $0 != "." }).dropFirst())
                 guard let source = ids[holder]?.first else { continue }
-                // Whether the property holds many, from its declaration, such as "Note.tags: References<Tag>".
-                var isMany: Bool = false
-                if case .object(let properties, _)? = schemas[holder] {
-                    for property in properties {
-                        for case .keyword("reference", let values) in property.value.annotations where values.first?.hasPrefix("\(holder).\(name): ") == true {
-                            isMany = values.first?.contains(": References<") ?? false
-                        }
-                    }
-                }
-                let targets = (ids[relationship.target] ?? []).filter { relationship.target != holder || $0 != source }.prefix(isMany ? 3 : 1)
+                let targets = (ids[relationship.target] ?? []).filter { relationship.target != holder || $0 != source }.prefix(relationship.isMany ? 3 : 1)
                 for target in targets {
                     let reference = Relationship.Reference(source: .init(type: holder, path: name, id: source),
                                                            target: .init(type: relationship.target, path: relationship.inverse, id: target))

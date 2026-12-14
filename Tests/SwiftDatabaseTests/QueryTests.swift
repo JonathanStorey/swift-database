@@ -32,8 +32,8 @@ private struct Item: Codable, Identifiable {
     var address: Place?
 }
 
-/// `JSONFilter` run as SQL by `rows(of:where:in:)` selects exactly the values `Predicate.evaluate` accepts.
-struct FilterSQLTests {
+/// A `Predicate` run as SQL by `fetch` selects exactly the values `Predicate.evaluate` accepts.
+struct PredicateSQLTests {
     /// Values at the edges: missing optionals, zero and negatives, integers past `Double`'s precision, empty,
     /// non-ASCII and decomposed text, the earliest and latest dates, and empty and full lists.
     fileprivate static let items: [Item] = {
@@ -136,28 +136,24 @@ struct FilterSQLTests {
         ]
     }()
 
-    @Test func everyFilterSelectsWhatThePredicateAccepts() throws {
-        let database = try LocalDatabase(for: [Item.self], file: nil)
-        try database.transaction { $0.insert(Self.items) }
-        for predicate in Self.predicates {
-            let filter = try #require(JSONFilter(predicate))
-            let found = Set(try database.rows(of: "Item", where: filter, in: Zone.default).map(\.id.value))
-            let expected = Set(try Self.items.filter { try predicate.evaluate($0) }.map { JSONRepresentation(identifier: $0.id) })
-            #expect(found == expected, "\(filter)")
-        }
-    }
-
     @Test func aStringMethodRunsAsSwiftRunsIt() throws {
         let database = try LocalDatabase(for: [Item.self], file: nil)
         try database.transaction { $0.insert(Self.items) }
-        // Built by hand, since only Apple's Foundation translates the method from a predicate.
         for search in ["", "E", "\u{E9}", "zeb"] {
-            let found = Set(try database.rows(of: "Item", where: .string(["title"], .localizedStandardContains, search), in: Zone.default).map(\.id.value))
-            let expected = Set(Self.items.filter { $0.title.localizedStandardContains(search) }.map { JSONRepresentation(identifier: $0.id) })
-            #expect(found == expected, "localizedStandardContains(\(search))")
+            var predicates: [(String, Predicate<Item>)] = [
+                ("contains", #Predicate { $0.title.contains(search) }),
+                ("starts(with:)", #Predicate { $0.title.starts(with: search) }),
+            ]
+            #if canImport(Darwin)
+            // Only Apple's Foundation has the expression, so only there can a predicate call the method.
+            predicates.append(("localizedStandardContains", #Predicate { $0.title.localizedStandardContains(search) }))
+            #endif
+            for (name, predicate) in predicates {
+                let found = Set(try database.fetch(Item.self, where: predicate).map(\.id))
+                let expected = Set(try Self.items.filter { try predicate.evaluate($0) }.map(\.id))
+                #expect(found == expected, "\(name)(\(search))")
+            }
         }
-        let missing = try database.rows(of: "Item", where: .string(["rank"], .contains, "1"), in: Zone.default)
-        #expect(missing.isEmpty, "A number is not text.")
     }
 
     private struct Pin: Codable, Identifiable {
@@ -182,15 +178,7 @@ struct FilterSQLTests {
             #Predicate { $0.note == "" },
         ]
         for predicate in predicates {
-            let filter = try #require(JSONFilter(predicate))
-            #expect(try database.rows(of: "Pin", where: filter, in: Zone.default).isEmpty != predicate.evaluate(pin), "\(filter)")
-        }
-    }
-
-    @Test func aFilterWithNoSQLFormThrows() throws {
-        let database = try LocalDatabase(for: [Pin.self], file: nil)
-        #expect(throws: DatabaseError.self) {
-            try database.rows(of: "Pin", where: .comparison(["a\"b"], .equal, .string("x")), in: Zone.default)
+            #expect(try database.fetch(Pin.self, where: predicate).isEmpty != predicate.evaluate(pin), "\(predicate.expression)")
         }
     }
 }
@@ -225,20 +213,19 @@ struct ReferenceReadTests {
 
     @Test func aReferenceIsFoundByEitherSide() throws {
         let database = try database()
-        let note = JSONRepresentation(identifier: path("Note", "tags", .string("n1")))
-        #expect(try database.rows(of: "Reference", where: .comparison(["source"], .equal, note), in: Zone.default).count == 2)
-        let tag = JSONRepresentation(identifier: path("Tag", "notes", .number("2")))
-        let found = try database.rows(of: "Reference", where: .comparison(["target"], .equal, tag), in: Zone.default)
-        #expect(found.count == 1)
-        #expect(try database.rows(of: "Reference", where: .comparison(["target"], .equal, note), in: Zone.default).isEmpty)
+        let note = path("Note", "tags", .string("n1")), tag = path("Tag", "notes", .number("2"))
+        let held: [Relationship.Reference] = try database.references(of: [LocalDatabase.Snapshot.ID(type: "Note", id: "n1", zone: .default)])
+        #expect(held.filter { $0.source == note }.count == 2)
+        #expect(held.filter { $0.target == note }.isEmpty)
+        #expect(try database.references(of: [LocalDatabase.Snapshot.ID(type: "Tag", id: 2, zone: .default)]).filter { $0.target == tag }.count == 1)
     }
 
     @Test func aDeletedReferenceIsNotFound() throws {
         let database = try database()
         let reference = Relationship.Reference(source: path("Note", "tags", .string("n1")), target: path("Tag", "notes", .number("2")))
         try database.transaction { $0.delete(reference) }
-        let note = JSONRepresentation(identifier: path("Note", "tags", .string("n1")))
-        #expect(try database.rows(of: "Reference", where: .comparison(["source"], .equal, note), in: Zone.default).count == 1)
+        let note = path("Note", "tags", .string("n1"))
+        #expect(try database.references(of: [LocalDatabase.Snapshot.ID(type: "Note", id: "n1", zone: .default)]).filter { $0.source == note }.count == 1)
     }
 
     @Test func aKeyPathReadsEveryRelationshipWithoutTheHolder() throws {
@@ -386,10 +373,10 @@ struct QueryAgreementTests {
 
     @Test func everyQueryMatchesSwift() throws {
         let database = try LocalDatabase(for: [Item.self], file: nil)
-        try database.transaction { $0.insert(FilterSQLTests.items) }
-        let predicates: [Predicate<Item>?] = [nil] + FilterSQLTests.predicates + Self.expressions
+        try database.transaction { $0.insert(PredicateSQLTests.items) }
+        let predicates: [Predicate<Item>?] = [nil] + PredicateSQLTests.predicates + Self.expressions
         for predicate in predicates {
-            let filtered: [Item] = try FilterSQLTests.items.filter { try predicate?.evaluate($0) ?? true }
+            let filtered: [Item] = try PredicateSQLTests.items.filter { try predicate?.evaluate($0) ?? true }
             #expect(try database.count(Item.self, where: predicate) == filtered.count)
             for sort in Self.sorts {
                 for (offset, limit) in [(0, nil), (2, 3)] as [(Int, Int?)] {
@@ -403,7 +390,7 @@ struct QueryAgreementTests {
 
     @Test func whatSQLiteCannotRunThrowsNamingIt() throws {
         let database = try LocalDatabase(for: [Item.self], file: nil)
-        try database.transaction { $0.insert(FilterSQLTests.items) }
+        try database.transaction { $0.insert(PredicateSQLTests.items) }
         let computed = try #require(#expect(throws: DatabaseError.self) { try database.fetch(Item.self, where: #Predicate { $0.titleLength > 1 }) })
         guard case .unsupportedPredicate(let message) = computed else { Issue.record("\(computed)"); return }
         #expect(message == "A Predicate<Item> reads Int of Item, computed or recorded by its JSONDefaultable default, which SQLite cannot run.")

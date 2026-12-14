@@ -48,7 +48,7 @@ struct ReferenceTests {
 
     @Test func anAddressIsEqualByItsPlaceAlone() {
         #expect(Relationship.Address(source: holder) == Relationship.Address(source: holder))
-        #expect(Relationship.Address(source: holder) != Relationship.Address(source: holder, zone: .null))
+        #expect(Relationship.Address(source: holder) != Relationship.Address(source: holder, zone: "Work"))
         #expect(Relationship.Address() != Relationship.Address(source: holder))
     }
 

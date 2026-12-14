@@ -60,7 +60,7 @@ public struct Reference<Target: Codable & Identifiable>: Hashable where Target.I
     public let inverse: String?
 
     #if canImport(SwiftUI)
-    @Environment(\.recordsContext) private var context: (any RecordsContext)?
+    @Environment(\.recordsContext) var context: (any RecordsContext)?
     /// What the view read last, kept as long as the view, which `update()` reads again before each body.
     @State private var last = LastRead<Target>()
     #endif
@@ -80,11 +80,7 @@ public struct Reference<Target: Codable & Identifiable>: Hashable where Target.I
     /// The value, which the macro's property reads: `nil` in a model, or without a context.
     public var wrappedValue: Target? {
         Relationship.Address.reading?.found = address
-        #if canImport(SwiftUI)
         return loaded()
-        #else
-        return nil
-        #endif
     }
 
     /// The id of the value the property holds, as a view reads it, or `nil` in a model, which holds none. A predicate
@@ -98,11 +94,7 @@ public struct Reference<Target: Codable & Identifiable>: Hashable where Target.I
 
     /// Whether a view holds this reference with a context in its environment, so it holds the value there is.
     public var isLive: Bool {
-        #if canImport(SwiftUI)
         context != nil
-        #else
-        false
-        #endif
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
@@ -140,19 +132,7 @@ extension Reference {
     /// value let go of follows the rule, as `remove()` describes.
     @MainActor @discardableResult
     public func insert(_ value: Target) -> Bool {
-        #if canImport(SwiftUI)
-        guard let context else {
-            Database<Local>.warn("Reference.insert(_:) has no context. Give the view a database modifier, or use insert(_:using:).")
-            return false
-        }
-        do throws(DatabaseError) { return try insert(value, through: context) } catch {
-            context.log(error, "Reference could not insert into \(address.source?.name ?? "?") \(Target.self) \(value.id)")
-            return false
-        }
-        #else
-        Database<Local>.warn("Reference.insert(_:) has no context outside a view. Use insert(_:using:).")
-        return false
-        #endif
+        change("insert(_:)") { (context) throws(DatabaseError) in try insert(value, through: context) }
     }
 
     /// Points the property at `value` through `context`, as `insert(_:)` does, wherever it is held, and returns whether
@@ -169,19 +149,7 @@ extension Reference {
     /// Without a context, or when it refuses, it removes nothing, which is a runtime warning.
     @MainActor @discardableResult
     public func remove() -> Bool {
-        #if canImport(SwiftUI)
-        guard let context else {
-            Database<Local>.warn("Reference.remove() has no context. Give the view a database modifier, or use remove(using:).")
-            return false
-        }
-        do throws(DatabaseError) { return try remove(through: context) } catch {
-            context.log(error, "Reference could not remove \(address.source?.name ?? "?")")
-            return false
-        }
-        #else
-        Database<Local>.warn("Reference.remove() has no context outside a view. Use remove(using:).")
-        return false
-        #endif
+        change("remove()") { (context) throws(DatabaseError) in try remove(through: context) }
     }
 
     /// Removes the property's reference through `context`, as `remove()` does, and returns whether there was one.
@@ -197,19 +165,7 @@ extension Reference {
     /// another device has already replaced, is left alone.
     @MainActor @discardableResult
     public func remove(_ value: Target) -> Bool {
-        #if canImport(SwiftUI)
-        guard let context else {
-            Database<Local>.warn("Reference.remove(_:) has no context. Give the view a database modifier, or use remove(_:using:).")
-            return false
-        }
-        do throws(DatabaseError) { return try remove(value.id, through: context) } catch {
-            context.log(error, "Reference could not remove \(Target.self) \(value.id) from \(address.source?.name ?? "?")")
-            return false
-        }
-        #else
-        Database<Local>.warn("Reference.remove(_:) has no context outside a view. Use remove(_:using:).")
-        return false
-        #endif
+        change("remove(_:)") { (context) throws(DatabaseError) in try remove(value.id, through: context) }
     }
 
     /// Removes the reference to `value` through `context`, as `remove(_:)` does, and returns whether it did.
@@ -241,19 +197,7 @@ extension Reference {
 extension Reference: DynamicProperty {
     /// Reads the value before the view's body runs, again only when the property's reference or the value changes.
     public func update() {
-        let address: Relationship.Address = self.address
-        let last: LastRead<Target> = last
-        guard let context, address.source != nil else { return }
-        MainActor.assumeIsolated {
-            do throws(DatabaseError) {
-                let zone: Zone = try context.zone(of: address)
-                _ = try last.read(from: context, for: address, zone: zone, observingValues: false) { (context) throws(DatabaseError) in
-                    try context.fetch(address, of: Target.self)
-                }
-            } catch {
-                context.log(error, "Reference could not fetch \(address.source?.name ?? "?")")
-            }
-        }
+        load(into: last)
     }
 
     /// The value `update()` read, the newest the references point at, observing, for the body reading it, the
@@ -293,14 +237,14 @@ extension Reference: DynamicProperty {
                 insert(newValue)
                 return
             }
-            guard let context else {
-                return Database<Local>.warn("A Reference binding has no context. Give the view a database modifier.")
-            }
-            do throws(DatabaseError) { try context.insert(newValue, zone: context.zone(of: address)) } catch {
-                context.log(error, "Reference could not edit \(Target.self) \(newValue.id)")
-            }
+            edit(newValue)
         })
     }
+}
+#else
+extension Reference {
+    /// Outside SwiftUI there is no view to read the value for.
+    private func loaded() -> Target? { nil }
 }
 #endif
 
@@ -340,13 +284,9 @@ extension Database {
     public func fetch<Holder: Decodable, T: Codable & Identifiable>(
         _ keyPath: KeyPath<Holder, Reference<T>>, of holderID: some Encodable, in zone: Zone = .default
     ) throws(DatabaseError) -> T? where T.ID: Codable & Sendable {
-        // The newest, should two devices each have set one.
-        guard let id: T.ID = try ids(at: keyPath.address(of: holderID, in: zone), of: T.self).last else { return nil }
-        return try fetch(T.self, id: id, in: zone)
+        try fetch(T.self, at: keyPath.address(of: holderID, in: zone)).first
     }
-}
 
-extension Database {
     /// The value the `@Reference` property at `keyPath` of `holder` points at, as saved, or `nil`:
     ///
     /// ```swift
@@ -357,11 +297,7 @@ extension Database {
     public func fetch<Holder: Encodable & Identifiable & Sendable, T: Codable & Identifiable>(
         _ keyPath: KeyPath<Holder, T?>, of holder: Holder
     ) throws(DatabaseError) -> T? where Holder.ID: Encodable, T.ID: Codable & Sendable {
-        let address: Relationship.Address = try holder.address(at: keyPath)
-        let zone: Zone = address.zone.flatMap { try? $0.decode(Zone.self) } ?? .default
-        // The newest, should two devices each have set one.
-        guard let id: T.ID = try ids(at: address, of: T.self).last else { return nil }
-        return try fetch(T.self, id: id, in: zone)
+        try fetch(T.self, at: holder.address(at: keyPath)).first
     }
 }
 

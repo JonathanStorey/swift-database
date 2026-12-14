@@ -105,9 +105,8 @@ public final class Database<Server: SyncableServer>: Sendable {
     public init(for types: [any Codable.Type], server: Server, file: URL? = Database.defaultFile) throws(Error) {
         self.server = server
         let described: [String: JSONSchema] = try types.schemas { type in try JSONSchema(for: type) }
-        let referenceType: String = String(describing: Relationship.Reference.self)
-        guard described[referenceType] == nil else {
-            throw .schema("\(referenceType) is the type name of the database's reference rows, so a registered type cannot use it.")
+        guard described[Relationship.Reference.typeName] == nil else {
+            throw .schema("\(Relationship.Reference.typeName) is the type name of the database's reference rows, so a registered type cannot use it.")
         }
         if let name: String = described.keys.first(where: \.isStorageName) {
             throw .schema("\(name) is how values stored under a key are named, so a registered type cannot use it.")

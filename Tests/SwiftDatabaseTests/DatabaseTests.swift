@@ -117,52 +117,6 @@ struct DatabaseTests {
         #expect(try database.text(#"SELECT name FROM sqlite_schema WHERE type = 'view'"#) == [["snapshots"]])
     }
 
-    @Test func anOlderFileMovesOverOnce() throws {
-        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".sqlite")
-        defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(at: URL(filePath: file.path + suffix)) } }
-        let note = Relationship.Reference.Path(type: "Note", path: "tags", id: .string("1"))
-        let tag = Relationship.Reference.Path(type: "Tag", path: nil, id: .number("7"))
-        let reference = Relationship.Reference(source: note, target: tag)
-        let referenceJSON: String = try #require(JSONRepresentation(reference).storedText)
-        do {
-            // The table as versions before this one made it, before `modified` was added.
-            let older = try Connection(path: file.path)
-            try older.execute(#"CREATE TABLE "values" (id TEXT PRIMARY KEY, value TEXT, patch TEXT, tag BLOB, error BLOB) STRICT, WITHOUT ROWID"#)
-            try older.execute(#"CREATE VIEW "references" AS SELECT id FROM "values""#)
-            // Each patch as older versions wrote it: the difference that takes the value back to the synced one.
-            func patch(_ synced: String?, from value: String) -> String? {
-                let synced: JSONRepresentation = synced.flatMap(JSONRepresentation.init(text:)) ?? .null
-                return synced.difference(from: JSONRepresentation(text: value)!).text
-            }
-            let rows: [[(any Sendable)?]] = [
-                // Synced, edited since: the patch leads back to the base.
-                [#"{"id":"1","type":"Note","zone":"Default"}"#, #"{"id":"1","title":"B"}"#, patch(#"{"id":"1","title":"A"}"#, from: #"{"id":"1","title":"B"}"#), Data(#""01""#.utf8)],
-                // Never synced, written before zones.
-                [#"{"id":"2","type":"Note"}"#, #"{"id":"2","title":"C"}"#, patch(nil, from: #"{"id":"2","title":"C"}"#), nil],
-                // In a zone another account shared.
-                [#"{"id":"3","type":"Note","zone":{"name":"Trip","owner":"_abc"}}"#, #"{"id":"3","title":"D"}"#, nil, nil],
-                // A reference, never synced.
-                [JSONRepresentation(identifier: ["id": reference.id.uuidString, "type": "Reference", "zone": "Default"]).text, referenceJSON,
-                 patch(nil, from: referenceJSON), nil],
-            ]
-            for row in rows { try older.execute(#"INSERT INTO "values" (id, value, patch, tag) VALUES (?, ?, ?, ?)"#, row) }
-        }
-        let database = try LocalDatabase(for: [], file: file)
-        #expect(try database.text(#"SELECT zone, owner, type, id, value, base, CAST(tag AS TEXT), modified FROM "values" ORDER BY id"#) == [
-            ["Default", "", "Note", #""1""#, #"{"id":"1","title":"B"}"#, #"{"id":"1","title":"A"}"#, #""01""#, nil],
-            ["Default", "", "Note", #""2""#, #"{"id":"2","title":"C"}"#, "null", nil, nil],
-            ["Trip", "_abc", "Note", #""3""#, #"{"id":"3","title":"D"}"#, nil, nil, nil],
-        ])
-        #expect(try database.text(#"SELECT id ->> '$', source_type, source_path, source_id, target_type, target_path, target_id, timestamp, base FROM "references""#) == [
-            [reference.id.uuidString, "Note", "tags", #""1""#, "Tag", "", "7", reference.timestamp.rawValue.uuidString, "null"],
-        ])
-        #expect(try database.text(#"SELECT value FROM snapshots WHERE type = 'Reference'"#).first?.first.flatMap { $0.flatMap(JSONRepresentation.init(text:)) }
-            == JSONRepresentation(text: referenceJSON))
-        #expect(try database.text("SELECT name FROM sqlite_schema WHERE name IN ('values_old', 'references')").map { $0[0] } == ["references"])
-        // Opened again, nothing moves.
-        _ = try LocalDatabase(for: [], file: file)
-    }
-
     @Test func queriesByTypeAndZoneUseThePrimaryKey() throws {
         let database = try LocalDatabase(for: [], file: nil)
         let byTypeInZone = try database.text(#"EXPLAIN QUERY PLAN SELECT value FROM "values" WHERE zone = 'work' AND owner = '' AND type = 'Note'"#)

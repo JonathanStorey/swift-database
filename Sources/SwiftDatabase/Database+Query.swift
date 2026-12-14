@@ -4,27 +4,6 @@ import Synchronization
 import Versioning
 
 extension Database {
-    /// The stored rows of `type` in `zone` that `filter` accepts, in identifier order, leaving out removals.
-    ///
-    /// The filter runs in SQLite, reading each value as `fetch` decodes it: a non-optional `Bool`, number or `String`
-    /// missing from an older version's JSON reads as `false`, `0` or `""`, and text compares as Swift's `String` does.
-    ///
-    /// - Throws: `DatabaseError.table` with `SQLITE_MISUSE` when part of `filter` has no SQL form, such as a key
-    ///   holding `"`.
-    func rows(of type: String, where filter: JSONFilter, in zone: Zone) throws(Error) -> [Snapshot] {
-        // References are read as their JSON, which only the `snapshots` view builds.
-        let table: String = type == Connection.referenceType ? "snapshots" : #""values""#
-        var arguments: [(any Sendable)?] = []
-        // Qualified, since inside `json_each` a bare `value` names the element's own column.
-        guard let condition: String = filter.sql(on: "\(table).value", schema: schemas[type], arguments: &arguments) else {
-            throw .table(code: SQLITE_MISUSE, message: "\(filter) has no SQL form.")
-        }
-        let (zoneCondition, zoneArguments) = Self.condition(for: zone)
-        // The type is written out, not bound, so a partial index on one type applies.
-        return try rows(where: "type = \(type.sqlLiteral) AND \(zoneCondition) AND value IS NOT NULL AND (\(condition))",
-                        zoneArguments + arguments, from: table)
-    }
-
     /// The values of `type` in `zone` that `predicate` accepts, sorted by `sortBy`, past the first `offset`, and at
     /// most `limit` of them, as `ModelContext.fetch(_:)`.
     ///
@@ -69,8 +48,7 @@ extension Database {
         }
         var values: [T] = []
         for (id, json) in rows {
-            let userInfo: [CodingUserInfoKey: any Sendable] = referenceInfo(for: id)
-            if let value: T = decode(type, from: resolvingAssets(in: Data(json.utf8), type: name), id: id, userInfo: userInfo) { values.append(value) }
+            if let value: T = decode(type, from: resolvingAssets(in: Data(json.utf8), type: name), id: id) { values.append(value) }
         }
         guard !isSorted else { return values }
         return Array(values.sorted(using: sortBy).dropFirst(offset).prefix(limit ?? .max))
@@ -134,33 +112,14 @@ extension Database {
         return condition + " AND (\(filter.condition))"
     }
 
-    /// What decoding the value `id` needs in `userInfo` to give its `@Reference` and `@References` properties their
-    /// address: its id, its type's name, which a value stored under a key names its own, and its zone. Empty for a type
-    /// without any.
-    func referenceInfo(for id: Snapshot.ID) -> [CodingUserInfoKey: any Sendable] {
-        guard schemas[id.type]?.referenceNames.isEmpty == false else { return [:] }
-        return [.holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
-    }
-
-    /// Every saved reference touching the value `id`, through any of its `@Reference` and `@References` properties or
-    /// as the target of a one-sided reference.
-    func references(of id: Snapshot.ID) throws(Error) -> [Relationship.Reference] {
-        try references(of: [id])
-    }
-
-    /// Every saved reference touching any of `ids`, as `references(of:)` reads one value's.
+    /// Every saved reference touching any of `ids`, through any of its `@Reference` and `@References` properties or as
+    /// the target of a one-sided reference.
     func references(of ids: [Snapshot.ID]) throws(Error) -> [Relationship.Reference] {
         try connection.withLock { (connection) throws(Error) in try references(of: ids, in: connection) }
     }
 
-    /// Every saved reference touching the value `id`, as `references(of:)` reads them, through `connection`, such as
-    /// inside a write.
-    func references(of id: Snapshot.ID, in connection: borrowing Connection) throws(Error) -> [Relationship.Reference] {
-        try references(of: [id], in: connection)
-    }
-
-    /// Every saved reference touching any of `ids`, as `references(of:)` reads them, through `connection`: one
-    /// statement for each zone, however many values there are.
+    /// Every saved reference touching any of `ids`, as `references(of:)` reads them, through `connection`, such as
+    /// inside a write: one statement for each zone, however many values there are.
     ///
     /// Either end may hold the value, through any of its properties or as a one-sided reference's target, so each end
     /// is matched by its type and id alone, which the `references_source` and `references_target` indexes serve.
@@ -195,103 +154,6 @@ extension Database {
                 return nil
             }
             return reference
-        }
-    }
-}
-
-extension JSONSchema {
-    /// The name of each top-level `@Reference` and `@References` property, such as `tags`, read
-    /// from its `x-reference`, such as `"Note.tags: References<Tag>"`, whatever key the macro stores it under.
-    var referenceNames: [String] {
-        guard case .object(let properties, _) = self else { return [] }
-        return properties.compactMap { property in
-            for case .keyword("reference", let values) in property.value.annotations {
-                guard let declared = values.first, let colon = declared.firstRange(of: ": "),
-                      let dot = declared[..<colon.lowerBound].firstIndex(of: ".") else { continue }
-                return String(declared[declared.index(after: dot)..<colon.lowerBound])
-            }
-            return nil
-        }
-    }
-}
-
-extension JSONFilter {
-    /// This filter as an SQLite condition on the JSON that `document` holds, such as the `value` column, binding its
-    /// constants in order onto `arguments`, or `nil` when part of it has no SQL form.
-    ///
-    /// The condition is never `NULL`, so `NOT` is always its opposite: `nil` compares with `IS` and `IS NOT`, as in
-    /// Swift, and an ordering of a missing value is false. A missing key that `fetch` fills, a non-optional `Bool`,
-    /// number or `String` in `schema`, reads as `false`, `0` or `""`. Text compares with the `SWIFT` collation, so
-    /// canonically equivalent strings are equal, as `String`'s `==` says, and a `String` method runs as the SQL
-    /// function `Connection.configure()` names after it, which calls the method itself.
-    ///
-    /// `contains` reads each element through `json_each`, as `e0`, then `e1` inside it, named by `depth`.
-    func sql(on document: String, schema: JSONSchema?, depth: Int = 0, arguments: inout [(any Sendable)?]) -> String? {
-        switch self {
-        case let .comparison(path, op, constant):
-            guard let location: String = path.sqlLiteral else { return nil }
-            // The SQL value at the path: an element of `json_each` is already one, other JSON is read with `->>`.
-            var value: String = path.isEmpty ? document : "\(document) ->> \(location)"
-            let comparison: String = switch op {
-            case .equal: "IS"
-            case .notEqual: "IS NOT"
-            case .less: "<"
-            case .lessOrEqual: "<="
-            case .greater: ">"
-            case .greaterOrEqual: ">="
-            }
-            let isOrdering: Bool = op != .equal && op != .notEqual
-            var collation: String = ""
-            switch constant {
-            case .null:
-                return isOrdering ? "0" : "\(value) \(comparison) NULL"
-            case .bool(let condition):
-                arguments.append(Int64(condition ? 1 : 0))
-            case .number(let text):
-                // An integer binds exactly, since a `Double` rounds past 2^53.
-                if let integer = Int64(text) { arguments.append(integer) } else if let number = Double(text) { arguments.append(number) } else { return nil }
-            case .string(let text):
-                arguments.append(text)
-                collation = " COLLATE SWIFT"
-            case .array, .object:
-                // A whole list or object, compared as canonical JSON text, which only equality can do.
-                guard !isOrdering, let text: String = constant.storedText else { return nil }
-                arguments.append(text)
-                return "\(path.isEmpty ? "json(\(document))" : "\(document) -> \(location)") \(comparison) json(?)"
-            }
-            if let missing: String = schema?.missingValue(at: path) {
-                value = "COALESCE(\(value), \(missing))"
-            }
-            return isOrdering ? "COALESCE(\(value) \(comparison) ?\(collation), 0)" : "\(value) \(comparison) ?\(collation)"
-        case let .contains(path, filter):
-            guard let location: String = path.sqlLiteral else { return nil }
-            let element: String = "e\(depth)"
-            let elementSchema: JSONSchema? = switch schema?.schema(at: path)?.unwrapped {
-            case .array(let items)?, .set(let items)?: items
-            default: nil
-            }
-            guard let condition: String = filter.sql(on: "\(element).value", schema: elementSchema, depth: depth + 1, arguments: &arguments) else { return nil }
-            return "EXISTS (SELECT 1 FROM json_each(\(document), \(location)) AS \(element) WHERE \(condition))"
-        case let .string(path, method, text):
-            guard let location: String = path.sqlLiteral else { return nil }
-            var value: String = path.isEmpty ? document : "\(document) ->> \(location)"
-            if let missing: String = schema?.missingValue(at: path) {
-                value = "COALESCE(\(value), \(missing))"
-            }
-            arguments.append(text)
-            return "\(method.rawValue)(\(value), ?)"
-        case let .and(lhs, rhs):
-            guard let lhs: String = lhs.sql(on: document, schema: schema, depth: depth, arguments: &arguments),
-                  let rhs: String = rhs.sql(on: document, schema: schema, depth: depth, arguments: &arguments) else { return nil }
-            return "(\(lhs) AND \(rhs))"
-        case let .or(lhs, rhs):
-            guard let lhs: String = lhs.sql(on: document, schema: schema, depth: depth, arguments: &arguments),
-                  let rhs: String = rhs.sql(on: document, schema: schema, depth: depth, arguments: &arguments) else { return nil }
-            return "(\(lhs) OR \(rhs))"
-        case let .not(filter):
-            return filter.sql(on: document, schema: schema, depth: depth, arguments: &arguments).map { "NOT (\($0))" }
-        case let .constant(result):
-            return result ? "1" : "0"
         }
     }
 }

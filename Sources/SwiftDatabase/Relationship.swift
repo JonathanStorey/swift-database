@@ -88,15 +88,15 @@ extension Relationship {
         /// The holder's type, the property and the holder's id, or `nil` for one belonging to no value, as a view's
         /// storage starts.
         private(set) var source: Reference.Path?
-        /// The holder's zone, as the database stores it, or `nil` for a value made in code, which a context finds where
-        /// it inserted the value, else in `Zone.default`.
-        let zone: JSONRepresentation?
+        /// The holder's zone, or `nil` for a value made in code, which a context finds where it inserted the value, else
+        /// in `Zone.default`.
+        let zone: Zone?
         /// The holder as it was when its property was read, so that a context that has none of it, being new or deleted
         /// here or elsewhere, inserts it again with the first reference added to it.
         private(set) var holder: (any Encodable & Sendable)?
 
         /// The property `source`, in `zone`.
-        init(source: Reference.Path? = nil, zone: JSONRepresentation? = nil) {
+        init(source: Reference.Path? = nil, zone: Zone? = nil) {
             self.source = source
             self.zone = zone
         }
@@ -191,17 +191,15 @@ extension Identifiable {
 }
 
 extension _RelationshipStorage: Codable {
-    /// The address the decoder's `userInfo` names: the holder's id, its type, and its zone. Without them, as when a
-    /// schema is recorded, it belongs to no value. It reads nothing from the JSON, which never holds it.
+    /// The address the decoder's `userInfo` names: the holder and its zone. Without them, as when a schema is
+    /// recorded, it belongs to no value. It reads nothing from the JSON, which never holds it.
     public init(from decoder: any Decoder) throws {
-        guard let id = decoder.userInfo[.holder] as? String else {
+        guard let holder = decoder.userInfo[.holder] as? Relationship.Reference.Path else {
             self.init()
             return
         }
-        // A value stored under a key is held under its storage name, which the decoder names.
-        let holderType: String = decoder.userInfo[.holderType] as? String ?? String(describing: Description.Holder.self)
-        self.init(Relationship.Address(source: Relationship.Reference.Path(type: holderType, path: Description.name, stored: id),
-                                       zone: decoder.userInfo[.zone] as? JSONRepresentation))
+        self.init(Relationship.Address(source: Relationship.Reference.Path(type: holder.type, path: Description.name, stored: holder.id),
+                                       zone: decoder.userInfo[.zone] as? Zone))
     }
 
     /// Writes `null`. A keyed container leaves the property out instead.
@@ -246,14 +244,12 @@ extension KeyedDecodingContainer {
 }
 
 extension CodingUserInfoKey {
-    /// The id of the value being decoded, as its stored JSON text, which names it in its references.
+    /// The value being decoded, as `Relationship.Reference.Path` without a property: its type's name, which a value
+    /// stored under a key names its own, and its id's JSON text, which name it in its references.
     static let holder = CodingUserInfoKey(rawValue: "SwiftDatabase.holder")!
-    /// The zone of the value being decoded, as `JSONRepresentation`, which its properties keep so their targets are
-    /// read from the same zone.
+    /// The zone of the value being decoded, as `Zone`, which its properties keep so their targets are read from the
+    /// same zone.
     static let zone = CodingUserInfoKey(rawValue: "SwiftDatabase.zone")!
-    /// The type name of the value being decoded, as `String`, when it is not its Swift type's, as for a value stored
-    /// under a key, which its references name.
-    static let holderType = CodingUserInfoKey(rawValue: "SwiftDatabase.holderType")!
 }
 
 extension KeyedEncodingContainer {

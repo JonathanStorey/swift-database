@@ -1,5 +1,5 @@
 import Foundation
-public import Versioning
+import Versioning
 
 extension Database {
     /// What a server sees of the database while it syncs. The app never gets one.
@@ -55,21 +55,19 @@ extension Database {
             try open().fetch(id: id)
         }
 
-        /// The snapshots of `type` in `zone` that `filter` accepts, in identifier order, leaving out local removals,
-        /// such as to join a value with its references, as `CKQuery(recordType:predicate:)` finds records of one type.
-        ///
-        /// The type and zone are the snapshot's address, kept beside its JSON, so they are arguments rather than part
-        /// of `filter`, which reads inside the JSON. The filter runs in SQLite, as the app's queries do.
+        /// Every snapshot of `type` in `zone`, in identifier order, leaving out local removals, such as to find the values
+        /// a service no longer holds, as `CKQuery(recordType:predicate:)` finds records of one type. References are
+        /// type `"Reference"`.
         ///
         /// ```swift
-        /// let note: String = noteID.text   // the id as a reference stores it
-        /// let references = try session.fetch("Reference", where: .or(.comparison(["source", "id"], .equal, .string(note)),
-        ///                                                            .comparison(["target", "id"], .equal, .string(note))), in: zone)
+        /// let notes: [Database<NotesServer>.Snapshot] = try session.fetch("Note", in: zone)
         /// ```
-        ///
-        /// - Throws: `DatabaseError.table` with `SQLITE_MISUSE` when part of `filter` has no SQL form.
-        public func fetch(_ type: String, where filter: JSONFilter, in zone: Zone) throws(Error) -> [Snapshot] {
-            try open().rows(of: type, where: filter, in: zone)
+        public func fetch(_ type: String, in zone: Zone) throws(Error) -> [Snapshot] {
+            let (condition, arguments) = Database.condition(for: zone)
+            // The type is written out, not bound, so a partial index on one type applies. References are read as their
+            // JSON, which only the `snapshots` view builds.
+            return try open().rows(where: "type = \(type.sqlLiteral) AND \(condition) AND value IS NOT NULL", arguments,
+                                   from: type == Relationship.Reference.typeName ? "snapshots" : #""values""#)
         }
 
         /// The zone named `name` that `owner` shared with the user, as the server names accounts, such as a CloudKit
@@ -177,16 +175,15 @@ extension Database {
             // and each reference merged. A zone or everything deleted takes its references with it.
             var deleted: [Snapshot.ID] = []
             var merged: [Snapshot.ID] = []
-            let referenceType: String = String(describing: Relationship.Reference.self)
             for operation in operations {
                 switch operation {
                 case .merge(let row):
                     if let json = row.json {
                         try merge(row, json: json, in: connection)
-                        if row.id.type == referenceType { merged.append(row.id) }
+                        if row.id.type == Relationship.Reference.typeName { merged.append(row.id) }
                     } else {
                         try removeFromServer(row.id, in: connection)
-                        if row.id.type != referenceType, try connection.stored(row.id.key) == nil { deleted.append(row.id) }
+                        if row.id.type != Relationship.Reference.typeName, try connection.stored(row.id.key) == nil { deleted.append(row.id) }
                     }
                     ids.insert(row.id)
                 case .rebase(let row):
@@ -195,10 +192,10 @@ extension Database {
                     guard try revert(id, in: connection) else { continue }
                     ids.insert(id)
                     // A value that never synced is deleted rather than reverted.
-                    if id.type != referenceType, try connection.stored(id.key) == nil { deleted.append(id) }
+                    if id.type != Relationship.Reference.typeName, try connection.stored(id.key) == nil { deleted.append(id) }
                 case .delete(let id):
                     try removeFromServer(id, in: connection)
-                    if id.type != referenceType, try connection.stored(id.key) == nil { deleted.append(id) }
+                    if id.type != Relationship.Reference.typeName, try connection.stored(id.key) == nil { deleted.append(id) }
                     ids.insert(id)
                 case .rebaseZone(let zone):
                     let (condition, arguments) = Self.condition(for: zone)
@@ -258,7 +255,7 @@ extension Database {
         if let schema = olderSchemas[row.id.type] {
             incompatible = schema.incompatibleKeys(in: theirs)
             if !incompatible.isEmpty { warn("\(row.id.text) kept \(incompatible.sorted()) as the server sent them, since \(row.id.type) here cannot read what another version wrote there") }
-        } else if row.id.type != Connection.referenceType {
+        } else if row.id.type != Relationship.Reference.typeName {
             log("unregistered item saved", for: row.id)
         }
 
@@ -317,13 +314,13 @@ extension Database {
     /// The values are read as one list from `values`, and each reference on its own from `snapshots`, since SQLite
     /// before 3.47 reads every row of a view to match a list, but finds one row by its key in each table.
     func fetch(pending ids: some Collection<Snapshot.ID>) throws(Error) -> [Snapshot] {
-        let values: [Snapshot.ID] = ids.filter { $0.type != Connection.referenceType }
+        let values: [Snapshot.ID] = ids.filter { $0.type != Relationship.Reference.typeName }
         var rows: [Snapshot] = []
         if !values.isEmpty {
             let (condition, arguments) = Self.condition(for: values)
             rows = try self.rows(where: "base IS NOT NULL AND \(condition)", arguments, from: #""values""#)
         }
-        for id in ids where id.type == Connection.referenceType {
+        for id in ids where id.type == Relationship.Reference.typeName {
             let (condition, arguments) = Self.condition(for: id)
             rows += try self.rows(where: "base IS NOT NULL AND \(condition)", arguments)
         }
@@ -332,13 +329,8 @@ extension Database {
 
     /// The stored row for `id`, or `nil` when there is none.
     package func fetch(id: Snapshot.ID) throws(Error) -> Snapshot? {
-        try rows(where: Self.condition(for: id)).first
-    }
-
-    /// Each stored row `condition` matches, with its arguments, as `rows(where:_:from:)` reads them, such as
-    /// `rows(where: condition(for: id))`.
-    func rows(where condition: (String, [(any Sendable)?]), from table: String = "snapshots") throws(Error) -> [Snapshot] {
-        try rows(where: condition.0, condition.1, from: table)
+        let (condition, arguments) = Self.condition(for: id)
+        return try rows(where: condition, arguments).first
     }
 
     /// Each stored row matching `condition`, values and references alike, in address order, with its stored tag and
