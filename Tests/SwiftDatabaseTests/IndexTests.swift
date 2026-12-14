@@ -81,12 +81,13 @@ struct IndexTests {
     @Test func aFilterOrSortByAnIndexedPropertyUsesItsIndex() throws {
         let database = try LocalDatabase(for: [Card.self], file: nil)
         try database.transaction { batch in
-            for i in 0..<300 {
-                batch.insert(Card(id: "\(i)", title: "t\(i % 37)", rank: i % 11, priority: i % 2 == 0 ? .low : .high, isDone: i % 25 == 0, place: Place(city: "c\(i % 5)", code: i % 7)))
+            for i in 0..<600 {
+                batch.insert(Card(id: "\(i)", title: "t\(i % 37)", rank: i % 11, priority: i % 2 == 0 ? .low : .high, isDone: i % 3 == 0, place: Place(city: "c\(i % 5)", code: i % 7)))
             }
         }
-        // Counted as the next open would, so a range finds its index worth reading.
-        try database.execute("ANALYZE")
+        // No ANALYZE here: a transaction writing 500 rows or more refreshes the statistics, without which SQLite read
+        // the type's primary key range rather than an index.
+        #expect(try database.text("SELECT count(*) FROM sqlite_stat1 WHERE idx = 'Card.title'") == [["1"]])
         let high = Priority.high, paris = Place(city: "Paris", code: 75)
         let filters: [(Predicate<Card>, String)] = [
             (#Predicate { $0.title == "t3" }, "Card.title (zone=? AND owner=? AND <expr>=?"),
@@ -109,7 +110,7 @@ struct IndexTests {
         #endif
         // What SQLite selects with the index is what Swift selects without it.
         let found = try database.fetch(Card.self, where: #Predicate { $0.rank > 8 && $0.title == "t9" && !$0.isDone }).map(\.id)
-        #expect(found == ["120", "9"])
+        #expect(found == ["416", "527"])
         #expect(try database.fetch(Card.self, where: #Predicate { $0.place == paris }).isEmpty)
         try database.transaction { $0.insert(Card(id: "p", place: paris)) }
         #expect(try database.fetch(Card.self, where: #Predicate { $0.place == paris }).map(\.id) == ["p"])

@@ -34,4 +34,15 @@ struct ConnectionTests {
         }
         #expect(try connection.execute(first).first?.first as? String == "0")
     }
+
+    @Test func anIDIsReadWithoutTheDecoderExactlyAsTheDecoderReadsIt() {
+        let texts: [String] = [
+            "0", "42", "-7", "9223372036854775807", "-9223372036854775808", "9223372036854775808", "-0", "01", "+1", "1.5", "1e3",
+            #""""#, #""abc""#, #""é""#, "\"e\u{301}\"", #""a\"b""#, #""a\\b""#, #""\u00e9""#, "\"tab\there\"", #""a"b""#, #"""#,
+            "true", "null", "[1]", #"{"a":1}"#, "", "abc",
+        ]
+        for text in texts {
+            #expect(JSONRepresentation(text: text) == JSONRepresentation(data: Data(text.utf8)), "\(text)")
+        }
+    }
 }
