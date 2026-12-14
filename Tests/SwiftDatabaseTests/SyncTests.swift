@@ -95,7 +95,7 @@ private final class RelationServer: SyncableServer {
     func sendChanges(from session: Database<RelationServer>.Session) async throws {
         let records = try session.pending().map { row in
             guard row.id.type == "Bookmark" else { return Record(row: row) }
-            let note = try session.fetch(id: Identifier(type: "Note", id: row.id.id, zone: row.id.zone))?.json
+            let note = try session.fetch(id: Identifier(type: "Note", id: row.id.value, zone: row.id.zone))?.json
                 .flatMap { try? JSONDecoder().decode(Note.self, from: $0) }
             return Record(row: row, related: note?.title)
         }

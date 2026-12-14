@@ -499,7 +499,7 @@ extension Database {
                     // or as itself. Deleting one by id is harmless, so only a value to store is refused: under a key
                     // as `fetch(forKey:)` refuses it, and as itself as a mistake in the code, as `Context.insert` does.
                     if row.id.type.isStorageName, schemas[row.id.type] == nil {
-                        throw .schema("\(row.id.type.dropFirst(String(storageOf: "").count)) is not registered, so no value of it can be stored under \(row.id.id.text).")
+                        throw .schema("\(row.id.type.dropFirst(String(storageOf: "").count)) is not registered, so no value of it can be stored under \(row.id.id).")
                     }
                     precondition(row.json == nil || row.id.type.isStorageName || types[row.id.type] != nil,
                                  "\(row.id.type) is not registered, so no value of it can be stored. Add it to Database(for:).")
@@ -573,7 +573,7 @@ extension Database {
                     let references: [[String]: [Relationship.Reference]] = referenced.isEmpty ? [:] : .init(byEnd: try self.references(of: referenced, in: connection))
                     for (id, json) in rows {
                         let userInfo: [CodingUserInfoKey: any Sendable] = schemas[id.type]?.referenceNames.isEmpty == false
-                            ? [.references: references[[id.type, id.id.text], default: []], .holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
+                            ? [.references: references[[id.type, id.id], default: []], .holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
                             : [:]
                         guard let edited: Data = edit(self, id, resolvingAssets(in: Data(json.utf8), type: id.type), userInfo) else { continue }
                         try store(Snapshot(id: id, json: edited, tag: nil), json: edited, in: connection)
@@ -595,9 +595,8 @@ extension Database {
             var candidates: [Snapshot.ID] = []
             for (reference, zone) in released {
                 for (near, far) in [(reference.source, reference.target), (reference.target, reference.source)] {
-                    guard let path = near.path, relationships["\(near.type).\(path)"]?.deleteRule == .deleteOrphans,
-                          let id = JSONRepresentation(text: far.id) else { continue }
-                    let candidate = Snapshot.ID(type: far.type, id: id, zone: zone)
+                    guard let path = near.path, relationships["\(near.type).\(path)"]?.deleteRule == .deleteOrphans else { continue }
+                    let candidate = Snapshot.ID(type: far.type, stored: far.id, zone: zone)
                     if !candidates.contains(candidate) { candidates.append(candidate) }
                 }
             }
@@ -605,9 +604,9 @@ extension Database {
                 guard try connection.stored(candidate.key)?.value != nil else { continue }
                 // Its own one-sided references never keep it, as `deleteOrphans` describes.
                 let isOrphan: Bool = try references(of: candidate, in: connection).allSatisfy { reference in
-                    let isSource: Bool = reference.source.type == candidate.type && reference.source.id == candidate.id.text
+                    let isSource: Bool = reference.source.type == candidate.type && reference.source.id == candidate.id
                     let far: Relationship.Reference.Path = isSource ? reference.target : reference.source
-                    return (isSource && far.path == nil) || (far.type == candidate.type && far.id == candidate.id.text)
+                    return (isSource && far.path == nil) || (far.type == candidate.type && far.id == candidate.id)
                 }
                 guard isOrphan else { continue }
                 let deletion = try Self.deletion(of: candidate, following: relationships) { (id) throws(Error) in try references(of: id, in: connection) }
@@ -639,8 +638,8 @@ extension Database {
                 guard let text = try connection.stored(id.key)?.value,
                       let reference = try? JSONDecoder().decode(Relationship.Reference.self, from: Data(text.utf8)) else { continue }
                 for end in [reference.source, reference.target] {
-                    guard let path = end.path, relationships["\(end.type).\(path)"]?.isMany == false,
-                          let value = JSONRepresentation(text: end.id).map({ Snapshot.ID(type: end.type, id: $0, zone: id.zone) }) else { continue }
+                    guard let path = end.path, relationships["\(end.type).\(path)"]?.isMany == false else { continue }
+                    let value = Snapshot.ID(type: end.type, stored: end.id, zone: id.zone)
                     // In the order a property reads them, so the last is the one it shows.
                     let held: [Relationship.Reference] = try references(of: value, in: connection)
                         .filter { $0.source == end || $0.target == end }
@@ -705,9 +704,9 @@ extension Database {
     ) throws(Error) -> (values: [Snapshot.ID], references: [Relationship.Reference]) {
         /// The end of `reference` holding `value`, then the other end, and the value at the other end.
         func ends(of reference: Relationship.Reference, from value: Snapshot.ID) -> (near: Relationship.Reference.Path, far: Relationship.Reference.Path, other: Snapshot.ID?) {
-            let isSource: Bool = reference.source.type == value.type && reference.source.id == value.id.text
+            let isSource: Bool = reference.source.type == value.type && reference.source.id == value.id
             let (near, far) = isSource ? (reference.source, reference.target) : (reference.target, reference.source)
-            return (near, far, JSONRepresentation(text: far.id).map { Snapshot.ID(type: far.type, id: $0, zone: value.zone) })
+            return (near, far, Snapshot.ID(type: far.type, stored: far.id, zone: value.zone))
         }
 
         // Each value to delete, in the order the rules reach it, and the same as a set, and every reference touching
@@ -771,8 +770,8 @@ extension Database {
         guard let name, let relationship = relationships["\(source.type).\(name)"], relationship.target == target.type else {
             throw .schema("\(source.type).\(name ?? "?") is not a @Reference or @References property pointing at \(target.type).")
         }
-        let near = Relationship.Reference.Path(type: source.type, path: name, id: source.id)
-        let far = Relationship.Reference.Path(type: target.type, path: relationship.inverse, id: target.id)
+        let near = Relationship.Reference.Path(type: source.type, path: name, stored: source.id)
+        let far = Relationship.Reference.Path(type: target.type, path: relationship.inverse, stored: target.id)
         guard near != far else {
             throw .schema("\(near.name) cannot relate a value to itself.")
         }
@@ -854,11 +853,11 @@ extension Database.Snapshot {
     where Source.ID: Codable & Sendable, Target.ID: Decodable {
         let row = Database.Snapshot(source, zone: zone)
         // A path keeps its value's id as JSON text.
-        guard let holder: Relationship.Reference.Path = references.source, let id = JSONRepresentation(text: holder.id) else {
+        guard let holder: Relationship.Reference.Path = references.source else {
             self = row
             return
         }
-        self.init(id: ID(type: holder.type, id: id, zone: zone), json: row.json, tag: nil)
+        self.init(id: ID(type: holder.type, stored: holder.id, zone: zone), json: row.json, tag: nil)
     }
 
     /// A row from the app that stores `value` under `key` in `zone`.

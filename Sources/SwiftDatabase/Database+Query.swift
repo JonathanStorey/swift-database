@@ -73,7 +73,7 @@ extension Database {
         var values: [T] = []
         for (id, json) in rows {
             let userInfo: [CodingUserInfoKey: any Sendable] = hasReferences
-                ? [.references: references[[id.type, id.id.text], default: []], .holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
+                ? [.references: references[[id.type, id.id], default: []], .holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
                 : [:]
             if let value: T = decode(type, from: resolvingAssets(in: Data(json.utf8), type: name), id: id, userInfo: userInfo) { values.append(value) }
         }
@@ -178,7 +178,7 @@ extension Database {
     func references(of ids: [Snapshot.ID], in connection: borrowing Connection) throws(Error) -> [Relationship.Reference] {
         var references: [Relationship.Reference] = []
         for (zone, ids) in Dictionary(grouping: ids, by: \.zone) {
-            let list: String = JSONRepresentation.array(ids.map { .array([.string($0.type), .string($0.id.text)]) }).text
+            let list: String = JSONRepresentation.array(ids.map { .array([.string($0.type), .string($0.id)]) }).text
             references += try self.references(in: zone, matching: "(%_type, %_id) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))", list, in: connection)
         }
         return references

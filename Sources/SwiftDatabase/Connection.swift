@@ -523,26 +523,8 @@ extension Connection {
 
 extension JSONRepresentation {
     /// The JSON `text` parses to, or `nil` when it is not valid JSON.
-    ///
-    /// Most ids, and the ids at each end of a reference, are a whole number or a string without escapes, which are
-    /// read here directly, as the decoder would read them. A `JSONDecoder` costs about 16 µs for each, more than the
-    /// query that found them, so a fetch of 50 values spent two thirds of its time here. Anything else is decoded.
     init?(text: String) {
-        let utf8: String.UTF8View = text.utf8
-        let quote: UInt8 = UInt8(ascii: "\"")
-        if utf8.count >= 2, utf8.first == quote, utf8.last == quote {
-            let inner: Substring.UTF8View = text.utf8.dropFirst().dropLast()
-            // An escape, a bare quote or a control character needs the decoder, which unescapes or refuses it.
-            if !inner.contains(where: { $0 == UInt8(ascii: "\\") || $0 == quote || $0 < 0x20 }) {
-                self = .string(String(decoding: inner, as: UTF8.self))
-                return
-            }
-        } else if let number = Int64(text), String(number) == text {
-            // Only the canonical spelling, as the decoder writes it back, so `-0`, `+1` and `01` are decoded.
-            self = .number(text)
-            return
-        }
-        self.init(data: Data(utf8))
+        self.init(data: Data(text.utf8))
     }
 
     /// The JSON `data` parses to, or `nil` when it is not valid JSON.

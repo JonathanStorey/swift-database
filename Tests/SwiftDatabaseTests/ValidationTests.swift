@@ -155,7 +155,7 @@ struct ValidationTests {
             guard case DatabaseError.validation(let lines) = error else { return false }
             return lines.count == 1 && lines[0].utf8.elementsEqual(expected.utf8)
         }
-        #expect(throws: Never.self) { try server.validate(entities.filter { $0.id.id == "n2" }, against: pending.filter { $0.id.id == "n2" }, using: session) }
+        #expect(throws: Never.self) { try server.validate(entities.filter { $0.id.value == "n2" }, against: pending.filter { $0.id.value == "n2" }, using: session) }
     }
 
     @Test func aServerThatValidatesItsOwnWayIsCalled() throws {
@@ -238,7 +238,7 @@ private struct FoldingServer: SyncableServer {
         for snapshot in snapshots where snapshot.id.type == "Reference" {
             var folded: Folded = try JSONDecoder().decode(Folded.self, from: snapshot.json!)
             guard let source = folded.source, let path = source.path, keepsOneSided || folded.target.path != nil else { continue }
-            let index: Int = try #require(records.firstIndex { $0.id.type == source.type && $0.id.id.text == source.id && $0.id.zone == snapshot.id.zone })
+            let index: Int = try #require(records.firstIndex { $0.id.type == source.type && $0.id.id == source.id && $0.id.zone == snapshot.id.zone })
             folded.source = nil
             records[index].references[path, default: []].append(folded)
         }
@@ -251,7 +251,7 @@ private struct FoldingServer: SyncableServer {
             snapshots.append(Snapshot(id: record.id, json: record.json, tag: nil))
             for (path, references) in record.references {
                 for var folded in references {
-                    folded.source = Folded.Path(type: record.id.type, path: path, id: record.id.id.text)
+                    folded.source = Folded.Path(type: record.id.type, path: path, id: record.id.id)
                     snapshots.append(Snapshot(id: Snapshot.ID(type: "Reference", id: folded.id, zone: record.id.zone),
                                               json: try JSONEncoder().encode(folded), tag: nil))
                 }
