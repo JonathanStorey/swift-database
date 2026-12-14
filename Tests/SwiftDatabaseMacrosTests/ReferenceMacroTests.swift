@@ -48,6 +48,9 @@ struct ReferenceMacroTests {
                     static var source: String? {
                         nil
                     }
+                    static var keyPath: PartialKeyPath<Holder> {
+                        \\Holder.notes
+                    }
                 }
 
                 public var $notes: References<Note> {
@@ -91,6 +94,9 @@ struct ReferenceMacroTests {
                     }
                     static var source: String? {
                         "tags"
+                    }
+                    static var keyPath: PartialKeyPath<Holder> {
+                        \\Holder.notes
                     }
                 }
 
@@ -160,6 +166,9 @@ struct ReferenceMacroTests {
                     }
                     static var source: String? {
                         "notes"
+                    }
+                    static var keyPath: PartialKeyPath<Holder> {
+                        \\Holder.folder
                     }
                 }
 

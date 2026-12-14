@@ -111,6 +111,7 @@ extension ReferencesMacro: PeerMacro {
                 static var isMany: Bool { \(raw: isMany) }
                 static var deleteRule: Relationship.DeleteRule { .\(raw: deleteRule) }
                 static var source: String? { \(raw: source.map { "\"\($0)\"" } ?? "nil") }
+                static var keyPath: PartialKeyPath<Holder> { \\Holder.\(raw: property.name) }
             }
             """,
             """

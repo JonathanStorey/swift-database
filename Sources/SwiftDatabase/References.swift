@@ -424,6 +424,21 @@ extension Database {
         try fetch(T.self, ids: try ids(at: keyPath.address(of: holderID, in: zone), of: T.self), in: zone)
     }
 
+    /// The values the `@References` property at `keyPath` of `holder` points at, as saved, in the order they were added:
+    ///
+    /// ```swift
+    /// let tags: [Tag] = try database.fetch(\.tags, of: note)
+    /// ```
+    ///
+    /// - Throws: `DatabaseError.schema` when `keyPath` names no `@References` property of `Holder`.
+    public func fetch<Holder: Encodable & Identifiable & Sendable, T: Codable & Identifiable>(
+        _ keyPath: KeyPath<Holder, [T]>, of holder: Holder
+    ) throws(DatabaseError) -> [T] where Holder.ID: Encodable, T.ID: Codable & Sendable {
+        let address: Relationship.Address = try holder.address(at: keyPath)
+        let zone: Zone = address.zone.flatMap { try? $0.decode(Zone.self) } ?? .default
+        return try fetch(T.self, ids: try ids(at: address, of: T.self), in: zone)
+    }
+
     /// The ids of `type` the property at `address` holds, in the order they were added, as saved.
     func ids<T: Identifiable>(at address: Relationship.Address, of type: T.Type) throws(DatabaseError) -> [T.ID] where T.ID: Codable & Sendable {
         // Set by `address(of:in:)`, which names the holder.
@@ -456,6 +471,24 @@ extension Database.Context {
     ) throws(DatabaseError) -> [T] where T.ID: Codable & Sendable {
         observing(try read(try keyPath.address(of: holderID, in: zone), of: T.self))
     }
+
+    /// The values the `@References` property at `keyPath` of `holder` points at, as this context has them now, drafts
+    /// included, in the order they were added, as `fetch(holder.$tags)` reads them:
+    ///
+    /// ```swift
+    /// let tags: [Tag] = try context.fetch(\.tags, of: note)
+    /// ```
+    ///
+    /// - Throws: `DatabaseError.schema` when `keyPath` names no `@References` property of `Holder`.
+    public func fetch<Holder: Encodable & Identifiable & Sendable, T: Codable & Identifiable>(
+        _ keyPath: KeyPath<Holder, [T]>, of holder: Holder
+    ) throws(DatabaseError) -> [T] where Holder.ID: Encodable, T.ID: Codable & Sendable {
+        observing(try read(try holder.address(at: keyPath), of: T.self))
+    }
+
+    /// A model's `note.tags` is always empty, since a model holds no references, only where they are.
+    @available(*, unavailable, message: "A model holds no references. Fetch note.$tags, or fetch(\\.tags, of: note).")
+    public func fetch<T: Identifiable>(_ values: [T]) -> [T] { values }
 
     /// The values `references` point at, as this context has them now, drafts included, in the order they were added,
     /// leaving out any deleted one: what a view holding them shows.

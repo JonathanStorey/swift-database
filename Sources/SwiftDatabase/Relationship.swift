@@ -77,6 +77,8 @@ public protocol _RelationshipDescription {
     /// The property on `Target` this property answers, its `from:`, such as `"notes"`, `"self"` for its own other side,
     /// or `nil` when it answers nothing.
     static var source: String? { get }
+    /// The property itself, such as `\Note.tags`, which `fetch(\.tags, of: note)` finds it by.
+    static var keyPath: PartialKeyPath<Holder> { get }
 }
 
 extension Relationship {
@@ -159,6 +161,34 @@ extension _RelationshipStorage where Description.Holder: Encodable & Identifiabl
     /// The address of the property in `holder`, carrying `holder`.
     func address(of holder: Description.Holder) -> Relationship.Address {
         address.held(by: holder, at: Description.name)
+    }
+}
+
+/// A property's stored marker, found by reflection to give the address a key path to the property names.
+protocol RelationshipMarker {
+    /// The address of the property in `holder`, when it is the one `keyPath` names.
+    func address<Holder: Encodable & Identifiable & Sendable>(at keyPath: AnyKeyPath, of holder: Holder) -> Relationship.Address?
+    where Holder.ID: Encodable
+}
+
+extension _RelationshipStorage: RelationshipMarker {
+    func address<Holder: Encodable & Identifiable & Sendable>(at keyPath: AnyKeyPath, of holder: Holder) -> Relationship.Address?
+    where Holder.ID: Encodable {
+        guard Description.keyPath == keyPath else { return nil }
+        return address.held(by: holder, at: Description.name)
+    }
+}
+
+extension Encodable where Self: Identifiable & Sendable, ID: Encodable {
+    /// The address of the `@References` or `@Reference` property `keyPath` names in this value, read from its stored
+    /// marker, as `fetch(\.tags, of: note)` reads it.
+    ///
+    /// - Throws: `DatabaseError.schema` when `keyPath` names no such property.
+    func address(at keyPath: AnyKeyPath) throws(DatabaseError) -> Relationship.Address {
+        for child in Mirror(reflecting: self).children {
+            if let marker = child.value as? any RelationshipMarker, let address = marker.address(at: keyPath, of: self) { return address }
+        }
+        throw .schema("\(keyPath) is not a @Reference or @References property of \(Self.self).")
     }
 }
 

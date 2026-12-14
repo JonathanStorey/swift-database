@@ -61,6 +61,7 @@ is also the type of its storage `_books`, so a view is handed the model's `$book
 
 | Call | What it does |
 | --- | --- |
+| `try context.fetch(\.books, of: shelf)` | The shelf's books, as `fetch(shelf.$books)` reads them. The macro records `\Shelf.books` in the description, and the fetch finds the property's marker on the value by reflection. `Database` has the same. `fetch(shelf.books)` is unavailable, with a message naming both. |
 | `try context.fetch(\Author.$books, of: 1)` | The author's books, drafts included, without fetching the author. `Database` has the same. |
 | `try context.insert(book, into: shelf, at: \.$books)` | Adds a reference, as `insert(_:using:)` does. |
 | `try context.remove(book, from: shelf, at: \.$books)` | Removes a reference, as `remove(_:using:)` does. |

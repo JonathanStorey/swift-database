@@ -342,8 +342,12 @@ A context reads a property's targets through its `$` twin, live, with its drafts
 ```swift
 let folder: Folder? = try context.fetch(note.$folder)
 let tags: [Tag] = try context.fetch(note.$tags)
+let tags: [Tag] = try context.fetch(\.tags, of: note)                 // the same, by the property
 let books: [Book] = try context.fetch(\Author.$books, of: authorID)     // without fetching the author
 ```
+
+`context.fetch(note.tags)` does not compile, with a message pointing at these, since `note.tags` is the empty array a
+model holds and says nothing about where it came from.
 
 The database reads saved references the same way, by key path: `try database.fetch(\Note.$tags, of: noteID)`.
 

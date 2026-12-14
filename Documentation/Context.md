@@ -158,6 +158,7 @@ A model holds no references, only where they are, so a context reads them live, 
 ```swift
 let folder: Folder? = try context.fetch(note.$folder)
 let tags: [Tag] = try context.fetch(note.$tags)
+let same: [Tag] = try context.fetch(\.tags, of: note)
 let notes: [Note] = try context.fetch(\Folder.$notes, of: folderID)   // without fetching the folder
 ```
 

@@ -345,6 +345,45 @@ extension Database {
     }
 }
 
+extension Database {
+    /// The value the `@Reference` property at `keyPath` of `holder` points at, as saved, or `nil`:
+    ///
+    /// ```swift
+    /// let folder: Folder? = try database.fetch(\.folder, of: note)
+    /// ```
+    ///
+    /// - Throws: `DatabaseError.schema` when `keyPath` names no `@Reference` property of `Holder`.
+    public func fetch<Holder: Encodable & Identifiable & Sendable, T: Codable & Identifiable>(
+        _ keyPath: KeyPath<Holder, T?>, of holder: Holder
+    ) throws(DatabaseError) -> T? where Holder.ID: Encodable, T.ID: Codable & Sendable {
+        let address: Relationship.Address = try holder.address(at: keyPath)
+        let zone: Zone = address.zone.flatMap { try? $0.decode(Zone.self) } ?? .default
+        // The newest, should two devices each have set one.
+        guard let id: T.ID = try ids(at: address, of: T.self).last else { return nil }
+        return try fetch(T.self, id: id, in: zone)
+    }
+}
+
+extension Database.Context {
+    /// The value the `@Reference` property at `keyPath` of `holder` points at, as this context has it now, drafts
+    /// included, or `nil`, as `fetch(holder.$folder)` reads it:
+    ///
+    /// ```swift
+    /// let folder: Folder? = try context.fetch(\.folder, of: note)
+    /// ```
+    ///
+    /// - Throws: `DatabaseError.schema` when `keyPath` names no `@Reference` property of `Holder`.
+    public func fetch<Holder: Encodable & Identifiable & Sendable, T: Codable & Identifiable>(
+        _ keyPath: KeyPath<Holder, T?>, of holder: Holder
+    ) throws(DatabaseError) -> T? where Holder.ID: Encodable, T.ID: Codable & Sendable {
+        observing(try read(try holder.address(at: keyPath), of: T.self)).first
+    }
+
+    /// A model's `note.folder` is always `nil`, since a model holds no references, only where they are.
+    @available(*, unavailable, message: "A model holds no references. Fetch note.$folder, or fetch(\\.folder, of: note).")
+    public func fetch<T: Codable & Identifiable>(_ value: T?) -> T? { value }
+}
+
 extension Database.Context {
     /// The value the `@Reference` property at `keyPath` of the value with `holderID` in `zone` points at, as this
     /// context has it now, drafts included, or `nil`, without fetching the holder:

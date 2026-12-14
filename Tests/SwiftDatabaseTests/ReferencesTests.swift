@@ -121,6 +121,19 @@ struct ReferencesTests {
         #expect(inContext.$books == fetched.$books, "A context's fetch carries the same address.")
     }
 
+    @Test func aKeyPathToThePropertyReadsItFromTheValue() throws {
+        let context = try context()
+        let shelf = Shelf(id: "s1"), book = Book(id: "b1")
+        try shelf.$books.insert(book, using: context)
+        #expect(try context.fetch(\.books, of: shelf).map(\.id) == ["b1"], "As fetch(shelf.$books) reads it.")
+        #expect(try context.fetch(\.shelf, of: book)?.id == "s1")
+        #expect(try context.fetch(\.authors, of: book).isEmpty)
+        try context.save()
+        let saved: Shelf = try #require(try context.database.fetch(Shelf.self, id: "s1"))
+        #expect(try context.database.fetch(\.books, of: saved).map(\.id) == ["b1"])
+        #expect(try context.database.fetch(\.shelf, of: book)?.id == "s1", "A value made in code is in the default zone.")
+    }
+
     @Test func manyToManyReadsFromEitherSide() throws {
         let context = try context()
         try Book(id: "b1").$authors.insert(Author(id: 1), using: context)
