@@ -4,13 +4,13 @@ Show, edit and relate values in SwiftUI with three property wrappers and the con
 
 ## Overview
 
-A view reads and changes the database through the context the `database` modifier puts in the environment. Three
+A view reads and changes the database through the context the `database` modifier puts in the environment. These
 property wrappers cover the common work, and the context itself covers the rest:
 
 | Wrapper | Reads | Its `$` |
 |---|---|---|
 | `@Records` | The values a query finds, as SwiftData's `@Query` does. | Inserts, deletes, loads more, and hands each row a `Binding`. |
-| `@Referenced` | The values one `@Reference` or `@References` property points at. | Adds and removes references, and edits each target. |
+| `@References`, `@Reference` | The values one reference property of a model points at, as the model declares it. | Adds and removes references, and edits each target. |
 | `@DataStorage` | One value stored under a key, as `@AppStorage` does, synced and merged. | A `Binding` that saves at once. |
 | `@Environment(LocalDatabase.Context.self)` | Anything else. | `save()`, `rollback()`, `refresh()`, `failure(of:)`. |
 
@@ -99,14 +99,14 @@ NoteList().databaseZone("Work")    // the same view, another zone
 ```
 
 `@Records(in: sharedZone)` reads one zone whatever the environment says. Every zone shares the context, whose drafts
-in every zone stay until it saves. `@Referenced` reads the zone of the value it belongs to, since a reference lives
-beside its value, and `@DataStorage` follows the environment as `@Records` does.
+in every zone stay until it saves. `@References` and `@Reference` read the zone of the value they belong to, since a reference
+lives beside its value, and `@DataStorage` follows the environment as `@Records` does.
 
 > [!IMPORTANT]
 > A query that fails, such as one whose predicate names a computed property, shows no values. Since that is a mistake
 > in the code, which fails the same way on every run, a debug build reports it as an Xcode runtime warning, purple in
-> the issue navigator, as SwiftUI reports its own misuse. So do `@Referenced` and `@DataStorage`, for a type not
-> registered. A failure of the file itself, such as a full disk, is only logged, since the
+> the issue navigator, as SwiftUI reports its own misuse. So do `@References`, `@Reference` and `@DataStorage`, for a type
+> not registered. A failure of the file itself, such as a full disk, is only logged, since the
 > next save throws it too, as [Catch mistakes while you build](Setup.md#catch-mistakes-while-you-build) lists.
 > [Query values](Context.md#query-values) lists what a predicate can say.
 
@@ -214,7 +214,7 @@ struct NoteDestination: View {
 - **`nil`** changes nothing. A record never deletes the value it shows: the context does, as `delete(_:in:)`.
 
 A value read by id is found in `in:`'s zone, else the environment's `databaseZone`, and shows as soon as anything
-inserts it. A value a reference points at is `@Referenced`'s, whose `nil` removes the reference, as
+inserts it. A value a reference points at is `@Reference`'s, whose binding's `nil` removes the reference, as
 [Show a value's references](#show-a-values-references) shows.
 
 ### Change a value directly with `@Recordable`
@@ -252,28 +252,32 @@ writes in the environment's `databaseZone`, with no `in:`. Show a value from ano
 
 > [!WARNING]
 > A `Picker` with a "None" row bound to `$note` deletes the note it shows. To choose which value a property points
-> at, bind the picker to a `@Relationship`'s `$folder.binding`, whose `nil` removes only the reference.
+> at, bind the picker to a `@Reference`'s `$folder.binding`, whose `nil` removes only the reference.
 
 ### Pass a value to a child view
 
-None of `@Record`, `@Recordable`, `@Records` or `@Referenced` takes `init(wrappedValue:)`, so a child view's memberwise
-initializer takes the wrapper itself, as one with `@Binding` takes a `Binding`, and the child needs no `init`:
+None of `@Record`, `@Recordable` or `@Records` takes `init(wrappedValue:)`, so a child view's memberwise initializer
+takes the wrapper itself, as one with `@Binding` takes a `Binding`, and the child needs no `init`. A reference is
+handed over as the model's `$` twin, in an `init`:
 
 ```swift
 struct NoteHeader: View {
     @Record var note: Note?
-    @Referenced var folder: Folder?
-    @Referenced var tags: [Tag]
 }
 
-NoteHeader(note: Record(note), folder: Referenced(note.folder), tags: Referenced(note.tags))
+NoteHeader(note: Record(note))
+
+struct NoteBadges: View {
+    @References var tags: [Tag]
+    init(note: Note) { _tags = note.$tags }
+}
 ```
 
 The values stay get-only in the child, which changes them only through `$`.
 
 > [!IMPORTANT]
 > A view given a plain `let note: Note` shows that copy, as any struct does, and never hears a change made after it
-> was handed over. Pass a `Binding`, a `Record`, or a `Referenced`.
+> was handed over. Pass a `Binding`, a `Record`, or the model's `$tags`.
 
 ## Edit a value with Save and Cancel
 
@@ -310,7 +314,7 @@ struct FolderEditor: View {
     }
 
     var body: some View {
-        FolderForm(folder: folder)   // its @Records and @Referenced read and change `editor`
+        FolderForm(folder: folder)   // its @Records and @References read and change `editor`
             .databaseContext(editor)
             .toolbar {
                 Button("Save") { try? editor.save(); dismiss() }
@@ -326,82 +330,75 @@ struct FolderEditor: View {
 
 ## Show a value's references
 
-`@Referenced` reads the values one reference property points at, live from the context, so a tag added anywhere,
-by this view, another view or another device, shows at once:
+A view declares the same attribute its model does, and is handed the model's `$` twin, so it reads the values that
+property points at, live from the context. A tag added anywhere, by this view, another view or another device, shows
+at once:
 
 ```swift
 struct NoteTags: View {
-    @Referenced private var tags: [Tag]
-    @Referenced private var folder: Folder?
+    @References private var tags: [Tag]
+    @Reference private var folder: Folder?
     @Records(sortBy: [SortDescriptor(\.name)]) private var folders: [Folder]
 
     init(note: Note) {
-        _tags = Referenced(note.tags)
-        _folder = Referenced(note.folder)
+        _tags = note.$tags
+        _folder = note.$folder
     }
 
     var body: some View {
         Form {
-            Picker("Folder", selection: $folder) {
+            Picker("Folder", selection: $folder.binding) {
                 Text("None").tag(Folder?.none)
                 ForEach(folders) { Text($0.name).tag(Optional($0)) }
             }
             Section("Tags") {
                 ForEach($tags) { $tag in TextField("Name", text: $tag.name) }
-                    .onDelete { try? $tags.remove(atOffsets: $0) }
-                Button("Add Tag") { $tags.append(Tag(name: "New")) }
+                    .onDelete { $tags.remove(atOffsets: $0) }
+                Button("Add Tag") { $tags.insert(Tag(name: "New")) }
             }
         }
     }
 }
 ```
 
-`Referenced(note.tags)` needs nothing else, since a reference property carries the value it belongs to, so a view can
-be handed `note.tags` or `note.folder` alone.
+`note.$tags` needs nothing else, since it names the value it belongs to, so a view can be handed it alone. Its type,
+`References<Tag>`, is both the view's storage and its `$`.
 
-- **A list**, from `@References`, reads as an array in the order the references were added. `$tags.append(_:)` adds a
-  reference last and returns `false` when the value is already there, `remove(atOffsets:)` removes references, and
+- **A list**, from `@References`, reads as an array in the order the references were added. `$tags.insert(_:)` adds a
+  reference last and returns `false` when the value is already there, `$tags.remove(_:)` removes one,
+  `$tags.remove(atOffsets:)` serves `onDelete`, and
   `ForEach($tags) { $tag in … }` edits each tag itself. A new tag is inserted with its reference.
-- **One value**, from `@Reference`, reads as an optional. Its `$` is a `Binding`: setting another value points the
-  reference at it, setting `nil` removes the reference, and setting an edit of the same value saves the edit as a
-  draft. A `Picker` works with it directly, as above, when the type is `Hashable`.
-- **One element** of a list is a `Reference` too, so a row can be handed one and read it alone:
-
-```swift
-ForEach(note.tags) { TagRow(tag: $0) }
-
-struct TagRow: View {
-    @Referenced private var tag: Tag?
-    init(tag: Reference<Tag>) { _tag = Referenced(tag) }
-
-    var body: some View { Text(tag?.name ?? "") }
-}
-```
+- **One value**, from `@Reference`, reads as an optional. `$folder.insert(_:)` points the reference at another value,
+  `$folder.remove()` removes it, and `$folder.binding` is a `Binding<Folder?>`: setting another value points the
+  reference at it, `nil` removes the reference, and an edit of the same value is drafted. A `Picker` works with it
+  directly, as above, when the type is `Hashable`.
 
 Removing a reference never deletes either value. A list has no `move`, since a reference's place is when it was added.
+Outside a view, `$tags.insert(_:using:)` and `$tags.remove(_:using:)` take a context, and `context.fetch(note.$tags)`
+reads the values.
 
 ### Read through references
 
-A wrapper is set up in `init` from a value the view already has, so reading a reference of a reference, such as an
-invoice's lines and then each line's track, takes one view for each step:
+A view's references are set up in `init` from a value the view already has, so reading a reference of a reference,
+such as an invoice's lines and then each line's track, takes one view for each step:
 
 ```swift
-ForEach(lines) { LineRow(line: $0) }   // lines: @Referenced [InvoiceLine]
+ForEach(lines) { LineRow(line: $0) }   // lines: @References [InvoiceLine]
 
 struct LineRow: View {
     let line: InvoiceLine
-    @Referenced private var track: Track?
-    init(line: InvoiceLine) { self.line = line; _track = Referenced(line.track) }
+    @Reference private var track: Track?
+    init(line: InvoiceLine) { self.line = line; _track = line.$track }
 
     var body: some View { LabeledContent(track?.name ?? "Deleted", value: line.total, format: .currency(code: "USD")) }
 }
 ```
 
-A step the view only reads needs no view of its own: `context.fetch(line.track)` reads the track, drafts included, and
+A step the view only reads needs no view of its own: `context.fetch(line.$track)` reads the track, drafts included, and
 refreshes the view when it changes, as every context read does.
 
 ```swift
-ForEach(lines) { line in Text((try? context.fetch(line.track))?.name ?? "Deleted") }
+ForEach(lines) { line in Text((try? context.fetch(line.$track))?.name ?? "Deleted") }
 ```
 
 ## Keep settings that sync
@@ -529,9 +526,10 @@ Each wrapper keeps what it read and refreshes its view only when something it re
   a value it shows, which reads that value again rather than the whole list.
 - **A row** that reads its value through `$notes` or a `Binding` hears only that value, so typing in one row
   refreshes that row alone.
-- **`@Referenced`** hears its property gaining or losing a reference, and edits to a target it shows.
+- **`@References` and `@Reference`** hear their property gaining or losing a reference, and edits to a target they
+  show.
 - **`@DataStorage`** hears its one value.
 
 A transaction the database commits, such as a sync, refreshes each value it names and each list of its types. A copy
-held in a plain property never refreshes, which is why a detail view reads through a `Binding`, a `Reference` or an
-id.
+held in a plain property never refreshes, which is why a detail view reads through a `Binding`, a model's `$` twin or
+an id.

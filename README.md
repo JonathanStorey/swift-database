@@ -96,7 +96,7 @@ switcher.
 | [Modeling data](Documentation/Models.md) | Why structs, what a type can hold, ids, versions, custom merges, `@Asset`, `@Indexed`, references and relationships. |
 | [How changes merge](Documentation/Merging.md) | Server and draft three-way merges, what each kind of property does by default, and `Mergeable`. |
 | [Working with a context](Documentation/Context.md) | Editing, saving, queries, deletes, undo, autosave, following changes, and writing from the background. |
-| [Building views](Documentation/SwiftUI.md) | `@Records`, `@Record`, `@Recordable`, `@Referenced` and `@DataStorage`, editors with Cancel, detail views, previews, and how views stay current. |
+| [Building views](Documentation/SwiftUI.md) | `@Records`, `@Record`, `@Recordable`, `@References`, `@Reference` and `@DataStorage`, editors with Cancel, detail views, previews, and how views stay current. |
 | [Building a server](Documentation/Servers.md) | The `SyncableServer` protocol, the session, tokens, zones, references, validating the round trip, testing with `SwiftDatabaseTesting`, and what needs special care. |
 
 ## Concepts
@@ -135,10 +135,10 @@ switcher.
 | an autosave that fails silently | `.onDatabaseError { error in … }`, for autosave, autosync and wrapper writes |
 | `isAutosaveEnabled` | `context.autosave`: `.whenInactive` for `mainContext`, `nil` for a context you make, or `.whenIdle(for:)` |
 | `@Relationship(deleteRule:inverse:)` | `@Reference` or `@References(deleteRule:)`, answered with `from:` |
-| `.deny` | check `folder.notes.isEmpty` before deleting, or `.deleteOrphans` for targets others may share |
-| `note.folder = folder` | `try context.insert(note, into: folder, at: \.notes)` |
-| `note.folder?.name` | `try context.fetch(note.folder)?.name` |
-| `ForEach(note.tags)` in a view | `@Referenced var tags: [Tag]`, set to `Referenced(note.tags)` |
+| `.deny` | check `context.fetch(folder.$notes).isEmpty` before deleting, or `.deleteOrphans` for targets others may share |
+| `note.folder = folder` | `try context.insert(note, into: folder, at: \.$notes)` |
+| `note.folder?.name` | `try context.fetch(note.$folder)?.name` |
+| `ForEach(note.tags)` in a view | `@References var tags: [Tag]`, set to `note.$tags` |
 | `@Attribute(.externalStorage)` | `@Asset` |
 | `@Transient var cache` | a computed property, or `@State` in the view |
 | a model handed to a detail view | `@Record var note: Note?`, set to `Record(note)` or `Record(Note.self, id:)` |

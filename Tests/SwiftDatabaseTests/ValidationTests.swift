@@ -34,14 +34,14 @@ struct ValidationTests {
         var mood: Mood
         var detail: Detail
         @Asset var attachment: Data? = nil
-        @References var badges: References<Badge>
+        @References var badges: [Badge]
     }
 
     struct Badge: Codable, Identifiable {
         var id: Int
         var name: String
-        @References(from: \Specimen.badges) var specimens: References<Specimen>
-        @Reference var replacement: Reference<Badge>
+        @References(from: \Specimen.badges) var specimens: [Specimen]
+        @Reference var replacement: Badge?
     }
 
     let types: [any Codable.Type] = [Specimen.self, Badge.self]

@@ -1,96 +1,17 @@
 import CSQLite
+import Foundation
 public import Versioning
 
-/// Makes a property a read-only reference to one value, each reference held by a reference row of its own rather than
-/// inside the holder's JSON, such as `@Reference var cover: Reference<Photo>`.
+/// The types `@Reference` and `@References` use.
 ///
-/// ```swift
-/// struct Folder: Codable, Identifiable {
-///     var id: String
-///     @References(deleteRule: .cascade) var notes: References<Note>
-/// }
-///
-/// struct Note: Codable, Identifiable {
-///     var id: String
-///     @Reference(from: \Folder.notes) var folder: Reference<Folder>
-///     @References var tags: References<Tag>
-///     @References var related: References<Note>
-/// }
-///
-/// struct Tag: Codable, Identifiable {
-///     var id: Int
-///     @References(from: \Note.tags) var notes: References<Note>
-/// }
-///
-/// note.tags.map(\.id)   // [Tag.ID?], in the order they were added
-/// note.tags[0]          // Reference<Tag> to the first tag added
-/// note.folder.id        // Folder.ID?
-/// note.folder == nil    // whether the note is in no folder
-/// ```
-///
-/// The property is `Reference<Target>` for `@Reference` or `References<Target>` for `@References`, and has no initial
-/// value: it is empty until it is filled from its references.
-///
-/// A reference that another property answers with `from:`, as `Note.folder` answers `Folder.notes`, is a relationship
+/// A property that another property answers with `from:`, as `Note.folder` answers `Folder.notes`, is a relationship
 /// between the two, and their two shapes decide its kind: many answered by one is one-to-many, one by one is
-/// one-to-one, and many by many is many-to-many. A reference nothing answers, such as `Note.related`, is one-sided: its
-/// target knows nothing of it.
+/// one-to-one, and many by many is many-to-many. A property nothing answers is one-sided: its target knows nothing of
+/// it.
 ///
 /// `deleteRule` says what deleting the holder does, and only a side without `from:` has one. The pairing checks it:
 /// `.cascade` needs an answer that holds one, so that each target belongs to this holder alone. A target others may
 /// hold too, such as a tag, takes `.deleteOrphans`, which any reference can have.
-///
-/// The macro stores the property privately as `_cover`, whose type carries the reference, so it survives decoding and
-/// the holder's schema records it under `_cover`, such as `{"x-reference": "Album.cover: Reference<Photo>"}`, with
-/// `x-delete-rule` when it is not `nullify`. It is never encoded, so the holder's JSON and a server never see it.
-@attached(accessor)
-@attached(peer, names: prefixed(_), prefixed(_Relationship_))
-public macro Reference(deleteRule: Relationship.DeleteRule = .nullify) =
-    #externalMacro(module: "SwiftDatabaseMacros", type: "ReferenceMacro")
-
-/// A ``Reference(deleteRule:)`` naming the type it points at, which must be the type in the property's `Reference`,
-/// such as `@Reference(to: Photo.self) var cover: Reference<Photo>`.
-@attached(accessor)
-@attached(peer, names: prefixed(_), prefixed(_Relationship_))
-public macro Reference<Target: Identifiable & Codable>(to: Target.Type, deleteRule: Relationship.DeleteRule = .nullify) =
-    #externalMacro(module: "SwiftDatabaseMacros", type: "ReferenceMacro")
-
-/// Makes a property the other side of a reference on its target, such as
-/// `@Reference(from: \Folder.notes) var folder: Reference<Folder>`.
-///
-/// `inverse` is a property on the type this property points at, which must point back at this property's type and
-/// have no `from:` of its own. On a type pointing at itself, `\Contact.self` makes the property its own other side, so
-/// that its references read the same from either end.
-///
-/// The schema records it as `x-source`, the other property's name, such as `{"x-reference": "Note.folder:
-/// Reference<Folder>", "x-source": "notes"}`, or `"self"`.
-@attached(accessor)
-@attached(peer, names: prefixed(_), prefixed(_Relationship_))
-public macro Reference<Root>(from inverse: PartialKeyPath<Root>) =
-    #externalMacro(module: "SwiftDatabaseMacros", type: "ReferenceMacro")
-
-/// Makes a property a read-only list of references, in the order they were added, as ``Reference(deleteRule:)`` does
-/// for one, such as `@References(deleteRule: .cascade) var notes: References<Note>`.
-@attached(accessor)
-@attached(peer, names: prefixed(_), prefixed(_Relationship_))
-public macro References(deleteRule: Relationship.DeleteRule = .nullify) =
-    #externalMacro(module: "SwiftDatabaseMacros", type: "ReferenceMacro")
-
-/// A ``References(deleteRule:)`` naming the type it points at, which must be the type in the property's `Reference`,
-/// such as `@References(to: Note.self) var notes: References<Note>`.
-@attached(accessor)
-@attached(peer, names: prefixed(_), prefixed(_Relationship_))
-public macro References<Target: Identifiable & Codable>(to: Target.Type, deleteRule: Relationship.DeleteRule = .nullify) =
-    #externalMacro(module: "SwiftDatabaseMacros", type: "ReferenceMacro")
-
-/// Makes a list the other side of a reference on its target, as ``Reference(from:)`` does for one, such as
-/// `@References(from: \Note.tags) var notes: References<Note>`.
-@attached(accessor)
-@attached(peer, names: prefixed(_), prefixed(_Relationship_))
-public macro References<Root>(from inverse: PartialKeyPath<Root>) =
-    #externalMacro(module: "SwiftDatabaseMacros", type: "ReferenceMacro")
-
-/// The types `@Reference` and `@References` use.
 public enum Relationship {
 
     /// What deleting a value does to the values its reference points at. `.nullify` and `.cascade` mean what they
@@ -109,7 +30,7 @@ public enum Relationship {
         /// its own answers a value that stays. A one-sided reference counts only for its target: a value's own
         /// one-sided references never keep it.
         ///
-        /// Removing a reference from a `@Relationship` or `@Relationships` property under this rule lets go of its
+        /// Removing a reference from a `@Reference` or `@References` property under this rule lets go of its
         /// target the same way: when the context saves, or the transaction ends, a target nothing holds is deleted.
         /// So a value moved from one holder to another within one save stays. `.cascade` and `.nullify` act only on
         /// deleting the holder.
@@ -158,66 +79,129 @@ public protocol _RelationshipDescription {
     static var source: String? { get }
 }
 
-/// The stored side of a `@Reference` or `@References` property: its references, in the order they
-/// were added.
-public struct _RelationshipStorage<Description: _RelationshipDescription>: Hashable {
-    /// The references, in the order they were added.
-    public let references: References<Description.Target>
+extension Relationship {
+    /// Where a `@Reference` or `@References` property is: which property of which value, in which zone. It is all a
+    /// model's `$tags` holds, never the targets or their ids, which a context or a view reads afresh from it.
+    ///
+    /// Equality and hashing compare the property, the value and the zone, never the copy of the value carried along.
+    struct Address: Hashable, Sendable {
+        /// The holder's type, the property and the holder's id, or `nil` for one belonging to no value, as a view's
+        /// storage starts.
+        private(set) var source: Reference.Path?
+        /// The holder's zone, as the database stores it, or `nil` for a value made in code, which a context finds where
+        /// it inserted the value, else in `Zone.default`.
+        let zone: JSONRepresentation?
+        /// The holder as it was when its property was read, so that a context that has none of it, being new or deleted
+        /// here or elsewhere, inserts it again with the first reference added to it.
+        private(set) var holder: (any Encodable & Sendable)?
 
-    /// No references.
-    public init() {
-        references = References()
-    }
+        /// The property `source`, in `zone`.
+        init(source: Reference.Path? = nil, zone: JSONRepresentation? = nil) {
+            self.source = source
+            self.zone = zone
+        }
 
-    /// `references`, as decoding fills them.
-    init(_ references: References<Description.Target>) {
-        self.references = references
+        /// This address, naming `holder`'s property `name` when decoding named none, as for a value made in code, and
+        /// carrying `holder`.
+        func held<Holder: Encodable & Identifiable & Sendable>(by holder: Holder, at name: String) -> Self where Holder.ID: Encodable {
+            var held: Self = self
+            held.source = source ?? Reference.Path(type: String(describing: Holder.self), path: name, id: JSONRepresentation(identifier: holder.id))
+            held.holder = holder
+            return held
+        }
+
+        /// The ids of `type` that `references` hold for this property, from either end, in the order they were added
+        /// and then by id. One that is not a `T.ID` is left out.
+        func ids<T: Identifiable>(of type: T.Type, in references: [Reference]) -> [T.ID] where T.ID: Decodable {
+            // Each reference's other end, the target's id as JSON text, with when the reference was made.
+            var found: [(timestamp: Timestamp, id: String)] = []
+            for reference in references {
+                if reference.source == source {
+                    found.append((reference.timestamp, reference.target.id))
+                } else if reference.target == source {
+                    found.append((reference.timestamp, reference.source.id))
+                }
+            }
+            found.sort { $0.timestamp != $1.timestamp ? $0.timestamp < $1.timestamp : $0.id < $1.id }
+            let decoder = JSONDecoder()
+            return found.compactMap { try? decoder.decode(T.ID.self, from: Data($0.id.utf8)) }
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.source == rhs.source && lhs.zone == rhs.zone
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(source)
+            hasher.combine(zone)
+        }
     }
 }
 
-extension _RelationshipStorage: Sendable where Description.Target.ID: Sendable {}
+/// The stored side of a `@Reference` or `@References` property: its address, which decoding gives the holder's id and
+/// zone. Its type carries the property's description into the holder's schema.
+public struct _RelationshipStorage<Description: _RelationshipDescription>: Hashable, Sendable {
+    /// Where the property is, as decoding found it.
+    let address: Relationship.Address
 
-extension _RelationshipStorage where Description.Holder: Encodable & Identifiable & Sendable, Description.Holder.ID: Encodable {
-    /// The references, held by `holder`, so they read and change on their own, as a `@References` property gives them.
-    public func references(of holder: Description.Holder) -> References<Description.Target> {
-        references.held(by: holder, at: Description.name)
+    /// Belonging to no value yet, as a property's storage starts.
+    public init() {
+        address = Relationship.Address()
     }
 
-    /// The newest reference, held by `holder`, so it reads and changes on its own, as a `@Reference` property gives it.
-    public func reference(of holder: Description.Holder) -> Reference<Description.Target> {
-        Reference(references(of: holder))
+    /// At `address`, as decoding finds it.
+    init(_ address: Relationship.Address) {
+        self.address = address
+    }
+}
+
+extension _RelationshipStorage where Description.Holder: Encodable & Identifiable & Sendable, Description.Holder.ID: Encodable {
+    /// The address of the property in `holder`, carrying `holder`.
+    func address(of holder: Description.Holder) -> Relationship.Address {
+        address.held(by: holder, at: Description.name)
+    }
+}
+
+extension Relationship.Address {
+    /// Where reading a `@References` or `@Reference` property reports its address while `address(at:)` reads one, as
+    /// Observation learns which properties a view reads by reading them.
+    @TaskLocal static var reading: Reading?
+
+    /// The address a read reported.
+    final class Reading: @unchecked Sendable {
+        /// Set by the property's getter, on the thread `address(at:)` reads it on.
+        var found: Relationship.Address?
+    }
+}
+
+extension Identifiable {
+    /// The address of the `@References` or `@Reference` property `keyPath` names in this value, which reading the
+    /// property reports, as `fetch(\.tags, of: note)` reads it. A key path is opaque, so it is read rather than looked
+    /// up, and the getter the macro writes reads the property's `$` handle, which knows its address.
+    ///
+    /// - Throws: `DatabaseError.schema` when `keyPath` names no such property.
+    func address(at keyPath: AnyKeyPath) throws(DatabaseError) -> Relationship.Address {
+        let reading = Relationship.Address.Reading()
+        Relationship.Address.$reading.withValue(reading) { _ = self[keyPath: keyPath] }
+        guard let found: Relationship.Address = reading.found else {
+            throw .schema("\(keyPath) is not a @Reference or @References property of \(Self.self).")
+        }
+        return found
     }
 }
 
 extension _RelationshipStorage: Codable {
-    /// The references the decoder's `userInfo` holds for this property, from the holder's references, or none, with
-    /// the holder's address alone, when it holds the holder's id without references.
-    ///
-    /// Without references in `userInfo`, as when a schema or a key path's placeholder is decoded, the JSON may hold the
-    /// targets' ids instead: a list for `@References`, one id for `@Reference`. That lets
-    /// `JSONRepresentation.Path(keyPath: \Note.tags)` find the property at `$._tags`, since a reference encodes as its
-    /// id. Saved JSON never holds them, since the property is never encoded, so a value decoded without references has
-    /// none.
+    /// The address the decoder's `userInfo` names: the holder's id, its type, and its zone. Without them, as when a
+    /// schema is recorded, it belongs to no value. It reads nothing from the JSON, which never holds it.
     public init(from decoder: any Decoder) throws {
+        guard let id = decoder.userInfo[.holder] as? String else {
+            self.init()
+            return
+        }
         // A value stored under a key is held under its storage name, which the decoder names.
         let holderType: String = decoder.userInfo[.holderType] as? String ?? String(describing: Description.Holder.self)
-        guard let id = decoder.userInfo[.holder] as? String else {
-            let container = try? decoder.singleValueContainer()
-            let ids: [Description.Target.ID] = Description.isMany
-                ? (try? container?.decode([Description.Target.ID].self)) ?? []
-                : (try? container?.decode(Description.Target.ID.self)).map { [$0] } ?? []
-            self.init(References(ids))
-            return
-        }
-        let holder = Relationship.Reference.Path(type: holderType, path: Description.name, stored: id)
-        let zone: JSONRepresentation? = decoder.userInfo[.zone] as? JSONRepresentation
-        // A type with only `@Relationships` and `@Relationship` properties is fetched without its references, which
-        // those never hold: its properties get their address alone.
-        guard let references = decoder.userInfo[.references] as? [Relationship.Reference] else {
-            self.init(References(source: holder, zone: zone))
-            return
-        }
-        self.init(References(references, from: holder, zone: zone, read: decoder.userInfo[.read] as? References<Description.Target>.Read))
+        self.init(Relationship.Address(source: Relationship.Reference.Path(type: holderType, path: Description.name, stored: id),
+                                       zone: decoder.userInfo[.zone] as? JSONRepresentation))
     }
 
     /// Writes `null`. A keyed container leaves the property out instead.
@@ -250,11 +234,11 @@ extension _RelationshipStorage: JSONAnnotatable {
 // Synthesized `Codable` calls these instead of the generic methods, so a relationship is never read from JSON or
 // written.
 extension KeyedDecodingContainer {
-    /// The references the decoder's `userInfo` holds for this property.
+    /// The address the decoder's `userInfo` names for this property.
     ///
     /// The key is read as optional first so that recording a schema, which reports every key as present, sees the
     /// property and its annotations. Saved JSON never holds the key, so a fetch reads the property through
-    /// `superDecoder(forKey:)`, whose `userInfo` carries the holder's references.
+    /// `superDecoder(forKey:)`, whose `userInfo` names the holder.
     public func decode<Description>(_ type: _RelationshipStorage<Description>.Type, forKey key: Key) throws -> _RelationshipStorage<Description> {
         if let storage = try decodeIfPresent(type, forKey: key) { return storage }
         return try _RelationshipStorage(from: superDecoder(forKey: key))
@@ -262,20 +246,14 @@ extension KeyedDecodingContainer {
 }
 
 extension CodingUserInfoKey {
-    /// Every saved reference touching the value being decoded, as `[Relationship.Reference]`, which fill its
-    /// `@Reference` and `@References` properties.
-    static let references = CodingUserInfoKey(rawValue: "SwiftDatabase.references")!
     /// The id of the value being decoded, as its stored JSON text, which names it in its references.
     static let holder = CodingUserInfoKey(rawValue: "SwiftDatabase.holder")!
-    /// The zone of the value being decoded, as `JSONRepresentation`, which its references keep so their targets are
+    /// The zone of the value being decoded, as `JSONRepresentation`, which its properties keep so their targets are
     /// read from the same zone.
     static let zone = CodingUserInfoKey(rawValue: "SwiftDatabase.zone")!
     /// The type name of the value being decoded, as `String`, when it is not its Swift type's, as for a value stored
     /// under a key, which its references name.
     static let holderType = CodingUserInfoKey(rawValue: "SwiftDatabase.holderType")!
-    /// When a context read the references, as `References.Read`, so it can tell whether reading them again would give
-    /// the same.
-    static let read = CodingUserInfoKey(rawValue: "SwiftDatabase.read")!
 }
 
 extension KeyedEncodingContainer {

@@ -5,9 +5,18 @@ public import SwiftUI
 import Foundation
 #endif
 
-/// A context `@Records` and `@Referenced` read and change without knowing its server: `@Records` gives each zone,
-/// `nil` for `Zone.default`, and `@Referenced` gives a property's ``References``, which keep the value they belong to
-/// and the zone it was fetched from.
+extension RecordsContext {
+    /// `value` as this context has it now, read again in `zone` when anything `stamp` names changed since, observing it
+    /// for the view reading it, or `nil` when it did not change or is gone.
+    func current<Value: Codable & Identifiable>(_ value: Value, stamp: Stamp, zone: Zone?) -> Value? where Value.ID: Codable & Sendable {
+        guard !isCurrent(stamp, observing: true) else { return nil }
+        return (try? fetch(Value.self, id: value.id, zone: zone))??.value
+    }
+}
+
+/// A context `@Records`, `@References` and `@Reference` read and change without knowing its server: `@Records` gives
+/// each zone, `nil` for `Zone.default`, and `@References` and `@Reference` give their property's address, which keeps
+/// the value it belongs to and the zone it was fetched from.
 ///
 /// Its reads observe nothing. Each gives what it depends on as a ``Stamp``, which a view observes, all of it or the
 /// list's part, with `isCurrent(_:observing:)`.
@@ -27,22 +36,19 @@ import Foundation
     where T.ID: Codable & Sendable
     func insert<T: Codable & Identifiable>(_ value: T, zone: Zone?) throws(DatabaseError) where T.ID: Codable & Sendable
     func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, zone: Zone?) throws(DatabaseError) where T.ID: Codable & Sendable
-    /// As `Context.fetch(_:)` reads `references`: afresh, drafts included.
-    func fetch<Target: Codable & Identifiable>(_ references: References<Target>) throws(DatabaseError) -> Observed<Target>
+    /// The values the property at `address` points at, as `Context.fetch(_:)` reads them: afresh, drafts included.
+    func fetch<Target: Codable & Identifiable>(_ address: Relationship.Address, of type: Target.Type) throws(DatabaseError) -> Observed<Target>
     where Target.ID: Codable & Sendable
-    /// As `Context.fetch(_:)` reads `reference`: its target afresh, or none.
-    func fetch<Target: Codable & Identifiable>(_ reference: Reference<Target>) throws(DatabaseError) -> Observed<Target>
-    where Target.ID: Codable & Sendable
-    /// Changes the property `references` were read from as `difference` changes its targets.
-    func apply<Target: Codable & Identifiable>(_ difference: CollectionDifference<Target>, to references: References<Target>) throws(DatabaseError)
+    /// Changes the property at `address` as `difference` changes its targets.
+    func apply<Target: Codable & Identifiable>(_ difference: CollectionDifference<Target>, to address: Relationship.Address) throws(DatabaseError)
     where Target.ID: Codable & Sendable
     /// The value stored under `key` in `zone`, or `defaultValue`, as `Context.fetch(forKey:default:)` reads it,
     /// observing it, since it is one value.
     func fetch<T: Codable>(forKey key: String, default defaultValue: T, zone: Zone?) throws(DatabaseError) -> T
     /// Saves `value` under `key` in `zone` at once, as `Batch.insert(_:forKey:in:)` does, telling each view reading it.
     func insert<T: Codable>(_ value: T, forKey key: String, zone: Zone?) throws(DatabaseError)
-    /// The zone of the value `references` belong to, as `zone:` takes it.
-    func zone<Target: Identifiable>(of references: References<Target>) throws(DatabaseError) -> Zone
+    /// The zone of the value holding the property at `address`, as `zone:` takes it.
+    func zone(of address: Relationship.Address) throws(DatabaseError) -> Zone
     /// Whether nothing `stamp` names changed since it was read, observing each part for the view reading it when
     /// `observing`.
     func isCurrent(_ stamp: Stamp, observing: Bool) -> Bool
@@ -74,7 +80,7 @@ struct Observed<Value> {
     var stamps: [Stamp] = []
 }
 
-/// What a `@Records` or `@Referenced` property read last, which its view keeps, so a body run reads again only what
+/// What a `@Records` or `@References` or `@Reference` property read last, which its view keeps, so a body run reads again only what
 /// changed since: the whole list when which values there are may have changed, or else each value that changed.
 @MainActor final class LastRead<Value: Codable & Identifiable> where Value.ID: Codable & Sendable {
     /// The context it was read from, kept so another context never matches it.

@@ -54,8 +54,8 @@ let package = Package(
                 "SwiftDatabaseMacros",
                 .product(name: "Versioning", package: "swift-versioning"),
             ],
-            // How `@Relationships` works, kept beside its code.
-            exclude: ["Relationships.md"],
+            // How `@References` and `@Reference` work, kept beside their code.
+            exclude: ["References.md"],
             swiftSettings: swiftSettings,
             // The module map's `link "sqlite3"` autolinks for SwiftPM, but an Xcode app target can drop it.
             linkerSettings: [.linkedLibrary("sqlite3")]

@@ -241,18 +241,18 @@ struct ReferenceReadTests {
         #expect(try database.rows(of: "Reference", where: .comparison(["source"], .equal, note), in: Zone.default).count == 1)
     }
 
-    @Test func fetchFillsEveryRelationship() throws {
+    @Test func aKeyPathReadsEveryRelationshipWithoutTheHolder() throws {
         let database = try database()
+        #expect(try database.fetch(\Note.$tags, of: "n1").map(\.id) == [1, 2], "In the order they were added.")
+        #expect(try database.fetch(\Note.$folder, of: "n1")?.id == "f1", "From the other side's reference.")
+        #expect(try database.fetch(\Note.$related, of: "n1").map(\.id) == ["n2"], "A one-sided reference.")
+        #expect(try database.fetch(\Tag.$notes, of: 1).map(\.id) == ["n1"], "The answering side reads the same reference.")
+        #expect(try database.fetch(\Tag.$notes, of: 3).isEmpty)
+        #expect(try database.fetch(\Folder.$notes, of: "f1").map(\.id) == ["n1"])
+        #expect(try database.fetch(\Note.$related, of: "n2").isEmpty, "A one-sided reference's target knows nothing of it.")
+        #expect(try database.fetch(\Note.$tags, of: "n2").isEmpty)
         let note = try #require(try database.fetch(Note.self, id: "n1"))
-        #expect(note.tags.ids == [1, 2], "In the order they were added.")
-        #expect(note.folder.id == "f1", "From the other side's reference.")
-        #expect(note.related.ids == ["n2"], "A one-sided reference.")
-        #expect(try database.fetch(Tag.self, id: 1).map(\.notes.ids) == ["n1"], "The answering side reads the same reference.")
-        #expect(try database.fetch(Tag.self, id: 3)?.notes.isEmpty == true)
-        #expect(try database.fetch(Folder.self, id: "f1").map(\.notes.ids) == ["n1"])
-        let other = try #require(try database.fetch(Note.self, id: "n2"))
-        #expect(other.related.isEmpty, "A one-sided reference's target knows nothing of it.")
-        #expect(other.tags.isEmpty)
+        #expect(note.tags.isEmpty && note.folder == nil, "A fetched model holds no references, only where they are.")
     }
 
     @Test func aReferenceLookupUsesItsIndex() throws {
@@ -417,35 +417,32 @@ struct QueryAgreementTests {
         let database = try ReferenceReadTests().database()
         let two = 2, three = 3, one = 1
         let first = "f1", other = "n2", note = "n1"
-        let predicates: [Predicate<Note>] = [
-            #Predicate { $0.tags.contains { tag in tag.id == two } },
-            #Predicate { $0.tags.contains { tag in tag.id == three } },
-            #Predicate { !$0.tags.contains { tag in tag.id == one } },
-            #Predicate { $0.tags.contains { tag in tag.id != two } },
-            #Predicate { $0.tags.contains { tag in (tag.id ?? 0) > one } },
-            #Predicate { $0.folder.id == first },
-            #Predicate { $0.folder.id != first },
-            #Predicate { $0.folder.id == nil },
-            #Predicate { $0.folder.id != nil },
-            #Predicate { $0.folder.isEmpty },
-            #Predicate { !$0.folder.isEmpty },
-            #Predicate { $0.related.contains { note in note.id == other } },
-            #Predicate { $0.tags.isEmpty },
-            #Predicate { !$0.related.isEmpty },
-            #Predicate { $0.tags.count >= 2 },
-            #Predicate { $0.tags.count == $0.related.count },
-            #Predicate { $0.tags.allSatisfy { tag in (tag.id ?? 0) > one } },
-            #Predicate { $0.folder.id == first && $0.tags.contains { tag in tag.id == two } },
+        // Note n1 holds tags 1 and 2, folder f1 and note n2. Note n2 holds nothing.
+        let predicates: [(Predicate<Note>, [String])] = [
+            (#Predicate { $0.$tags.contains { tag in tag.id == two } }, ["n1"]),
+            (#Predicate { $0.$tags.contains { tag in tag.id == three } }, []),
+            (#Predicate { !$0.$tags.contains { tag in tag.id == one } }, ["n2"]),
+            (#Predicate { $0.$tags.contains { tag in tag.id != two } }, ["n1"]),
+            (#Predicate { $0.$tags.contains { tag in tag.id > one } }, ["n1"]),
+            (#Predicate { $0.$folder.id == first }, ["n1"]),
+            (#Predicate { $0.$folder.id != first }, ["n2"]),
+            (#Predicate { $0.$folder.id == nil }, ["n2"]),
+            (#Predicate { $0.$folder.id != nil }, ["n1"]),
+            (#Predicate { $0.$related.contains { note in note.id == other } }, ["n1"]),
+            (#Predicate { $0.$tags.isEmpty }, ["n2"]),
+            (#Predicate { !$0.$related.isEmpty }, ["n1"]),
+            (#Predicate { $0.$tags.count >= 2 }, ["n1"]),
+            (#Predicate { $0.$tags.count == $0.$related.count }, ["n2"]),
+            (#Predicate { $0.$tags.allSatisfy { tag in tag.id > one } }, ["n2"]),
+            (#Predicate { $0.$folder.id == first && $0.$tags.contains { tag in tag.id == two } }, ["n1"]),
         ]
-        let notes: [Note] = try ["n1", "n2"].compactMap { try database.fetch(Note.self, id: $0) }
-        for predicate in predicates {
-            let expected: [String] = try notes.filter { try predicate.evaluate($0) }.map(\.id)
+        for (predicate, expected) in predicates {
             #expect(try database.fetch(Note.self, where: predicate).map(\.id) == expected, "\(predicate.expression)")
             #expect(try database.count(Note.self, where: predicate) == expected.count, "\(predicate.expression)")
         }
-        let firstTag = #Predicate<Note> { $0.tags.first?.id == two }
+        let firstTag = #Predicate<Note> { $0.$tags.first?.id == two }
         #expect(throws: DatabaseError.self, "A relationship has no order SQL reads.") { try database.fetch(Note.self, where: firstTag) }
-        let tagged = #Predicate<Tag> { $0.notes.contains { $0.id == note } }
+        let tagged = #Predicate<Tag> { $0.$notes.contains { $0.id == note } }
         #expect(try database.fetch(Tag.self, where: tagged).map(\.id) == [1, 2], "From the answering side.")
     }
 }

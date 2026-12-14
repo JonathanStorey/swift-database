@@ -58,25 +58,18 @@ extension Database {
         let isSorted: Bool = !terms.contains(nil)
         let order: String = (isSorted ? terms.compactMap(\.self) : []).map { $0 + ", " }.joined() + "id"
         if isSorted { arguments += [Int64(limit ?? -1), Int64(offset)] }
-        let hasReferences: Bool = schemas[name]?.referenceNames.isEmpty == false
-        let readsReferences: Bool = schemas[name]?.readsReferences == true
         let sql: String = #"SELECT zone, owner, type, id, value FROM "values" WHERE \#(condition) ORDER BY \#(order)\#(isSorted ? " LIMIT ? OFFSET ?" : "")"#
-        let (rows, found): ([(id: Snapshot.ID, json: String)], [Relationship.Reference]) = try reading(drafts) { (connection) throws(Error) in
+        let rows: [(id: Snapshot.ID, json: String)] = try reading(drafts) { (connection) throws(Error) in
             var rows: [(id: Snapshot.ID, json: String)] = []
             for columns in try connection.execute(sql, arguments) {
                 guard let id = Snapshot.ID(columns: columns), let json = columns[4] as? String else { continue }
                 rows.append((id, json))
             }
-            // Every value's references in one statement, sorted out by value, rather than a statement for each.
-            return (rows, readsReferences ? try self.references(of: rows.map(\.id), in: connection) : [])
+            return rows
         }
-        let references: [[String]: [Relationship.Reference]] = readsReferences ? .init(byEnd: found) : [:]
         var values: [T] = []
         for (id, json) in rows {
-            var userInfo: [CodingUserInfoKey: any Sendable] = hasReferences
-                ? [.holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
-                : [:]
-            if readsReferences { userInfo[.references] = references[[id.type, id.id], default: []] }
+            let userInfo: [CodingUserInfoKey: any Sendable] = referenceInfo(for: id)
             if let value: T = decode(type, from: resolvingAssets(in: Data(json.utf8), type: name), id: id, userInfo: userInfo) { values.append(value) }
         }
         guard !isSorted else { return values }
@@ -141,20 +134,12 @@ extension Database {
         return condition + " AND (\(filter.condition))"
     }
 
-    /// What decoding the value `id` needs in `userInfo` to fill its `@Reference` and `@References` properties: every
-    /// saved reference touching it, and its id. Empty for a type without any.
-    func referenceInfo(for id: Snapshot.ID) throws(Error) -> [CodingUserInfoKey: any Sendable] {
+    /// What decoding the value `id` needs in `userInfo` to give its `@Reference` and `@References` properties their
+    /// address: its id, its type's name, which a value stored under a key names its own, and its zone. Empty for a type
+    /// without any.
+    func referenceInfo(for id: Snapshot.ID) -> [CodingUserInfoKey: any Sendable] {
         guard schemas[id.type]?.referenceNames.isEmpty == false else { return [:] }
-        return try connection.withLock { (connection) throws(Error) in try referenceInfo(for: id, in: connection) }
-    }
-
-    /// What decoding the value `id` needs in `userInfo`, as `referenceInfo(for:)` describes, through `connection`, such
-    /// as inside a write.
-    func referenceInfo(for id: Snapshot.ID, in connection: borrowing Connection) throws(Error) -> [CodingUserInfoKey: any Sendable] {
-        guard schemas[id.type]?.referenceNames.isEmpty == false else { return [:] }
-        var info: [CodingUserInfoKey: any Sendable] = [.holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
-        if schemas[id.type]?.readsReferences == true { info[.references] = try references(of: id, in: connection) }
-        return info
+        return [.holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
     }
 
     /// Every saved reference touching the value `id`, through any of its `@Reference` and `@References` properties or
@@ -215,19 +200,7 @@ extension Database {
 }
 
 extension JSONSchema {
-    /// Whether a value of this type is decoded with its references: whether it has a `@Reference` or `@References`
-    /// property, which holds its targets' ids. A `@Relationships` or `@Relationship` property holds none, only its
-    /// address, so a type with only those is fetched without reading a reference.
-    var readsReferences: Bool {
-        guard case .object(let properties, _) = self else { return false }
-        // The macros store a `@Relationships` or `@Relationship` property's description under `_relationship_books`.
-        for (key, property) in properties where !key.hasPrefix("_relationship_") {
-            for case .keyword("reference", _) in property.annotations { return true }
-        }
-        return false
-    }
-
-    /// The name of each top-level `@Reference`, `@References` and `@Relationships` property, such as `tags`, read
+    /// The name of each top-level `@Reference` and `@References` property, such as `tags`, read
     /// from its `x-reference`, such as `"Note.tags: References<Tag>"`, whatever key the macro stores it under.
     var referenceNames: [String] {
         guard case .object(let properties, _) = self else { return [] }
@@ -256,16 +229,6 @@ extension JSONFilter {
     func sql(on document: String, schema: JSONSchema?, depth: Int = 0, arguments: inout [(any Sendable)?]) -> String? {
         switch self {
         case let .comparison(path, op, constant):
-            // A to-one relationship, read as its target's id, such as `note.folder.id == id`, or as `nil` or not.
-            if depth == 0, let first = path.first, let reference = schema?.reference(at: [first]) {
-                guard path.count == 1 else { return nil }
-                let filter: JSONFilter = constant == .null ? .constant(true) : .comparison([], .equal, constant)
-                guard op == .equal || op == .notEqual,
-                      let rows = Relationship.references(through: reference, where: { filter.sql(on: $0, schema: reference.element, depth: 1, arguments: &arguments) })
-                else { return nil }
-                // `== nil` holds no reference, and `!= id` holds none to `id`.
-                return (op == .equal) == (constant == .null) ? "(NOT \(rows.exists))" : rows.exists
-            }
             guard let location: String = path.sqlLiteral else { return nil }
             // The SQL value at the path: an element of `json_each` is already one, other JSON is read with `->>`.
             var value: String = path.isEmpty ? document : "\(document) ->> \(location)"
@@ -301,11 +264,6 @@ extension JSONFilter {
             }
             return isOrdering ? "COALESCE(\(value) \(comparison) ?\(collation), 0)" : "\(value) \(comparison) ?\(collation)"
         case let .contains(path, filter):
-            // A to-many relationship, such as `note.tags.contains { $0 == id }`.
-            if depth == 0, let first = path.first, let reference = schema?.reference(at: [first]) {
-                guard path.count == 1 else { return nil }
-                return Relationship.references(through: reference, where: { filter.sql(on: $0, schema: reference.element, depth: 1, arguments: &arguments) })?.exists
-            }
             guard let location: String = path.sqlLiteral else { return nil }
             let element: String = "e\(depth)"
             let elementSchema: JSONSchema? = switch schema?.schema(at: path)?.unwrapped {
@@ -432,7 +390,7 @@ extension Relationship {
     /// Only references in the value's own zone count, since a value with the same id in another zone holds its own. A
     /// value never refers to itself through one property, so no reference is counted at both ends.
     static func references<E: Error>(
-        through reference: (type: String, name: String, element: JSONSchema?), where condition: (_ otherID: String) throws(E) -> String?
+        through reference: (type: String, name: String), where condition: (_ otherID: String) throws(E) -> String?
     ) throws(E) -> (exists: String, count: String)? {
         var ends: [String] = []
         for (near, far) in [("source", "target"), ("target", "source")] {
@@ -490,22 +448,6 @@ extension SortDescriptor where Compared: Decodable {
 }
 
 extension JSONSchema {
-    /// The relationship whose storage the top-level key `path` names, such as `_tags`: its holder's type, its name, and
-    /// the schema of one target's id. `nil` for any other path.
-    func reference(at path: JSONRepresentation.Path) -> (type: String, name: String, element: JSONSchema?)? {
-        guard path.count == 1, let property: JSONSchema = schema(at: path) else { return nil }
-        for case .keyword("reference", let values) in property.annotations {
-            // Such as "Note.tags: References<Tag>".
-            guard let declared: String = values.first, let dot = declared.firstIndex(of: "."), let colon = declared.range(of: ": ") else { return nil }
-            let element: JSONSchema? = switch property.unwrapped {
-            case .array(let items), .set(let items): items
-            case let other: other
-            }
-            return (String(declared[..<dot]), String(declared[declared.index(after: dot)..<colon.lowerBound]), element)
-        }
-        return nil
-    }
-
     /// The schema without annotations or optionality around it.
     var unwrapped: JSONSchema {
         switch self {

@@ -442,10 +442,10 @@ struct CloudReferenceTests {
     @Test func aReferenceReachesTheOtherDevice() async throws {
         let cloud = FakeCloud()
         let (a, b) = (try device(cloud), try device(cloud))
-        try a.transaction { $0.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags) }
+        try a.transaction { $0.insert(Tag(id: 1), into: Note(id: "n1"), at: \.$tags) }
         try await a.sync()
         try await b.sync()
-        #expect(try b.fetch(Note.self, id: "n1").map { $0.tags.ids } == [1])
+        #expect(try b.fetch(\Note.$tags, of: "n1").map(\.id) == [1])
     }
 
     @Test func aTagAddedToANoteDeletedElsewhereGoesEverywhere() async throws {
@@ -456,7 +456,7 @@ struct CloudReferenceTests {
         try await b.sync()
         // Each works offline: a deletes the note while b tags it, and b's tag reaches the server first.
         try a.transaction { $0.delete(Note.self, id: "n1") }
-        try b.transaction { $0.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags) }
+        try b.transaction { $0.insert(Tag(id: 1), into: Note(id: "n1"), at: \.$tags) }
         try await b.sync()
         try await a.sync()
         try await b.sync()
@@ -469,17 +469,17 @@ struct CloudReferenceTests {
     @Test func twoDevicesMovingANoteKeepTheLaterFolder() async throws {
         let cloud = FakeCloud()
         let (a, b) = (try device(cloud), try device(cloud))
-        try a.transaction { $0.insert(Note(id: "n1"), into: Folder(id: "f0"), at: \.notes) }
+        try a.transaction { $0.insert(Note(id: "n1"), into: Folder(id: "f0"), at: \.$notes) }
         try await a.sync()
         try await b.sync()
-        try a.transaction { $0.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes) }
-        try b.transaction { $0.insert(Note(id: "n1"), into: Folder(id: "f2"), at: \.notes) }
+        try a.transaction { $0.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.$notes) }
+        try b.transaction { $0.insert(Note(id: "n1"), into: Folder(id: "f2"), at: \.$notes) }
         try await a.sync()
         try await b.sync()
         try await a.sync()
         for device in [a, b] {
-            #expect(try device.fetch(Note.self, id: "n1")?.folder.id == "f2")
-            #expect(try device.fetch(Folder.self, id: "f1")?.notes.isEmpty == true)
+            #expect(try device.fetch(\Note.$folder, of: "n1")?.id == "f2")
+            #expect(try device.fetch(\Folder.$notes, of: "f1").isEmpty == true)
             #expect(try references(on: device).count == 1)
         }
         #expect(references(on: cloud) == 1)
@@ -492,16 +492,16 @@ struct CloudReferenceTests {
         try await a.sync()
         try await b.sync()
         // b tags the note first, then a adds another tag and the same one, later, and syncs first.
-        try b.transaction { $0.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags) }
+        try b.transaction { $0.insert(Tag(id: 1), into: Note(id: "n1"), at: \.$tags) }
         try a.transaction { batch in
-            batch.insert(Tag(id: 2), into: Note(id: "n1"), at: \.tags)
-            batch.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+            batch.insert(Tag(id: 2), into: Note(id: "n1"), at: \.$tags)
+            batch.insert(Tag(id: 1), into: Note(id: "n1"), at: \.$tags)
         }
         try await a.sync()
         try await b.sync()
         try await a.sync()
         for device in [a, b] {
-            #expect(try device.fetch(Note.self, id: "n1").map { $0.tags.ids } == [2, 1])
+            #expect(try device.fetch(\Note.$tags, of: "n1").map(\.id) == [2, 1])
             #expect(try references(on: device).count == 2)
         }
         let versions: [Int] = cloud.state.withLock { $0.records.values.filter { $0.id.type == "Reference" }.map(\.version) }
@@ -512,17 +512,17 @@ struct CloudReferenceTests {
         let cloud = FakeCloud()
         let (a, b) = (try device(cloud), try device(cloud))
         try a.transaction { batch in
-            for id in [1, 2, 3] { batch.insert(Tag(id: id), into: Note(id: "n1"), at: \.tags) }
+            for id in [1, 2, 3] { batch.insert(Tag(id: id), into: Note(id: "n1"), at: \.$tags) }
         }
         try await a.sync()
         try await b.sync()
         try a.transaction { batch in
-            batch.remove(Tag(id: 1), from: Note(id: "n1"), at: \.tags)
-            batch.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+            batch.remove(Tag(id: 1), from: Note(id: "n1"), at: \.$tags)
+            batch.insert(Tag(id: 1), into: Note(id: "n1"), at: \.$tags)
         }
         try await a.sync()
         try await b.sync()
-        #expect(try b.fetch(Note.self, id: "n1").map { $0.tags.ids } == [2, 3, 1])
+        #expect(try b.fetch(\Note.$tags, of: "n1").map(\.id) == [2, 3, 1])
         #expect(references(on: cloud) == 3, "Moved as one edit, not a deletion and a new reference.")
     }
 }

@@ -15,80 +15,80 @@ struct RelationshipTests {
 
     struct Album: Codable, Identifiable {
         var id: Int
-        @Reference var cover: Reference<Photo>
-        @References(to: Photo.self) var photos: References<Photo>
+        @Reference var cover: Photo?
+        @References var photos: [Photo]
     }
 
     struct Person: Codable, Identifiable {
         var id: Int
-        @Reference(deleteRule: .cascade) var passport: Reference<Passport>
-        @References(from: \Person.self) var friends: References<Person>
+        @Reference(deleteRule: .cascade) var passport: Passport?
+        @References(from: \Person.self) var friends: [Person]
     }
 
     struct Passport: Codable, Identifiable {
         var id: Int
-        @Reference(from: \Person.passport) var owner: Reference<Person>
+        @Reference(from: \Person.passport) var owner: Person?
     }
 
     struct Directory: Codable, Identifiable {
         var id: Int
-        @Reference(from: \Directory.children) var parent: Reference<Directory>
-        @References(to: Directory.self, deleteRule: .cascade) var children: References<Directory>
+        @Reference(from: \Directory.children) var parent: Directory?
+        @References(deleteRule: .cascade) var children: [Directory]
     }
 
     struct Employee: Codable, Identifiable {
         var id: Int
-        @Reference(to: Employee.self) var manager: Reference<Employee>
+        @Reference var manager: Employee?
     }
 
     struct User: Codable, Identifiable {
         var id: Int
-        @References(to: User.self) var following: References<User>
-        @References(from: \User.following) var followers: References<User>
+        @References var following: [User]
+        @References(from: \User.following) var followers: [User]
     }
 
     struct Contact: Codable, Identifiable {
         var id: Int
-        @References(from: \Contact.self) var friends: References<Contact>
-        @References(from: \Contact.self) var colleagues: References<Contact>
+        @References(from: \Contact.self) var friends: [Contact]
+        @References(from: \Contact.self) var colleagues: [Contact]
     }
 
     struct Message: Codable, Identifiable {
         var id: Int
-        @Reference var sender: Reference<Member>
-        @References var recipients: References<Member>
+        @Reference var sender: Member?
+        @References var recipients: [Member]
     }
 
     struct Member: Codable, Identifiable {
         var id: Int
-        @References(from: \Message.recipients) var messages: References<Message>
+        @References(from: \Message.recipients) var messages: [Message]
     }
 
     struct Flight: Codable, Identifiable {
         var id: Int
-        @Reference(from: \Airport.departures) var origin: Reference<Airport>
-        @Reference(from: \Airport.arrivals) var destination: Reference<Airport>
+        @Reference(from: \Airport.departures) var origin: Airport?
+        @Reference(from: \Airport.arrivals) var destination: Airport?
     }
 
     struct Airport: Codable, Identifiable {
         var id: String
-        @References(to: Flight.self) var departures: References<Flight>
-        @References(to: Flight.self) var arrivals: References<Flight>
+        @References var departures: [Flight]
+        @References var arrivals: [Flight]
     }
 
     struct Label: Codable, Identifiable {
         var id: Int
-        @References(to: Memo.self, deleteRule: .deleteOrphans) var memos: References<Memo>
+        @References(deleteRule: .deleteOrphans) var memos: [Memo]
     }
 
     struct Memo: Codable, Identifiable {
         var id: Int
-        @References(from: \Label.memos) var labels: References<Label>
+        @References(from: \Label.memos) var labels: [Label]
     }
 
     struct Playlist: Codable, Identifiable {
         var id: Int
-        @References(deleteRule: .deleteOrphans) var songs: References<Song>
+        @References(deleteRule: .deleteOrphans) var songs: [Song]
     }
 
     struct Song: Codable, Identifiable {
@@ -97,101 +97,101 @@ struct RelationshipTests {
 
     struct Box: Codable, Identifiable {
         var id: Int
-        @References(deleteRule: .cascade) var songs: References<Song>
+        @References(deleteRule: .cascade) var songs: [Song]
     }
 
     struct Record: Codable, Identifiable {
         var id: Int
-        @Reference(deleteRule: .deleteOrphans) var disc: Reference<Disc>
+        @Reference(deleteRule: .deleteOrphans) var disc: Disc?
     }
 
     struct Disc: Codable, Identifiable {
         var id: Int
-        @References(from: \Record.disc) var records: References<Record>
+        @References(from: \Record.disc) var records: [Record]
     }
 
     struct Poster: Codable, Identifiable {
         var id: Int
-        @Reference var frame: Reference<Frame>
+        @Reference var frame: Frame?
     }
 
     struct Frame: Codable, Identifiable {
         var id: Int
-        @Reference(from: \Poster.frame) var poster: Reference<Poster>
+        @Reference(from: \Poster.frame) var poster: Poster?
     }
 
     struct Lost: Codable, Identifiable {
         var id: Int
-        @Reference(from: \Photo.id) var photo: Reference<Photo>
+        @Reference(from: \Photo.id) var photo: Photo?
     }
 
     struct Hub: Codable, Identifiable {
         var id: Int
-        @References(to: Spoke.self) var spokes: References<Spoke>
-        @References(from: \Spoke.hub) var extra: References<Spoke>
+        @References var spokes: [Spoke]
+        @References(from: \Spoke.hub) var extra: [Spoke]
     }
 
     struct Spoke: Codable, Identifiable {
         var id: Int
-        @Reference(from: \Hub.spokes) var hub: Reference<Hub>
+        @Reference(from: \Hub.spokes) var hub: Hub?
     }
 
     struct Deck: Codable, Identifiable {
         var id: Int
-        @References(to: Photo.self) var slides: References<Photo>
+        @References var slides: [Photo]
     }
 
     struct Slide: Codable, Identifiable {
         var id: Int
-        @Reference(from: \Deck.slides) var deck: Reference<Deck>
+        @Reference(from: \Deck.slides) var deck: Deck?
     }
 
     struct Fan: Codable, Identifiable {
         var id: Int
-        @References(from: \Band.fans) var likes: References<Band>
-        @References(from: \Band.fans) var follows: References<Band>
+        @References(from: \Band.fans) var likes: [Band]
+        @References(from: \Band.fans) var follows: [Band]
     }
 
     struct Band: Codable, Identifiable {
         var id: Int
-        @References(to: Fan.self) var fans: References<Fan>
+        @References var fans: [Fan]
     }
 
     struct Mirror: Codable, Identifiable {
         var id: Int
-        @Reference(from: \Photo.self) var photo: Reference<Photo>
+        @Reference(from: \Photo.self) var photo: Photo?
     }
 
     struct Gallery: Codable, Identifiable {
         var id: Int
-        @References var photos: References<Photo>
+        @References var photos: [Photo]
     }
 
     struct Student: Codable, Identifiable {
         var id: Int
-        @References(to: Course.self, deleteRule: .cascade) var courses: References<Course>
+        @References(deleteRule: .cascade) var courses: [Course]
     }
 
     struct Course: Codable, Identifiable {
         var id: Int
-        @References(from: \Student.courses) var students: References<Student>
+        @References(from: \Student.courses) var students: [Student]
     }
 
     struct Page: Codable, Identifiable {
         var id: Int
-        @Reference(to: Chapter.self, deleteRule: .cascade) var chapter: Reference<Chapter>
+        @Reference(deleteRule: .cascade) var chapter: Chapter?
     }
 
     struct Chapter: Codable, Identifiable {
         var id: Int
-        @References(from: \Page.chapter) var pages: References<Page>
+        @References(from: \Page.chapter) var pages: [Page]
     }
 
     struct Outer: Codable, Identifiable {
         // Identifiable, as every holder of a reference is, yet below the top level, where none can be.
         struct Inner: Codable, Identifiable {
             var id: Int
-            @Reference var photo: Reference<Photo>
+            @Reference var photo: Photo?
         }
 
         var id: Int
