@@ -81,6 +81,14 @@ public struct References<Target: Identifiable>: RandomAccessCollection, Hashable
         return held
     }
 
+    /// These references' address alone: the value they belong to, its zone and the value itself, with no ids and no
+    /// read, so a context reads them afresh, as `@Relationships` and `@Relationship` hold them.
+    var address: Self {
+        var address = Self(source: source, zone: zone)
+        address.holder = holder
+        return address
+    }
+
     public var startIndex: Int { ids.startIndex }
 
     public var endIndex: Int { ids.endIndex }

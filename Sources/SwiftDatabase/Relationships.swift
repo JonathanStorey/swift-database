@@ -61,9 +61,12 @@ public macro Relationships<Root>(from inverse: PartialKeyPath<Root>) =
 /// a reference of this property or one of its values changes. A reference whose value is missing, being deleted
 /// elsewhere or not yet synced, is left out, so `count` is always the number of values there are to show.
 ///
-/// Equality and hashing compare the references alone, as ``References`` does, so a model holding one stays `Hashable`.
+/// It holds no ids: a fetched model's is as empty as one made in code, since a fetch reads no references for it. Equality
+/// and hashing compare the address alone, the property and the value and zone it belongs to, so a model holding one
+/// stays `Hashable`, and two models' are equal only when they are the same value's.
 public struct Relationships<Target: Codable & Identifiable>: RandomAccessCollection, Hashable where Target.ID: Codable & Sendable {
-    /// The references of the property, which carry the value they belong to, its zone and its type and property.
+    /// The property's address: the value it belongs to, its zone and its type and property, as references with no
+    /// ids, which a context reads afresh each time.
     let references: References<Target>
     /// What deleting the value they belong to does to its targets, as the attribute says.
     public let deleteRule: Relationship.DeleteRule
@@ -117,16 +120,6 @@ public struct Relationships<Target: Codable & Identifiable>: RandomAccessCollect
         #endif
     }
 
-    /// The targets' ids, in the order they were added, as the property's references held them when its value was
-    /// read: a fetched model's, as the database saved them, or none for a value made in code. A view's values are
-    /// read live instead. A predicate reads a property's references through it:
-    ///
-    /// ```swift
-    /// #Predicate<Book> { $0.$authors.ids.contains(authorID) }
-    /// #Predicate<Book> { $0.$authors.ids.isEmpty }
-    /// ```
-    public var ids: [Target.ID] { references.ids }
-
     /// Whether a view holds these relationships with a context in its environment, so they hold the values there are.
     /// A model's never do, and a view's without a `database` modifier, as in a preview, do not either.
     public var isLive: Bool {
@@ -137,25 +130,32 @@ public struct Relationships<Target: Codable & Identifiable>: RandomAccessCollect
         #endif
     }
 
-    /// Compares the references.
+    /// Compares the address: the property, and the value and zone it belongs to.
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.references == rhs.references
     }
 
-    /// Hashes the references.
+    /// Hashes the address.
     public func hash(into hasher: inout Hasher) {
         hasher.combine(references)
     }
 }
 
-extension Relationships: Sendable {}
+extension Relationships: Sendable, RelationshipHandle {}
+
+/// `Relationships` or `Related`: the handle of one property, which holds only its address.
+protocol RelationshipHandle {
+    associatedtype Target: Identifiable where Target.ID: Decodable
+    /// The property's address, as references with no ids.
+    var references: References<Target> { get }
+}
 
 extension Relationships {
-    /// In a model: the relationships of `holder`'s property, read from `storage`, which decoding filled with its
-    /// references, and stamped with the attribute's rule, so they reach that property on their own.
+    /// In a model: the relationships of `holder`'s property, addressed by `storage`, which decoding gave the holder's
+    /// zone, and stamped with the attribute's rule, so they reach that property on their own.
     public func held<Description>(by holder: Description.Holder, from storage: _RelationshipStorage<Description>) -> Self
     where Description.Holder: Encodable & Identifiable & Sendable, Description.Holder.ID: Encodable, Description.Target == Target {
-        Relationships(storage.references(of: holder), deleteRule: Description.deleteRule, inverse: Description.source)
+        Relationships(storage.references(of: holder).address, deleteRule: Description.deleteRule, inverse: Description.source)
     }
 
     #if canImport(SwiftUI)
@@ -368,10 +368,10 @@ extension KeyedEncodingContainer {
 }
 
 extension KeyPath where Root: Decodable {
-    /// The type and property name of the `@Relationships` property this key path reads, such as `("Book", "authors")`
-    /// for `\Book.$authors`, read from a placeholder value, whose `$authors` names its own property, or `nil` when the
-    /// type has no placeholder. Each key path is looked up once.
-    func relationshipEnd<Target>() -> (type: String, path: String)? where Value == Relationships<Target> {
+    /// The type and property name of the `@Relationships` or `@Relationship` property this key path reads, such as
+    /// `("Book", "authors")` for `\Book.$authors`, read from a placeholder value, whose `$authors` names its own
+    /// property, or `nil` when the type has no placeholder. Each key path is looked up once.
+    func relationshipEnd() -> (type: String, path: String)? where Value: RelationshipHandle {
         let key = RelationshipKeyPath(self)
         if let cached = relationshipEnds.withLock({ $0[key] }) { return cached }
         let found: (type: String, path: String)? = (try? JSONSchema.placeholder(for: Root.self).value).flatMap { placeholder in

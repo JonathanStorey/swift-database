@@ -50,13 +50,15 @@ or `Book?`, is refused with a Fix-It that writes `[Book]`.
   encodes as `{"id":"s1"}`.
 - `$books` is a `Relationships<Book>` that knows which property of which value it belongs to. It is empty and not
   live, but it carries the attribute's details: `$books.deleteRule` and `$books.inverse` (the `from:` name, or `nil`).
-- A value fetched from the database has its references filled while decoding, so `$books` also knows the zone it came
-  from. A value made in code names itself, and the context finds its zone as it does for `@References`.
+- `$books` holds no ids, only its address: the shelf's type, id and zone, and the property. A fetch reads no
+  references for it, so fetching shelves costs one query, whatever they hold. A value fetched from the database gives
+  `$books` the zone it came from. A value made in code names itself, and the context finds its zone as it does for
+  `@References`.
+- Two `$books` are equal, and hash alike, when they belong to the same property of the same value in the same zone.
 - Writes go through a context: `try shelf.$books.insert(book, using: context)` and
   `try shelf.$books.remove(book, using: context)`. Each returns whether it changed anything. A book the context has
   none of is inserted with its reference, and so is the shelf.
 - Reads go through a context too: `try context.fetch(shelf.$books)` gives `[Book]`, drafts included.
-- `$books.ids` is the books' ids as the references held them when the shelf was read, in the order they were added.
 
 ### Without the holder: key paths and ids
 
@@ -81,16 +83,18 @@ since every move would otherwise delete the value partway through, as JPA keeps 
 
 ### In a predicate
 
-A predicate reads a property's references through `ids`:
+A predicate reads a property's references as the values they point at:
 
 ```swift
-#Predicate<Book> { $0.$authors.ids.contains(authorID) }
-#Predicate<Book> { $0.$authors.ids.contains { $0 == authorID } }
-#Predicate<Book> { $0.$authors.ids.isEmpty }
+#Predicate<Book> { $0.$authors.contains { $0.id == authorID } }
+#Predicate<Book> { $0.$authors.isEmpty }
+#Predicate<Book> { $0.$authors.count > 2 }
 ```
 
 Each runs in SQLite as the same indexed subquery on the references table that `@References` predicates use, so it
-combines with the rest of a predicate and works in `@Records(where:)`.
+combines with the rest of a predicate and works in `@Records(where:)`. A test of the id alone reads only the
+references, not the authors' rows. `count` and `isEmpty` count references, so a reference to an author that is gone
+still counts, where a view's `count` leaves it out.
 
 A predicate also tests the related values themselves, read from their own rows:
 
@@ -159,8 +163,8 @@ The same code is written in a model and in a view. `$books` is as visible as the
   `DynamicProperty`. In a model it stays empty.
 - `_relationship_books: _RelationshipStorage<_Relationship_books>` is the marker that `@References` already uses. Its
   type carries the description, so the database learns the rule and the inverse from the type before any value exists,
-  which it needs to build the schema and to cascade a delete that arrives from sync at launch. Decoding fills it from
-  the references the database passes in the decoder's `userInfo`.
+  which it needs to build the schema and to cascade a delete that arrives from sync at launch. Decoding gives it the
+  holder's id and zone from the decoder's `userInfo`, and no references.
 
 Both are left out of the JSON by `KeyedEncodingContainer`/`KeyedDecodingContainer` overloads that write and read
 nothing. The marker is read as optional first, so recording a schema sees its annotations. The schema records it as
@@ -168,12 +172,18 @@ nothing. The marker is read as optional first, so recording a schema sees its an
 declaration text `@References` writes, so pairing, cascade, `deleteOrphans`, validation and sync treat both kinds
 alike. The property name comes from the `x-reference` text, not from the schema key.
 
+The schema key is what tells the kinds apart where it matters: `JSONSchema.readsReferences` is true only for a type with
+a `@Reference` or `@References` property, whose key is not `_relationship_…`. Only such a type is fetched with its
+references, only its values hear of a reference added or removed, and only a query on it follows every reference. A
+query on a type with only the new kinds follows references only when its predicate tests one.
+
 ### `$books` chooses by the holder's type
 
 `Relationships.held(by:from:)` has two overloads, and the compiler picks one where the macro's code is compiled:
 
-- `Holder: Encodable & Identifiable & Sendable` (a model) builds relationships from the marker's references, held by
-  the model itself, with the description's `deleteRule` and `source`.
+- `Holder: Encodable & Identifiable & Sendable` (a model) builds relationships from the marker's address, held by the
+  model itself, with the description's `deleteRule` and `source`. Any ids the marker holds, as when its type also has
+  an old kind and was decoded with references, are dropped, so the context always reads afresh.
 - `Holder: View` returns `_books` as the view was handed it.
 
 No type is both, and a type that were would be ambiguous at compile time rather than wrong at run time.
@@ -199,12 +209,12 @@ Versioning's placeholder value, whose `$books` names its own type and property, 
 id-only reads and writes combine that with the id to make a `Relationship.Reference.Path`, the address each end of a
 reference row has, and reuse what `@References` uses: one indexed read of the holder's references, then its targets.
 
-In a predicate, `\Book.$authors.ids` is found by the placeholder too: the marker decodes the placeholder's ids, and
-`ids` encodes as them, so Versioning finds the path `$._relationship_authors`, whose `x-reference` names the property.
-From there the predicate translator treats it exactly as a `@References` property.
+In a predicate, `\Book.$authors` is found by `relationshipEnd()` too, since the handle encodes nothing for Versioning
+to find in the JSON. The type and name it gives are checked against the pairings, and from there the translator treats
+the property exactly as a `@References` property: `isEmpty`, `count`, `contains(author)` and
+`contains { $0.id == x }` read the references table alone. `$0.$shelf.id` reads the `@Relationship` itself the same way.
 
-A test on the values, `$0.$tags.contains { … }`, is found the same way: the translator appends `\.ids` to
-`\Book.$tags`, since the handle itself encodes nothing for the placeholder to find. The values meeting the test are
+Any other test on the values, `$0.$tags.contains { … }`, reads their rows. The values meeting the test are
 selected from their own rows first, `SELECT t0.id FROM "values" AS t0 WHERE t0.type = 'Tag' AND …`, then the holders
 of references to them, from the far end's index, so every book is found at once rather than tested one by one.
 `allSatisfy` is the books holding no tag that fails the test. A context writes the drafts of each type a type's
@@ -225,8 +235,8 @@ observes only that value's stamp, so an edit refreshes its row alone. Its setter
 
 ### Equality, hashing and concurrency
 
-`Relationships` compares and hashes its references alone, so a `Hashable` model stays `Hashable` and two empty lists
-from different values differ. It is `Sendable`, and decoding and merging happen off the main actor. Its SwiftUI parts
+`Relationships` compares and hashes its address alone, so a `Hashable` model stays `Hashable` and two lists from
+different values differ. It is `Sendable`, and decoding and merging happen off the main actor. Its SwiftUI parts
 are touched only on the main actor, inside `MainActor.assumeIsolated`.
 
 ## `@Relationship`: one value
@@ -255,8 +265,8 @@ struct BookShelf: View {
 - `shelf` is always `nil` in a model, as `books` is empty. In a view handed `book.$shelf` with a context, it is the
   shelf, live.
 - `$shelf` is a `Related<Shelf>`, the singular `Relationships`. It is named `Related` because `Relationship` is the
-  namespace of `Relationship.DeleteRule`. It carries `id: Shelf.ID?` (the stored id, readable anywhere),
-  `deleteRule`, `inverse` and `isLive`.
+  namespace of `Relationship.DeleteRule`. It carries `id: Shelf.ID?` (the shelf's id in a view, `nil` in a model,
+  which holds no id), `deleteRule`, `inverse` and `isLive`.
 - `$shelf.insert(_:)` points the book at another shelf, replacing the reference, and `$shelf.remove()` drops it, as does `$shelf.remove(shelf)`, but only while the book holds that shelf. Both
   use the environment's context, warn without one, and return whether they changed anything. `insert(_:using:)`,
   `remove(using:)` and `remove(_:using:)` take a context and work anywhere. The shelf let go of follows the rule, as for the plural.
@@ -271,7 +281,7 @@ struct BookShelf: View {
 
 ## Not yet
 
-- **Predicates through a related value's relationships**, such as `$0.$tags.contains { $0.$books.ids.isEmpty }`.
+- **Predicates through a related value's relationships**, such as `$0.$tags.contains { $0.$books.isEmpty }`.
 - **Predicates on a `@Relationship`'s value**, such as the shelf's name. `$0.$shelf.id` works.
 - **Retiring the old kinds.** `Reference`, `References`, `@Reference`, `@References` and `@Referenced` stay until
   the new pair has replaced them in the app.

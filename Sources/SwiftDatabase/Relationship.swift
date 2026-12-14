@@ -190,7 +190,8 @@ extension _RelationshipStorage where Description.Holder: Encodable & Identifiabl
 }
 
 extension _RelationshipStorage: Codable {
-    /// The references the decoder's `userInfo` holds for this property, from the holder's references.
+    /// The references the decoder's `userInfo` holds for this property, from the holder's references, or none, with
+    /// the holder's address alone, when it holds the holder's id without references.
     ///
     /// Without references in `userInfo`, as when a schema or a key path's placeholder is decoded, the JSON may hold the
     /// targets' ids instead: a list for `@References`, one id for `@Reference`. That lets
@@ -200,7 +201,7 @@ extension _RelationshipStorage: Codable {
     public init(from decoder: any Decoder) throws {
         // A value stored under a key is held under its storage name, which the decoder names.
         let holderType: String = decoder.userInfo[.holderType] as? String ?? String(describing: Description.Holder.self)
-        guard let references = decoder.userInfo[.references] as? [Relationship.Reference], let id = decoder.userInfo[.holder] as? String else {
+        guard let id = decoder.userInfo[.holder] as? String else {
             let container = try? decoder.singleValueContainer()
             let ids: [Description.Target.ID] = Description.isMany
                 ? (try? container?.decode([Description.Target.ID].self)) ?? []
@@ -209,8 +210,14 @@ extension _RelationshipStorage: Codable {
             return
         }
         let holder = Relationship.Reference.Path(type: holderType, path: Description.name, stored: id)
-        self.init(References(references, from: holder, zone: decoder.userInfo[.zone] as? JSONRepresentation,
-                             read: decoder.userInfo[.read] as? References<Description.Target>.Read))
+        let zone: JSONRepresentation? = decoder.userInfo[.zone] as? JSONRepresentation
+        // A type with only `@Relationships` and `@Relationship` properties is fetched without its references, which
+        // those never hold: its properties get their address alone.
+        guard let references = decoder.userInfo[.references] as? [Relationship.Reference] else {
+            self.init(References(source: holder, zone: zone))
+            return
+        }
+        self.init(References(references, from: holder, zone: zone, read: decoder.userInfo[.read] as? References<Description.Target>.Read))
     }
 
     /// Writes `null`. A keyed container leaves the property out instead.

@@ -569,12 +569,13 @@ extension Database {
                         rows.append((id, json))
                     }
                     // Every value's references in one statement, sorted out by value, rather than a statement for each.
-                    let referenced: [Snapshot.ID] = rows.map(\.id).filter { schemas[$0.type]?.referenceNames.isEmpty == false }
+                    let referenced: [Snapshot.ID] = rows.map(\.id).filter { schemas[$0.type]?.readsReferences == true }
                     let references: [[String]: [Relationship.Reference]] = referenced.isEmpty ? [:] : .init(byEnd: try self.references(of: referenced, in: connection))
                     for (id, json) in rows {
-                        let userInfo: [CodingUserInfoKey: any Sendable] = schemas[id.type]?.referenceNames.isEmpty == false
-                            ? [.references: references[[id.type, id.id], default: []], .holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
+                        var userInfo: [CodingUserInfoKey: any Sendable] = schemas[id.type]?.referenceNames.isEmpty == false
+                            ? [.holder: id.id, .holderType: id.type, .zone: JSONRepresentation(identifier: id.zone)]
                             : [:]
+                        if schemas[id.type]?.readsReferences == true { userInfo[.references] = references[[id.type, id.id], default: []] }
                         guard let edited: Data = edit(self, id, resolvingAssets(in: Data(json.utf8), type: id.type), userInfo) else { continue }
                         try store(Snapshot(id: id, json: edited, tag: nil), json: edited, in: connection)
                         ids.insert(id)
