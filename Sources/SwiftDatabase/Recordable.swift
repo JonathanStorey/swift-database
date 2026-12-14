@@ -24,7 +24,7 @@ public import SwiftUI
 /// - **An edit of the same value** is drafted, as a row's binding drafts it.
 /// - **Another value** is drafted as it is, which a saved one unchanged is not, and the property follows its id.
 /// - **`nil`** deletes the value shown, by its rules, as a draft that undo and `rollback()` bring back. A `Picker` whose
-///   "None" row is bound to `$note` deletes the note it shows, so bind a picker to a `@Relationship`'s
+///   "None" row is bound to `$note` deletes the note it shows, so bind a picker to a `@Reference`'s
 ///   `$folder.binding` instead, whose `nil` only removes the reference.
 ///
 /// A value handed to `Recordable(_:)` that the context has none of, such as a new `Note()`, is shown as it was handed

@@ -61,7 +61,7 @@ extension View {
     }
 
     /// Puts `context` in the environment in place of the `mainContext`, for views whose drafts are kept apart from it,
-    /// such as a sheet saved or dropped as a whole, and for their `@Records`, `@Referenced` and `@DataStorage`
+    /// such as a sheet saved or dropped as a whole, and for their `@Records`, `@References`, `@Reference` and `@DataStorage`
     /// properties, as `modelContext(_:)` does for SwiftData.
     ///
     /// ```swift
@@ -83,13 +83,13 @@ extension View {
     ///     .databaseZone("Work")
     /// ```
     ///
-    /// `@Referenced` reads the zone of the value it belongs to instead, since a reference lives beside its value.
+    /// `@References` and `@Reference` read the zone of the value they belong to instead, since a reference lives beside its value.
     public func databaseZone(_ zone: Zone) -> some View {
         environment(\.databaseZone, zone)
     }
 
     /// Hands `action` each error the environment's context catches where no call of the app's could throw it: an
-    /// autosave or autosync that failed, and a write through `@Records`, `@Record`, `@Referenced` or `@DataStorage`,
+    /// autosave or autosync that failed, and a write through `@Records`, `@Record`, `@References`, `@Reference` or `@DataStorage`,
     /// such as a full disk, as `onOpenURL(perform:)` hands a view what it can't ask for. The error is logged as well.
     ///
     /// ```swift

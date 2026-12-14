@@ -1,124 +1,472 @@
-import Foundation
+import Synchronization
 import Versioning
+#if canImport(SwiftUI)
+public import SwiftUI
+#endif
 
-/// The read-only references of a `@References` property, each a ``Reference`` to one target in the order they were
-/// added, with what it takes to read and change the same list again on its own: the value they belong to, its zone,
-/// and the value itself.
+/// Makes `var notes: [Note]` a reference to many values, the same attribute in a model and in a view. In a model the
+/// property is always empty and `$notes` is where its values are reached. In a view, handed `$notes`, it is those
+/// values, live. See References.md beside this file.
 ///
 /// ```swift
-/// note.tags.map(\.id)                      // [Tag.ID?], in the order they were added
-/// note.tags.contains { $0.id == tagID }    // whether the note has that tag
-/// try context.fetch(note.tags)             // [Tag], as the context has them now
-/// NoteTags(tags: note.tags)                // a view with `@Referenced` needs nothing else
-/// ForEach(note.tags) { TagRow(tag: $0) }   // and one with `@Referenced` per tag
+/// struct Folder: Codable, Identifiable {
+///     var id: String
+///     @References(deleteRule: .cascade) var notes: [Note]
+/// }
+///
+/// struct Note: Codable, Identifiable {
+///     var id: String
+///     @References(from: \Folder.notes) var folders: [Folder]
+/// }
+///
+/// struct FolderNotes: View {
+///     @References var notes: [Note]
+///     init(folder: Folder) { _notes = folder.$notes }
+///
+///     var body: some View {
+///         List($notes) { note in Text(note.title) }
+///     }
+/// }
 /// ```
 ///
-/// Only the database and the property make one. Its list is every reference whose source or target path is `source`,
-/// in `zone`, ordered by when each reference was made and then by the target's id. A reference may hold `source` at
-/// either end: a property that is its own other side, such as `Contact.friends`, puts the lesser
-/// id first.
+/// `deleteRule` says what deleting the holder does, as ``Relationship/DeleteRule`` describes, and `from:` makes the
+/// property the other side of a property on its target, which must point back at this property's type. The property is
+/// stored as its address alone, never in the holder's JSON, which a server never sees: the database keeps each
+/// reference as a row of its own.
+@attached(accessor, names: named(get))
+@attached(peer, names: prefixed(_), prefixed(`$`), prefixed(_relationship_), prefixed(_Relationship_))
+public macro References(deleteRule: Relationship.DeleteRule = .nullify) =
+    #externalMacro(module: "SwiftDatabaseMacros", type: "ReferencesMacro")
+
+/// Makes a list the other side of a property on its target, such as
+/// `@References(from: \Note.tags) var notes: [Note]`. On a type pointing at itself, `\Contact.self` makes the property
+/// its own other side, so that its references read the same from either end.
+@attached(accessor, names: named(get))
+@attached(peer, names: prefixed(_), prefixed(`$`), prefixed(_relationship_), prefixed(_Relationship_))
+public macro References<Root>(from inverse: PartialKeyPath<Root>) =
+    #externalMacro(module: "SwiftDatabaseMacros", type: "ReferencesMacro")
+
+/// The values one `@References` property points at, in the order they were added: inert in a model, where it is
+/// empty and only says which property of which value it belongs to, and live in a view, where it is those values as the
+/// context in the environment has them, drafts included.
 ///
-/// Equality and hashing compare the ids, the value they belong to and its zone, so two lists read from
-/// different values are never equal, even when both are empty. They ignore the copy of the value carried with them.
-public struct References<Target: Identifiable>: RandomAccessCollection, Hashable where Target.ID: Decodable {
-    /// The targets' ids, in the order they were added.
-    let ids: [Target.ID]
-    /// The type, property and id of the value these references belong to, such as a note's `tags`, or `nil` for
-    /// references read from no property, as a key path's placeholder decodes them.
-    private(set) var source: Relationship.Reference.Path?
-    /// The zone of the value these references belong to, as the database stores it, or `nil` for a value made in code,
-    /// which a context finds where it inserted the value, else in `Zone.default`.
-    let zone: JSONRepresentation?
-    /// The value these references belong to, as it was when its property was read, so that a context that has none of
-    /// it, being new or deleted here or elsewhere, inserts it again with the first reference added to it.
-    private(set) var holder: (any Encodable & Sendable)?
-    /// When a context read `ids`, or `nil` when none did, so that context reads them again only after a write.
-    let read: Read?
+/// ```swift
+/// folder.$notes.isEmpty        // true: a model never holds the values
+/// folder.$notes.deleteRule     // .cascade, as the attribute says
+/// try folder.$notes.insert(note, using: context)
+///
+/// // in a view holding `@References var notes: [Note]`, set from `folder.$notes`
+/// $notes.count                 // how many notes the folder has now
+/// $notes.insert(note)          // through the context in the environment
+/// ```
+///
+/// A view reads every value at once, with one query for the references and one for their values, and again only when
+/// a reference of this property or one of its values changes. A reference whose value is missing, being deleted
+/// elsewhere or not yet synced, is left out, so `count` is always the number of values there are to show.
+///
+/// It holds no ids: a fetched model's is as empty as one made in code, since a fetch reads no references. Equality and
+/// hashing compare the address alone, the property and the value and zone it belongs to, so a model holding one stays
+/// `Hashable`, and two models' are equal only when they are the same value's.
+public struct References<Target: Codable & Identifiable>: RandomAccessCollection, Hashable where Target.ID: Codable & Sendable {
+    /// The property's address: the value it belongs to, its zone and its type and property, which a context reads
+    /// afresh each time.
+    let address: Relationship.Address
+    /// What deleting the value they belong to does to its targets, as the attribute says.
+    public let deleteRule: Relationship.DeleteRule
+    /// The property on `Target` this one answers, its `from:`, such as `"notes"`, or `"self"`, or `nil` when it answers
+    /// nothing.
+    public let inverse: String?
 
-    /// When a context read references: `Database.changes`, the context, and how many times its drafts had changed.
-    typealias Read = (changes: Int, context: ObjectIdentifier, drafts: Int)
+    #if canImport(SwiftUI)
+    @Environment(\.recordsContext) private var context: (any RecordsContext)?
+    /// What the view read last, kept as long as the view, which `update()` reads again before each body.
+    @State private var last = LastRead<Target>()
+    #endif
 
-    /// `ids`, in the order they were added, of `source` in `zone`, read by a context at `read`.
-    init(_ ids: [Target.ID] = [], source: Relationship.Reference.Path? = nil, zone: JSONRepresentation? = nil, read: Read? = nil) {
-        self.ids = ids
-        self.source = source
-        self.zone = zone
-        self.read = read
+    /// Belonging to no value, as a property's storage starts.
+    public init() {
+        self.init(Relationship.Address(), deleteRule: .nullify, inverse: nil)
     }
 
-    /// The references among `references` naming `source` at either end, in `zone`, in the order they were added, read
-    /// by a context at `read`. One whose other id is not a `Target.ID` is left out.
-    init(_ references: [Relationship.Reference], from source: Relationship.Reference.Path, zone: JSONRepresentation?, read: Read? = nil) {
-        // Each reference's other end, the target's id as JSON text, with when the reference was made.
-        var found: [(timestamp: Timestamp, id: String)] = []
-        for reference in references {
-            if reference.source == source {
-                found.append((reference.timestamp, reference.target.id))
-            } else if reference.target == source {
-                found.append((reference.timestamp, reference.source.id))
-            }
-        }
-        found.sort { $0.timestamp != $1.timestamp ? $0.timestamp < $1.timestamp : $0.id < $1.id }
-        let decoder = JSONDecoder()
-        self.init(found.compactMap { try? decoder.decode(Target.ID.self, from: Data($0.id.utf8)) }, source: source, zone: zone, read: read)
+    /// The property at `address`, with `deleteRule` and `inverse`.
+    init(_ address: Relationship.Address, deleteRule: Relationship.DeleteRule, inverse: String?) {
+        self.address = address
+        self.deleteRule = deleteRule
+        self.inverse = inverse
     }
 
-    /// The references the `@Reference` or `@References` property at `keyPath` of `holder` keeps, held by `holder`, or
-    /// none when it has no such property pointing at `Target`, which a context then refuses.
-    init<Holder: Codable & Identifiable & Sendable>(_ holder: Holder, at keyPath: PartialKeyPath<Holder>) where Holder.ID: Codable & Sendable {
-        let name: String? = keyPath.referenceName
-        // Kept in the property's storage, `_tags`, which even a `@Reference` holding nothing has.
-        let stored: Self? = name.flatMap { Mirror(reflecting: holder).descendant("_" + $0, "references") as? Self }
-        self = (stored ?? Self()).held(by: holder, at: name)
+    /// The values, as `[Target]`, which the macro's property reads.
+    public var wrappedValue: [Target] {
+        #if canImport(SwiftUI)
+        return loaded(observing: nil)
+        #else
+        return []
+        #endif
     }
 
-    /// These references, knowing `holder` as their source, even when it was made in code rather than fetched, and
-    /// carrying it.
-    func held<Holder: Encodable & Identifiable & Sendable>(by holder: Holder, at name: String?) -> Self where Holder.ID: Encodable {
-        var held: Self = self
-        held.source = source ?? Relationship.Reference.Path(type: String(describing: Holder.self), path: name, id: JSONRepresentation(identifier: holder.id))
-        held.holder = holder
-        return held
+    public var startIndex: Int { 0 }
+
+    public var endIndex: Int {
+        #if canImport(SwiftUI)
+        return loaded(observing: 0..<0).count
+        #else
+        return 0
+        #endif
     }
 
-    /// These references' address alone: the value they belong to, its zone and the value itself, with no ids and no
-    /// read, so a context reads them afresh, as `@Relationships` and `@Relationship` hold them.
-    var address: Self {
-        var address = Self(source: source, zone: zone)
-        address.holder = holder
-        return address
+    /// The value at `position`, observed for whoever reads it, such as a row.
+    public subscript(position: Int) -> Target {
+        #if canImport(SwiftUI)
+        return loaded(observing: position..<position + 1)[position]
+        #else
+        preconditionFailure("A model's References holds no values.")
+        #endif
     }
 
-    public var startIndex: Int { ids.startIndex }
+    /// Whether a view holds these references with a context in its environment, so they hold the values there are.
+    /// A model's never do, and a view's without a `database` modifier, as in a preview, do not either.
+    public var isLive: Bool {
+        #if canImport(SwiftUI)
+        context != nil
+        #else
+        false
+        #endif
+    }
 
-    public var endIndex: Int { ids.endIndex }
+    /// Compares the address: the property, and the value and zone it belongs to.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.address == rhs.address
+    }
 
-    /// The reference to the target at `position`, which knows this list, so a view given it alone reads and edits that
-    /// target.
-    public subscript(position: Int) -> Reference<Target> { Reference(self, id: ids[position]) }
+    /// Hashes the address.
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(address)
+    }
+}
+
+extension References: Sendable, RelationshipHandle {}
+
+/// `References` or `Reference`: the handle of one property, which holds only its address.
+protocol RelationshipHandle {
+    associatedtype Target: Codable & Identifiable where Target.ID: Codable & Sendable
+    /// The property's address.
+    var address: Relationship.Address { get }
 }
 
 extension References {
-    /// Compares the ids, the value they belong to and its zone.
-    public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.ids == rhs.ids && lhs.source == rhs.source && lhs.zone == rhs.zone
+    /// In a model: the references of `holder`'s property, addressed by `storage`, which decoding gave the holder's
+    /// zone, and stamped with the attribute's rule, so they reach that property on their own.
+    public func held<Description>(by holder: Description.Holder, from storage: _RelationshipStorage<Description>) -> Self
+    where Description.Holder: Encodable & Identifiable & Sendable, Description.Holder.ID: Encodable, Description.Target == Target {
+        References(storage.address(of: holder), deleteRule: Description.deleteRule, inverse: Description.source)
     }
 
-    /// Hashes the ids, the value they belong to and its zone.
-    public func hash(into hasher: inout Hasher) {
-        hasher.combine(ids)
-        hasher.combine(source)
-        hasher.combine(zone)
+    #if canImport(SwiftUI)
+    /// In a view: these references as the view was handed them.
+    public func held<Description>(by holder: Description.Holder, from storage: _RelationshipStorage<Description>) -> Self
+    where Description.Holder: View {
+        self
+    }
+    #endif
+}
+
+extension References {
+    /// Adds a reference to `value` after the others, through the context in the view's environment, and returns `true`,
+    /// or returns `false` when it adds nothing: when `value` is already here, where it keeps its place, as
+    /// `Set.insert(_:)` reports a member it has, or when there is no context or it refuses, which is a runtime warning.
+    /// A value the context has none of is inserted with it.
+    @MainActor @discardableResult
+    public func insert(_ value: Target) -> Bool {
+        #if canImport(SwiftUI)
+        guard let context else {
+            Database<Local>.warn("References.insert(_:) has no context. Give the view a database modifier, or use insert(_:using:).")
+            return false
+        }
+        do throws(DatabaseError) { return try insert(value, through: context) } catch {
+            context.log(error, "References could not insert \(Target.self) \(value.id) into \(address.source?.name ?? "?")")
+            return false
+        }
+        #else
+        Database<Local>.warn("References.insert(_:) has no context outside a view. Use insert(_:using:).")
+        return false
+        #endif
+    }
+
+    /// Adds a reference to `value` after the others through `context`, as `insert(_:)` does, wherever it is held, and
+    /// returns whether it added one.
+    ///
+    /// - Throws: `DatabaseError.schema` when these references belong to no value's property.
+    @MainActor @discardableResult
+    public func insert<Server>(_ value: Target, using context: Database<Server>.Context) throws(DatabaseError) -> Bool {
+        try insert(value, through: context)
+    }
+
+    /// Removes the reference to `value`, through the context in the view's environment, and returns whether there was
+    /// one. Both values stay, unless the property is `.deleteOrphans` and nothing holds `value` when the context saves.
+    /// Without a context, or when it refuses, it removes nothing, which is a runtime warning.
+    @MainActor @discardableResult
+    public func remove(_ value: Target) -> Bool {
+        #if canImport(SwiftUI)
+        guard let context else {
+            Database<Local>.warn("References.remove(_:) has no context. Give the view a database modifier, or use remove(_:using:).")
+            return false
+        }
+        do throws(DatabaseError) { return try remove(value, through: context) } catch {
+            context.log(error, "References could not remove \(Target.self) \(value.id) from \(address.source?.name ?? "?")")
+            return false
+        }
+        #else
+        Database<Local>.warn("References.remove(_:) has no context outside a view. Use remove(_:using:).")
+        return false
+        #endif
+    }
+
+    /// Removes the reference to `value` through `context`, as `remove(_:)` does, and returns whether there was one.
+    ///
+    /// - Throws: `DatabaseError.schema` when these references belong to no value's property.
+    @MainActor @discardableResult
+    public func remove<Server>(_ value: Target, using context: Database<Server>.Context) throws(DatabaseError) -> Bool {
+        try remove(value, through: context)
+    }
+
+    /// Adds `value` last through `context`, unless the property holds it already.
+    @MainActor private func insert(_ value: Target, through context: any RecordsContext) throws(DatabaseError) -> Bool {
+        guard try !context.fetch(address, of: Target.self).values.contains(where: { $0.id == value.id }) else { return false }
+        // A reference's place is when it is added, so the offset is not read.
+        try context.apply(CollectionDifference([.insert(offset: 0, element: value, associatedWith: nil)])!, to: address)
+        return true
+    }
+
+    /// Removes `value` through `context`, when the property holds it.
+    @MainActor private func remove(_ value: Target, through context: any RecordsContext) throws(DatabaseError) -> Bool {
+        guard try context.fetch(address, of: Target.self).values.contains(where: { $0.id == value.id }) else { return false }
+        try context.apply(CollectionDifference([.remove(offset: 0, element: value, associatedWith: nil)])!, to: address)
+        return true
     }
 }
 
-extension References: Sendable where Target.ID: Sendable {}
+#if canImport(SwiftUI)
+extension References: DynamicProperty {
+    /// Reads the values before the view's body runs: the ones read last, each changed one read again, while the
+    /// property's references hold, or else all of them afresh.
+    public func update() {
+        let address: Relationship.Address = self.address
+        let last: LastRead<Target> = last
+        guard let context, address.source != nil else { return }
+        MainActor.assumeIsolated {
+            do throws(DatabaseError) {
+                let zone: Zone = try context.zone(of: address)
+                _ = try last.read(from: context, for: address, zone: zone, observingValues: false) { (context) throws(DatabaseError) in
+                    try context.fetch(address, of: Target.self)
+                }
+            } catch {
+                context.log(error, "References could not fetch \(address.source?.name ?? "?")")
+            }
+        }
+    }
 
-extension References: Encodable where Target.ID: Encodable {
-    /// Writes the targets' ids, in order, as `Reference` writes its one, so a key path to a `@References` property finds
-    /// the ids its placeholder holds, and a predicate on `note.tags` reads as a filter on `$._tags`.
-    public func encode(to encoder: any Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(ids)
+    /// The values `update()` read, observing, for the body reading them, which values there are and the values at
+    /// `positions`, or every value for `nil`, so the view refreshes when a reference of the property, or one of those
+    /// values, changes. None without a context.
+    fileprivate func loaded(observing positions: Range<Int>?) -> [Target] {
+        guard let context, address.source != nil else { return [] }
+        let last: LastRead<Target> = last
+        // Views read it on the main actor, which a collection's requirements cannot say.
+        nonisolated(unsafe) var values: [Target] = []
+        MainActor.assumeIsolated {
+            guard let observed: Observed<Target> = last.observed else { return }
+            _ = context.isCurrent(observed.stamp, observing: true)
+            for position in positions ?? observed.stamps.indices where observed.stamps.indices.contains(position) {
+                _ = context.isCurrent(observed.stamps[position], observing: true)
+            }
+            values = observed.values
+        }
+        return values
+    }
+
+    /// A binding to `value`, found again by its id each time it is read, which drafts each edit of the value itself
+    /// through the context in the environment, in the zone of the value the references belong to. Once the property
+    /// no longer holds it, reading gives the value last seen. An edit changing the id changes nothing, which is a
+    /// runtime warning: which values the property holds changes through `insert(_:)` and `remove(_:)`.
+    @MainActor fileprivate func binding(to value: Target) -> Binding<Target> {
+        let id: Target.ID = value.id
+        return Binding(get: { @MainActor in
+            // Found by id, since another value added or removed moves it.
+            guard let position: Int = last.observed?.values.firstIndex(where: { $0.id == id }) else { return value }
+            return loaded(observing: position..<position + 1)[position]
+        }, set: { @MainActor (newValue: Target) in
+            guard newValue.id == id else {
+                return Database<Local>.warn("A References binding cannot change \(Target.self) \(id) into \(newValue.id). Use insert(_:) and remove(_:).")
+            }
+            guard let context else {
+                return Database<Local>.warn("A References binding has no context. Give the view a database modifier.")
+            }
+            do throws(DatabaseError) { try context.insert(newValue, zone: context.zone(of: address)) } catch {
+                context.log(error, "References could not edit \(Target.self) \(id)")
+            }
+        })
+    }
+}
+
+extension ForEach where Content: View {
+    /// A view for each value of a `@References` property, given a binding that edits the value itself as a draft,
+    /// as SwiftUI's own `ForEach` does for a `Binding` to a collection, but finding each value by its id rather than
+    /// its position.
+    ///
+    /// ```swift
+    /// ForEach($tags) { $tag in TextField("Name", text: $tag.name) }
+    /// ```
+    ///
+    /// Each row reads its value through its binding, so an edit refreshes that row alone, not the list. An edit that
+    /// changes the id changes nothing, which is a runtime warning.
+    @MainActor public init<Target>(_ relationships: References<Target>, @ViewBuilder content: @escaping (Binding<Target>) -> Content)
+    where Data == [Target.ID], ID == Target.ID {
+        // Observes which values there are, not each value: each row's binding observes its own.
+        let values: [Target] = relationships.loaded(observing: 0..<0)
+        let byID: [Target.ID: Target] = Dictionary(values.map { ($0.id, $0) }) { first, _ in first }
+        self.init(values.map(\.id), id: \.self) { id in
+            // Every id laid out is one of `values`.
+            content(relationships.binding(to: byID[id]!))
+        }
+    }
+}
+
+extension List where SelectionValue == Never {
+    /// A list of a row for each value of a `@References` property, given a binding that edits the value itself as a
+    /// draft, as the matching `ForEach` initializer does.
+    ///
+    /// ```swift
+    /// List($tags) { $tag in TextField("Name", text: $tag.name) }
+    /// ```
+    @MainActor public init<Target, RowContent: View>(
+        _ relationships: References<Target>, @ViewBuilder rowContent: @escaping (Binding<Target>) -> RowContent
+    ) where Content == ForEach<[Target.ID], Target.ID, RowContent> {
+        self.init { ForEach(relationships, content: rowContent) }
+    }
+}
+#endif
+
+extension References: Codable {
+    /// No references: only a property's storage is decoded, and its keyed `decode` reads nothing.
+    public init(from decoder: any Decoder) throws {
+        self.init()
+    }
+
+    /// Writes nothing: only a property's storage is encoded, and its keyed `encode` leaves it out.
+    public func encode(to encoder: any Encoder) throws {}
+}
+
+// Synthesized `Codable` calls these instead of the generic methods, so a `@References` property's storage is never
+// read from JSON or written, and a schema never sees it. Its `_relationship_` marker carries it into the schema.
+extension KeyedDecodingContainer {
+    /// No references, reading nothing.
+    public func decode<Target>(_ type: References<Target>.Type, forKey key: Key) throws -> References<Target> {
+        References()
+    }
+}
+
+extension KeyedEncodingContainer {
+    /// Writes nothing.
+    public mutating func encode<Target>(_ value: References<Target>, forKey key: Key) throws {}
+}
+
+extension KeyPath where Root: Decodable {
+    /// The type and property name of the `@References` or `@Reference` property this key path reads, such as
+    /// `("Book", "authors")` for `\Book.$authors`, read from a placeholder value, whose `$authors` names its own
+    /// property, or `nil` when the type has no placeholder. Each key path is looked up once.
+    func relationshipEnd() -> (type: String, path: String)? where Value: RelationshipHandle {
+        let key = RelationshipKeyPath(self)
+        if let cached = relationshipEnds.withLock({ $0[key] }) { return cached }
+        let found: (type: String, path: String)? = (try? JSONSchema.placeholder(for: Root.self).value).flatMap { placeholder in
+            placeholder[keyPath: self].address.source.flatMap { source in source.path.map { (source.type, $0) } }
+        }
+        relationshipEnds.withLock { $0[key] = found }
+        return found
+    }
+
+    /// The address of the property this key path reads, such as `\Book.$authors`, in the value of `Root` with `id` in
+    /// `zone`, without the value itself.
+    ///
+    /// - Throws: `DatabaseError.schema` when `Root` has no placeholder to name the property by.
+    func address(of id: some Encodable, in zone: Zone) throws(DatabaseError) -> Relationship.Address where Value: RelationshipHandle {
+        guard let end = relationshipEnd() else {
+            throw .schema("\(Root.self) cannot be decoded as a placeholder, so \(self) names no @References or @Reference property.")
+        }
+        let source = Relationship.Reference.Path(type: end.type, path: end.path, id: JSONRepresentation(identifier: id))
+        return Relationship.Address(source: source, zone: try? JSONRepresentation(zone))
+    }
+}
+
+/// The property each `@References` or `@Reference` key path was found to read, or `nil` when it has none.
+let relationshipEnds = Mutex<[RelationshipKeyPath: (type: String, path: String)?]>([:])
+
+/// A key path as a cache key. A key path is immutable once made, so sharing one between threads is safe.
+struct RelationshipKeyPath: Hashable, @unchecked Sendable {
+    let keyPath: AnyKeyPath
+
+    init(_ keyPath: AnyKeyPath) {
+        self.keyPath = keyPath
+    }
+}
+
+extension Database {
+    /// The values the `@References` property at `keyPath` of the value with `holderID` in `zone` points at, in the
+    /// order they were added, leaving out any deleted one, without fetching the holder:
+    ///
+    /// ```swift
+    /// let books: [Book] = try database.fetch(\Author.$books, of: 1)
+    /// ```
+    ///
+    /// - Throws: `DatabaseError.schema` when `Holder` has no placeholder to name the property by.
+    public func fetch<Holder: Decodable, T: Codable & Identifiable>(
+        _ keyPath: KeyPath<Holder, References<T>>, of holderID: some Encodable, in zone: Zone = .default
+    ) throws(DatabaseError) -> [T] where T.ID: Codable & Sendable {
+        try fetch(T.self, ids: try ids(at: keyPath.address(of: holderID, in: zone), of: T.self), in: zone)
+    }
+
+    /// The ids of `type` the property at `address` holds, in the order they were added, as saved.
+    func ids<T: Identifiable>(at address: Relationship.Address, of type: T.Type) throws(DatabaseError) -> [T.ID] where T.ID: Codable & Sendable {
+        // Set by `address(of:in:)`, which names the holder.
+        let source: Relationship.Reference.Path = address.source!
+        let zone: Zone = address.zone.flatMap { try? $0.decode(Zone.self) } ?? .default
+        return address.ids(of: type, in: try references(of: [Snapshot.ID(type: source.type, stored: source.id, zone: zone)]))
+    }
+
+    /// The values of `type` with `ids` in `zone`, in the order of `ids`, leaving out any there is none of.
+    func fetch<T: Codable & Identifiable>(_ type: T.Type, ids: [T.ID], in zone: Zone) throws(DatabaseError) -> [T] where T.ID: Codable & Sendable {
+        var values: [T] = []
+        for id in ids {
+            if let value: T = try fetch(type, id: id, in: zone) { values.append(value) }
+        }
+        return values
+    }
+}
+
+extension Database.Context {
+    /// The values the `@References` property at `keyPath` of the value with `holderID` in `zone` points at, as this
+    /// context has them now, drafts included, in the order they were added, without fetching the holder:
+    ///
+    /// ```swift
+    /// let books: [Book] = try context.fetch(\Author.$books, of: 1)
+    /// ```
+    ///
+    /// - Throws: `DatabaseError.schema` when `Holder` has no placeholder to name the property by.
+    public func fetch<Holder: Decodable, T: Codable & Identifiable>(
+        _ keyPath: KeyPath<Holder, References<T>>, of holderID: some Encodable, in zone: Zone = .default
+    ) throws(DatabaseError) -> [T] where T.ID: Codable & Sendable {
+        observing(try read(try keyPath.address(of: holderID, in: zone), of: T.self))
+    }
+
+    /// The values `references` point at, as this context has them now, drafts included, in the order they were added,
+    /// leaving out any deleted one: what a view holding them shows.
+    ///
+    /// ```swift
+    /// let notes: [Note] = try context.fetch(folder.$notes)
+    /// ```
+    ///
+    /// - Throws: `DatabaseError.schema` when `references` belong to no value's property, as a view's storage before it
+    ///   is handed one.
+    public func fetch<T: Codable & Identifiable>(_ references: References<T>) throws(DatabaseError) -> [T] where T.ID: Codable & Sendable {
+        observing(try read(references.address, of: T.self))
     }
 }

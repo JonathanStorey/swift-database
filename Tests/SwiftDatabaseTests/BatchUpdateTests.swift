@@ -20,7 +20,7 @@ struct BatchUpdateTests {
     struct Label: Codable, Identifiable {
         var id: String
         var name: String
-        @References var tasks: References<Job>
+        @References var tasks: [Job]
 
         init(id: String, name: String) {
             self.id = id
@@ -147,19 +147,11 @@ struct BatchUpdateTests {
         // A newer version added `color`.
         try database.save(server: [serverRow("home", type: "Label", json: Data(#"{"color":"red","id":"home","name":"Home"}"#.utf8), tag: "01")])
         let home: Label = try #require(try database.fetch(Label.self, id: "home"))
-        try database.transaction { $0.insert(Job(id: "1", title: "A"), into: home, at: \.tasks) }
+        try database.transaction { $0.insert(Job(id: "1", title: "A"), into: home, at: \.$tasks) }
 
-        let seen = Mutex(0)
-        try database.transaction { batch in
-            batch.update(Label.self, id: "home") { label in
-                seen.withLock { $0 = label.tasks.count }
-                label.name = "House"
-            }
-        }
-        #expect(seen.withLock { $0 } == 1, "The edit reads the saved references.")
-        let label = try #require(try database.fetch(Label.self, id: "home"))
-        #expect(label.name == "House")
-        #expect(label.tasks.map(\.id) == ["1"])
+        try database.transaction { $0.update(Label.self, id: "home") { $0.name = "House" } }
+        #expect(try database.fetch(Label.self, id: "home")?.name == "House")
+        #expect(try database.fetch(\Label.$tasks, of: "home").map(\.id) == ["1"], "The edit leaves the references alone.")
         #expect(try database.row("home").value?["color"] == .string("red"))
     }
 

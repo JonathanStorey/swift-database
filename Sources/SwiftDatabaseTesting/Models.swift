@@ -9,7 +9,7 @@ struct Note: Codable, Identifiable {
     var id: String
     var title: String
     var body: String
-    @Reference(from: \Folder.notes) var folder: Reference<Folder>
+    @Reference(from: \Folder.notes) var folder: Folder?
 
     init(id: String, title: String = "", body: String = "") {
         self.id = id
@@ -22,7 +22,7 @@ struct Note: Codable, Identifiable {
 struct Folder: Codable, Identifiable {
     var id: String
     var name: String
-    @References(to: Note.self, deleteRule: .cascade) var notes: References<Note>
+    @References(deleteRule: .cascade) var notes: [Note]
 
     init(id: String, name: String = "") {
         self.id = id

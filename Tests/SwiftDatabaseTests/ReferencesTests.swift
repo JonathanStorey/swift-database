@@ -8,24 +8,24 @@ import Versioning
 import SwiftUI
 #endif
 
-/// `@Relationships`: empty in a model, described by its type, written through a context, and live in a view.
+/// `@References`: empty in a model, described by its type, written through a context, and live in a view.
 @MainActor
-struct RelationshipsTests {
+struct ReferencesTests {
     // A shelf's books cascade, answered by each book's one shelf. A book's authors are many-to-many, answered by each
     // author's books.
     struct Shelf: Codable, Hashable, Identifiable {
         var id: String
-        @Relationships(deleteRule: .cascade) var books: [Book]
+        @References(deleteRule: .cascade) var books: [Book]
         init(id: String) { self.id = id }
     }
 
     struct Book: Codable, Hashable, Identifiable {
         var id: String
         var title: String = ""
-        @Relationship(from: \Shelf.books) var shelf: Shelf?
-        @Relationship(deleteRule: .deleteOrphans) var cover: Cover?
-        @Relationships var authors: [Author]
-        @Relationships(deleteRule: .deleteOrphans) var tags: [Tag]
+        @Reference(from: \Shelf.books) var shelf: Shelf?
+        @Reference(deleteRule: .deleteOrphans) var cover: Cover?
+        @References var authors: [Author]
+        @References(deleteRule: .deleteOrphans) var tags: [Tag]
         init(id: String) { self.id = id }
     }
 
@@ -36,7 +36,7 @@ struct RelationshipsTests {
     struct Tag: Codable, Hashable, Identifiable {
         var id: String
         var name: String = ""
-        @Relationships(from: \Book.tags) var books: [Book]
+        @References(from: \Book.tags) var books: [Book]
         init(id: String, name: String = "") {
             self.id = id
             self.name = name
@@ -45,7 +45,7 @@ struct RelationshipsTests {
 
     struct Author: Codable, Hashable, Identifiable {
         var id: Int
-        @Relationships(from: \Book.authors) var books: [Book]
+        @References(from: \Book.authors) var books: [Book]
         init(id: Int) { self.id = id }
     }
 
@@ -62,7 +62,7 @@ struct RelationshipsTests {
         #expect(shelf.$books.inverse == nil)
         #expect(Author(id: 1).$books.inverse == "authors")
         #expect(Author(id: 1).$books.deleteRule == .nullify)
-        #expect(shelf.$books.references.source?.name == "Shelf.books", "A value made in code names itself as the holder.")
+        #expect(shelf.$books.address.source?.name == "Shelf.books", "A value made in code names itself as the holder.")
     }
 
     @Test func theJSONLeavesItOut() throws {
@@ -112,15 +112,13 @@ struct RelationshipsTests {
         try context.save()
         let fetched: Shelf = try #require(try context.database.fetch(Shelf.self, id: "s1"))
         #expect(fetched.books.isEmpty && fetched.$books.isEmpty, "A model never holds the values.")
-        #expect(fetched.$books.references.ids.isEmpty && fetched.$books.references.read == nil, "Nor their ids: no reference was read.")
         let again: Shelf = try #require(try context.database.fetch(Shelf.self, id: "s1"))
         #expect(fetched.$books == again.$books, "Equal by address: the same shelf's books in the same zone.")
         #expect(fetched.$books != Shelf(id: "s1").$books, "One made in code has no zone yet.")
         #expect(fetched.$books.deleteRule == .cascade)
         #expect(try context.fetch(fetched.$books).map(\.id) == ["b1"], "The context reads them.")
         let inContext: Shelf = try #require(try context.fetch(Shelf.self, id: "s1"))
-        #expect(inContext.$books.references.ids.isEmpty && inContext.$books.references.read == nil)
-        #expect(try JSONSchema(for: Shelf.self).readsReferences == false)
+        #expect(inContext.$books == fetched.$books, "A context's fetch carries the same address.")
     }
 
     @Test func manyToManyReadsFromEitherSide() throws {
@@ -456,7 +454,7 @@ struct RelationshipsTests {
 
     /// The same attribute as the model, bare, set from the model's `$books`.
     struct ShelfBooks: View {
-        @Relationships var books: [Book]
+        @References var books: [Book]
         let seen: Seen
 
         init(shelf: Shelf, seen: Seen) {
@@ -490,7 +488,7 @@ struct RelationshipsTests {
 
     /// The same attribute as the model's one shelf, bare, set from the model's `$shelf`.
     struct BookShelf: View {
-        @Relationship var shelf: Shelf?
+        @Reference var shelf: Shelf?
         let seen: Seen
 
         init(book: Book, seen: Seen) {
@@ -529,7 +527,7 @@ struct RelationshipsTests {
 
     /// Each book as a binding, in a `ForEach` and in a `List`.
     struct EditableBooks: View {
-        @Relationships var books: [Book]
+        @References var books: [Book]
         let seen: Seen
 
         init(shelf: Shelf, seen: Seen) {

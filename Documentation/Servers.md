@@ -21,10 +21,10 @@ properties, and adds and removes references through a context:
 struct Note: Codable, Identifiable {
     var id: String
     var title: String
-    @References var tags: References<Tag>
+    @References var tags: [Tag]
 }
 
-try context.insert(tag, into: note, at: \.tags)
+try context.insert(tag, into: note, at: \.$tags)
 ```
 
 A server never sees those models. It sees **snapshots**, each one stored value as JSON with its address, in two
@@ -453,19 +453,19 @@ These types make three references:
 ```swift
 struct Folder: Codable, Identifiable {
     var id: String
-    @References(to: Note.self, deleteRule: .cascade) var notes: References<Note>
+    @References(deleteRule: .cascade) var notes: [Note]
 }
 
 struct Note: Codable, Identifiable {
     var id: String
-    @Reference(from: \Folder.notes) var folder: Reference<Folder>    // answers Folder.notes: a one-to-many relationship
-    @References var tags: References<Tag>                            // answered by Tag.notes: a many-to-many relationship
-    @References var related: References<Note>                        // answered by nothing: one-sided
+    @Reference(from: \Folder.notes) var folder: Folder?              // answers Folder.notes: a one-to-many relationship
+    @References var tags: [Tag]                                      // answered by Tag.notes: a many-to-many relationship
+    @References var related: [Note]                                  // answered by nothing: one-sided
 }
 
 struct Tag: Codable, Identifiable {
     var id: Int
-    @References(from: \Note.tags) var notes: References<Note>
+    @References(from: \Note.tags) var notes: [Note]
 }
 ```
 
@@ -506,16 +506,16 @@ snapshots:
 
 A reference snapshot stores no kind and no rule. The holders' schemas say both, and the database hands them to a server
 whose `Schema` is `JSONSchema` as `session.schemas`. A server with its own `Schema` reads them from `JSONSchema(for:)`
-in its `schema(for:)`. Each reference property appears under its name with an underscore,
-which is never a key in the JSON:
+in its `schema(for:)`. Each reference property appears under its name with `_relationship_` in front, which is never
+a key in the JSON:
 
 ```json
-"_folder":  {"type": "string", "x-reference": "Note.folder: Reference<Folder>", "x-source": "notes"},
-"_tags":    {"type": "array", "items": {"type": "integer"}, "x-reference": "Note.tags: References<Tag>"},
-"_related": {"type": "array", "items": {"type": "string"}, "x-reference": "Note.related: References<Note>"}
+"_relationship_folder":  {"x-reference": "Note.folder: Reference<Folder>", "x-source": "notes"},
+"_relationship_tags":    {"x-reference": "Note.tags: References<Tag>"},
+"_relationship_related": {"x-reference": "Note.related: References<Note>"}
 ```
 
-- **`x-reference`** is the property as Swift declares it: `Reference<T>` holds one, and `References<T>` holds many.
+- **`x-reference`** is the property and its `$` type: `Reference<T>` holds one, and `References<T>` holds many.
 - **`x-source`** is on the side with `from:`, naming the property it answers, or `"self"`.
 - **`x-delete-rule`** is on the source side when it is `cascade` or `deleteOrphans`, and absent for `nullify`.
 

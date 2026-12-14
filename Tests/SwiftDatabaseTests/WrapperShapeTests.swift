@@ -1,31 +1,50 @@
-// `Record`, `Records` and `Referenced` are SwiftUI property wrappers, so the shapes a view declares are checked in the
-// macOS job.
+// `Record`, `Records`, `References` and `Reference` live in SwiftUI views, so the shapes a view declares are checked
+// in the macOS job.
 #if canImport(SwiftUI)
 @testable import SwiftDatabase
 import SwiftUI
 import Testing
 
-/// A child view that declares its wrappers without an `init`, so the memberwise one takes each wrapper, as a view
-/// with `@Binding` takes a `Binding`.
+private struct Folder: Codable, Identifiable {
+    var id: String
+    @References var notes: [Note]
+    init(id: String) { self.id = id }
+}
+
+private struct Tag: Codable, Identifiable {
+    var id: Int
+}
+
+private struct Note: Codable, Identifiable {
+    var id: String
+    @Reference(from: \Folder.notes) var folder: Folder?
+    @References var tags: [Tag]
+    init(id: String) { self.id = id }
+}
+
+/// A child view handed `@Record` and `@Recordable` wrappers, as a view with `@Binding` is handed a `Binding`, and a
+/// note's references as the note's own `$folder` and `$tags`.
 @MainActor
 private struct NoteHeader: View {
-    typealias Note = ReferenceTests.Note
-    typealias Tag = ReferenceTests.Tag
-    typealias Folder = ReferenceTests.Folder
-
     @Record var note: Note?
     @Recordable var editable: Note?
-    @Referenced var folder: Folder?
-    @Referenced var tags: [Tag]
+    @Reference var folder: Folder?
+    @References var tags: [Tag]
+
+    init(note: Record<Note>, editable: Recordable<Note>, from value: Note) {
+        _note = note
+        _editable = editable
+        _folder = value.$folder
+        _tags = value.$tags
+    }
 
     var body: some View {
         List {
             ForEach($tags) { $tag in Text("\(tag.id)") }
-                .onDelete { try? $tags.remove(atOffsets: $0) }
         }
         .onAppear {
-            $tags.append(Tag(id: 9))
-            $folder.wrappedValue = nil      // removes the reference
+            _ = $tags.insert(Tag(id: 9))
+            _ = $folder.remove()            // removes the reference
             $note.wrappedValue = nil        // changes nothing
             if let copy = editable { editable = copy }   // drafts the edit
             $editable.wrappedValue = nil    // deletes it
@@ -38,8 +57,6 @@ private struct NoteHeader: View {
 
 @MainActor
 private struct NoteList: View {
-    typealias Note = ReferenceTests.Note
-
     @Records(sortBy: [SortDescriptor(\.id)], batchSize: 20) var notes: [Note]
     @Record var byID: Note?
 
@@ -48,7 +65,7 @@ private struct NoteList: View {
     var body: some View {
         List {
             ForEach($notes) { $note in
-                NoteHeader(note: Record(note), editable: Recordable(note), folder: Referenced(note.folder), tags: Referenced(note.tags))
+                NoteHeader(note: Record(note), editable: Recordable(note), from: note)
             }
             .onDelete { try? $notes.delete(atOffsets: $0) }
         }

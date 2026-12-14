@@ -98,7 +98,7 @@ struct RecordsTests {
 
     @Test func aDeleteFollowsTheDeleteRules() throws {
         let context = LocalDatabase.Context(try LocalDatabase(for: [ReferenceTests.Note.self, ReferenceTests.Tag.self, Folder.self], file: nil))
-        try context.insert(ReferenceTests.Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
+        try context.insert(ReferenceTests.Note(id: "n1"), into: Folder(id: "f1"), at: \.$notes)
         try context.save()
         let folders = Records<Folder>.Collection(where: nil, sortBy: [], batchSize: nil, zone: nil, batches: 1, context: context,
                                                  last: LastRead(), key: "folders", observingValues: false) { _ in }

@@ -287,10 +287,10 @@ struct SessionReferenceTests {
     @Test func aServerFindsEveryReferenceOfAValue() throws {
         let database = try LocalDatabase(for: [Note.self, Tag.self, Folder.self], file: nil)
         let context = LocalDatabase.Context(database)
-        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
-        try context.insert(Tag(id: 2), into: Note(id: "n1"), at: \.tags)
-        try context.insert(Tag(id: 3), into: Note(id: "n2"), at: \.tags)
-        try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
+        try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.$tags)
+        try context.insert(Tag(id: 2), into: Note(id: "n1"), at: \.$tags)
+        try context.insert(Tag(id: 3), into: Note(id: "n2"), at: \.$tags)
+        try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.$notes)
         try context.save()
         let note: String = JSONRepresentation.string("n1").text
         let references = try LocalDatabase.Session(database: database).fetch(

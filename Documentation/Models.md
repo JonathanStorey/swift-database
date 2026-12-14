@@ -37,7 +37,7 @@ A struct is a value, and values make the hard parts of a database app simple:
 
 The trade is that a copy never updates itself. A value read from the database is the value as it was when it was
 read. To see changes made elsewhere, read it again: with `context.fetch` or `context.refresh(_:)` in code, or with
-`@Records`, `@Referenced` or a `Binding` from `ForEach($notes)` in a view, which read again on their own. A child view
+`@Records`, `@References` or a `Binding` from `ForEach($notes)` in a view, which read again on their own. A child view
 given `let note: Note` shows that copy until its parent hands it a new one.
 
 ## Declare a type
@@ -267,7 +267,7 @@ synced, and the database makes or drops the index as it opens. Each index makes 
 slower, so index what a large list filters or sorts by, not everything.
 
 References need no index of yours. The database's reference rows declare both their ends `@Indexed`, like any other
-type, so `$0.tags.contains { $0.id == tag }` and `$0.folder.id == folder` read every value that holds that tag or
+type, so `$0.$tags.contains { $0.id == tag }` and `$0.$folder.id == folder` read every value that holds that tag or
 folder at once.
 
 > [!IMPORTANT]
@@ -276,27 +276,28 @@ folder at once.
 
 ## Relate values
 
-`@Reference` points at one value, and `@References` at a list of them:
+`@Reference` points at one value, and `@References` at a list of them. The property is declared with its target's own
+type, `Folder?` or `[Tag]`, exactly as a view reads it:
 
 ```swift
 struct Folder: Codable, Identifiable {
     var id: UUID = UUID()
     var name: String = ""
-    @References(to: Note.self, deleteRule: .cascade) var notes: References<Note>
+    @References(deleteRule: .cascade) var notes: [Note]
 }
 
 struct Note: Codable, Identifiable {
     var id: UUID = UUID()
     var title: String = ""
-    @Reference(from: \Folder.notes) var folder: Reference<Folder>          // answers Folder.notes
-    @References(deleteRule: .deleteOrphans) var tags: References<Tag>       // answered by Tag.notes
-    @References var related: References<Note>                               // answered by nothing
+    @Reference(from: \Folder.notes) var folder: Folder?            // answers Folder.notes
+    @References(deleteRule: .deleteOrphans) var tags: [Tag]       // answered by Tag.notes
+    @References var related: [Note]                               // answered by nothing
 }
 
 struct Tag: Codable, Identifiable {
     var id: String
     var name: String
-    @References(from: \Note.tags) var notes: References<Note>
+    @References(from: \Note.tags) var notes: [Note]
 }
 ```
 
@@ -311,16 +312,21 @@ and the two shapes decide its kind:
 | `@References` | `@References(from:)` | many-to-many | notes and tags |
 | `@References` on a type pointing at itself | `from: \Contact.self` | the property answers itself | friends |
 
-The macros keep each property in `private` storage with a default, so the property is read-only and a new value starts
-with no references. That private storage makes Swift's memberwise initializer `fileprivate`, usable only in the type's
-own file, so a type with references writes its own `init`, leaving them out:
+Each property has a `$` twin, `note.$folder` of type `Reference<Folder>` and `note.$tags` of type `References<Tag>`,
+that says where the references are: which property of which value, in which zone. That is all a model holds. In a
+model, `note.folder` is always `nil` and `note.tags` always empty, fetched or not, since a reference is a stored row of
+its own and never part of the value. A context, a view or a key path reads the targets.
+
+The macros keep each property in `private` storage with a default, so a new value starts with no references. That
+private storage makes Swift's memberwise initializer `fileprivate`, usable only in the type's own file, so a type with
+references writes its own `init`, leaving them out:
 
 ```swift
 struct Note: Codable, Identifiable {
     var id: UUID
     var title: String
-    @Reference(from: \Folder.notes) var folder: Reference<Folder>
-    @References var tags: References<Tag>
+    @Reference(from: \Folder.notes) var folder: Folder?
+    @References var tags: [Tag]
 
     init(id: UUID = UUID(), title: String = "") {
         self.id = id
@@ -331,41 +337,37 @@ struct Note: Codable, Identifiable {
 
 ### Read references
 
-A fetched value carries its references as they were saved when it was read, in the order they were added:
+A context reads a property's targets through its `$` twin, live, with its drafts, in the order they were added:
 
 ```swift
-note.folder.id                          // Folder.ID?, nil when the note is in no folder
-note.folder.isEmpty                     // true when it is in none
-note.tags.count                         // how many tags it has
-note.tags.contains { $0.id == tagID }   // whether it has this one
+let folder: Folder? = try context.fetch(note.$folder)
+let tags: [Tag] = try context.fetch(note.$tags)
+let books: [Book] = try context.fetch(\Author.$books, of: authorID)     // without fetching the author
 ```
 
-`References` is a collection of `Reference` values, one for each target, and each holds the target's `id`. To read the
-targets themselves, a context fetches them, live, with its drafts:
+The database reads saved references the same way, by key path: `try database.fetch(\Note.$tags, of: noteID)`.
+
+In a view, the same attribute reads them and refreshes as they change, as
+[Show a value's references](SwiftUI.md#show-a-values-references) describes.
+
+A query tests references through the `$` twin too, in SQLite, without reading any value's targets:
 
 ```swift
-let folder: Folder? = try context.fetch(note.folder)
-let tags: [Tag] = try context.fetch(note.tags)
+#Predicate<Note> { $0.$tags.contains { $0.id == tagID } }      // holds this tag
+#Predicate<Note> { $0.$tags.contains { $0.name == "Rock" } }   // holds a tag named Rock
+#Predicate<Note> { $0.$tags.isEmpty }                         // or .count, .allSatisfy, .contains(tag)
+#Predicate<Note> { $0.$folder.id == folderID }                // in this folder, or == nil for none
 ```
-
-In a view, `@Referenced` reads them and refreshes as they change, as [Show a value's references](SwiftUI.md#show-a-values-references)
-describes.
-
-> [!NOTE]
-> `nil` is the empty `Reference`, so `note.folder == nil` asks whether the note is in no folder. Two places keep their
-> own `nil`. Through optional chaining, `context.fetch(Note.self, id: id)?.folder == nil` asks whether the note is
-> missing, so write `?.folder.isEmpty == true`. In a `#Predicate`, whose `nil` is always an `Optional`, write
-> `$0.folder.isEmpty` or `$0.folder.id == nil`.
 
 ### Change references
 
-A reference property is read-only, because each reference is a stored value of its own. A context, a
-`@Referenced` property or a batch adds and removes them, from either side:
+A context, a view's `$` twin or a batch adds and removes references, from either side:
 
 ```swift
-try context.insert(note, into: folder, at: \.notes)   // or: try context.insert(folder, into: note, at: \.folder)
-try context.insert(tag, into: note, at: \.tags)        // inserts the tag too, if it is new
-try context.remove(tag, from: note, at: \.tags)        // both values stay
+try context.insert(note, into: folder, at: \.$notes)   // or: try context.insert(folder, into: note, at: \.$folder)
+try context.insert(tag, into: note, at: \.$tags)        // inserts the tag too, if it is new
+try context.remove(tag, from: note, at: \.$tags)        // both values stay
+try note.$tags.insert(tag, using: context)             // the same, through the note's own property
 ```
 
 Each change keeps the relationship's kind. Putting a note in a folder takes it out of its old one, since a note holds

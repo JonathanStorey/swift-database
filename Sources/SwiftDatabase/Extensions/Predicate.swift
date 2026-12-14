@@ -17,8 +17,8 @@ import Versioning
 /// - a stored list's `contains(_:)`, `contains(where:)` and `allSatisfy(_:)`, and a constant list's `contains(_:)`.
 /// - `String`'s `contains(_:)`, `starts(with:)` and `localizedStandardContains(_:)`, through SQL functions that call
 ///   them, as `Connection.configure()` registers them.
-/// - a `@Reference`'s `id` compared with an id or `nil`, and its `isEmpty`, and a `@References` list's `contains(_:)`,
-///   `contains(where:)` and `allSatisfy(_:)` on its ids, `count` and `isEmpty`.
+/// - a `@Reference`'s `$folder.id` compared with an id or `nil`, and a `@References` list's `$tags.contains(_:)` by id,
+///   `contains(where:)` and `allSatisfy(_:)` on its values, read from their own rows, and its `count` and `isEmpty`.
 ///
 /// Anything else throws `DatabaseError.unsupportedPredicate` naming it, such as a computed property or a method.
 struct PredicateSQL {
@@ -131,23 +131,10 @@ extension PredicateSQL {
         return (scope, JSONRepresentation.Path(path.dropFirst(scope.prefix.count)))
     }
 
-    /// The relationship `read` names, a `@Relationships`, `@Relationship`, `@Reference` or `@References` property of the
-    /// value itself, or `nil` when it reads any other value.
-    fileprivate mutating func relationship(_ read: Read) throws(DatabaseError) -> (type: String, name: String, element: JSONSchema?)? {
-        if let (reference, _) = try relatedValues(read) { return reference }
-        let (scope, path) = try stored(read)
-        guard let first = path.first, let reference = scope.schema?.reference(at: [first]) else { return nil }
-        // Every relationship test finds holders by the input's own row, which a related value's test is not.
-        if let target = scope.target { throw unsupported(because: "reads the relationship \(target).\(reference.name) of a related value") }
-        properties.insert(reference.name)
-        guard path.count == 1 else { throw unsupported(because: "reads past the id of the relationship \(reference.type).\(reference.name)") }
-        return reference
-    }
-
     /// The SQL value of the stored value `read`, with a key `fetch` fills when it is missing read as `fetch` fills it.
     fileprivate mutating func sql(of read: Read) throws(DatabaseError) -> String {
-        if let reference = try relationship(read) {
-            throw unsupported(because: "reads the relationship \(reference.type).\(reference.name) other than by comparing or testing its ids, or counting them")
+        if let reference = try relatedValues(read)?.reference {
+            throw unsupported(because: "reads the relationship \(reference.type).\(reference.name) other than by comparing its id, testing its values, or counting them")
         }
         let (scope, path) = try stored(read)
         guard let value: String = path.sql(on: scope.document, schema: scope.schema) else { throw unsupported(because: "reads a key holding \"") }
@@ -180,7 +167,7 @@ extension PredicateSQL {
     /// relationship by its target's id, and anything else by its JSON.
     fileprivate mutating func equality(_ lhs: Any, _ rhs: Any, of type: Any.Type, isEqual: Bool) throws(DatabaseError) -> String {
         for (side, other) in [(lhs, rhs), (rhs, lhs)] {
-            guard let read = read(side), let reference = try relationship(read) else { continue }
+            guard let read = read(side), let reference = try relatedValues(read)?.reference else { continue }
             if let id: JSONRepresentation = (other as? any SQLConstant)?.json, id != .null, let holds = condition(holding: reference, to: id) {
                 return isEqual ? holds : "(NOT \(holds))"
             }
@@ -205,7 +192,7 @@ extension PredicateSQL {
     /// each value tested. That end is the one the pairing puts across from the holder, or either end of a property
     /// that is its own other side. The holder's end is checked too, since a one-sided reference's target, such as
     /// `{"id":"3","type":"Tag"}`, is the same from every property that refers to it.
-    fileprivate mutating func condition(holding reference: (type: String, name: String, element: JSONSchema?), to id: JSONRepresentation) -> String? {
+    fileprivate mutating func condition(holding reference: (type: String, name: String), to id: JSONRepresentation) -> String? {
         guard let pairing: Relationship.Pairing = relationships["\(reference.type).\(reference.name)"] else { return nil }
         let isOneProperty: Bool = pairing.target == reference.type && pairing.inverse == reference.name
         let ends: [(near: String, far: String)] = isOneProperty ? [("source", "target"), ("target", "source")]
@@ -237,8 +224,8 @@ extension PredicateSQL {
     fileprivate mutating func elements(
         of sequence: Any, _ list: Any.Type, as variable: PredicateExpressions.VariableID, meet test: Any, all: Bool
     ) throws(DatabaseError) -> String {
-        // `@Relationships` values, read from their own rows, before anything reads a placeholder's first element, which
-        // a model's always empty `Relationships` has none of.
+        // `@References` values, read from their own rows, before anything reads a placeholder's first element, which
+        // a model's always empty `References` has none of.
         if let read = read(sequence), let (reference, related) = try relatedValues(read) {
             return try targets(of: reference, holding: related, as: variable, meet: test, all: all)
         }
@@ -252,26 +239,6 @@ extension PredicateSQL {
         let prefix: JSONRepresentation.Path = scope.prefix + path + [.index(0)]
         let parent: (AnyKeyPath) -> JSONRepresentation.Path? = scope.path
         let elementPath: (AnyKeyPath) -> JSONRepresentation.Path? = { first.appending(path: $0).flatMap(parent) }
-        if let reference = try relationship(read) {
-            // `contains { $0.id == id }`, which reads every holder at once. The element's scope is known here, but
-            // where its id is is not until each end of the reference reads it.
-            scopes[variable] = Scope(path: elementPath, prefix: prefix, document: "", schema: reference.element, target: scope.target)
-            if !all, let equal = test as? any SQLEquality {
-                let sides: [(Any, Any)] = [(equal.lhs, equal.rhs), (equal.rhs, equal.lhs)]
-                for (side, other) in sides {
-                    guard let element = self.read(side), element.variable == variable, elementPath(element.keyPath) == prefix,
-                          let id: JSONRepresentation = (other as? any SQLConstant)?.json, id != .null,
-                          let holds = condition(holding: reference, to: id) else { continue }
-                    return holds
-                }
-            }
-            guard let rows = try Relationship.references(through: reference, where: { (otherID) throws(DatabaseError) in
-                scopes[variable] = Scope(path: elementPath, prefix: prefix, document: otherID, schema: reference.element, target: scope.target)
-                let met: String = try condition(of: test)
-                return all ? "(NOT \(met))" : met
-            }) else { throw unsupported(because: "tests the relationship \(reference.type).\(reference.name)") }
-            return all ? "(NOT \(rows.exists))" : rows.exists
-        }
         let elements: String = try sql(of: read)
         let alias: String = "e\(depth)"
         depth += 1
@@ -294,12 +261,12 @@ extension PredicateSQL {
     /// relationships. Every holder is found at once, as a test for one id finds them: the values meeting the test, then
     /// the references to them from the other end, which its index finds by id. `allSatisfy` holds where no value fails
     /// the test, so it holds with no values at all, as in Swift. A reference to a value that is not there, as
-    /// `Relationships` leaves out, neither meets nor fails it.
+    /// `References` leaves out, neither meets nor fails it.
     ///
     /// A test of the id alone, `contains { $0.id == id }`, reads no value: it holds where a reference to `id` does, as
     /// `contains(_:)` finds one.
     fileprivate mutating func targets(
-        of reference: (type: String, name: String, element: JSONSchema?), holding related: any RelatedValues.Type,
+        of reference: (type: String, name: String), holding related: any RelatedValues.Type,
         as variable: PredicateExpressions.VariableID, meet test: Any, all: Bool
     ) throws(DatabaseError) -> String {
         guard let pairing: Relationship.Pairing = relationships["\(reference.type).\(reference.name)"] else {
@@ -434,15 +401,15 @@ private protocol SQLConjunction {
     var rhs: RHS { get }
 }
 
-/// A `@Relationships` or `@Relationship` handle, which holds no ids: a predicate finds its property by its key path,
+/// A `@References` or `@Reference` handle, which holds no ids: a predicate finds its property by its key path,
 /// and tests its values, of the type `target`, through their references.
 private protocol RelatedValues {
     /// The type of the values it holds.
     static var target: any Decodable.Type { get }
     /// The key path to a value's id, which `contains { $0.id == id }` reads.
     static var targetID: AnyKeyPath { get }
-    /// The key path to the id of the value a `@Relationship` holds, which `$0.$folder.id == id` reads, or `nil` for
-    /// `@Relationships`.
+    /// The key path to the id of the value a `@Reference` holds, which `$0.$folder.id == id` reads, or `nil` for
+    /// `@References`.
     static var heldID: AnyKeyPath? { get }
     /// The type and name of the property `keyPath`, from any value to a handle of this type, reads, as
     /// `relationshipEnd()` finds them, or `nil` for a key path from a type with no placeholder.
@@ -463,26 +430,26 @@ extension RelatedValues where Self: RelationshipHandle, Target: Decodable {
     }
 }
 
-extension Relationships: RelatedValues {
+extension References: RelatedValues {
     static var heldID: AnyKeyPath? { nil }
 }
 
-extension Related: RelatedValues {
+extension Reference: RelatedValues {
     static var heldID: AnyKeyPath? { \Self.id }
 }
 
 extension PredicateSQL {
-    /// The `@Relationships` or `@Relationship` property `read` names, by its key path, with the type of its handle, or
+    /// The `@References` or `@Reference` property `read` names, by its key path, with the type of its handle, or
     /// `nil` when `read` is no such property.
     ///
     /// - Throws: `.unsupportedPredicate` for one of a related value, whose test cannot find holders by the input's row,
     ///   and for one nothing pairs.
-    fileprivate mutating func relatedValues(_ read: Read) throws(DatabaseError) -> (reference: (type: String, name: String, element: JSONSchema?), related: any RelatedValues.Type)? {
+    fileprivate mutating func relatedValues(_ read: Read) throws(DatabaseError) -> (reference: (type: String, name: String), related: any RelatedValues.Type)? {
         guard let related = type(of: read.keyPath).valueType as? any RelatedValues.Type, let end = related.end(of: read.keyPath) else { return nil }
         if let target = scopes[read.variable]?.target { throw unsupported(because: "reads the relationship \(target).\(end.path) of a related value") }
         guard relationships["\(end.type).\(end.path)"] != nil else { throw unsupported(because: "reads \(end.type).\(end.path), which nothing pairs") }
         properties.insert(end.path)
-        return ((end.type, end.path, nil), related)
+        return ((end.type, end.path), related)
     }
 }
 
@@ -501,7 +468,7 @@ private protocol SQLConstant {
 }
 
 /// A type whose `count` and `isEmpty` SQLite reads: text by its characters, a stored list or set by its JSON array, and
-/// a relationship by its references. A `@Reference` has only `isEmpty`.
+/// a `@References` property by its references.
 private protocol Counted {
     static var countKeyPath: AnyKeyPath? { get }
     static var isEmptyKeyPath: AnyKeyPath { get }
@@ -527,15 +494,6 @@ extension References: Counted {
     fileprivate static var isEmptyKeyPath: AnyKeyPath { \Self.isEmpty }
 }
 
-extension Relationships: Counted {
-    fileprivate static var countKeyPath: AnyKeyPath? { \Self.count }
-    fileprivate static var isEmptyKeyPath: AnyKeyPath { \Self.isEmpty }
-}
-
-extension Reference: Counted {
-    fileprivate static var countKeyPath: AnyKeyPath? { nil }
-    fileprivate static var isEmptyKeyPath: AnyKeyPath { \Self.isEmpty }
-}
 
 /// A collection whose JSON lists its elements in no set order, so two equal ones can differ as text.
 private protocol UnorderedCollection {}
@@ -595,7 +553,7 @@ extension PredicateExpressions.KeyPath: SQLExpression {
         }
         let isEmpty: Bool = keyPath as AnyKeyPath == counted.isEmptyKeyPath
         guard let root = query.read(root) else { throw query.unsupported(because: "counts a \(Root.Output.self) that is not stored") }
-        if let reference = try query.relationship(root) {
+        if let reference = try query.relatedValues(root)?.reference {
             // A condition of `1` always has SQL.
             let rows = Relationship.references(through: reference, where: { _ in "1" })!
             return isEmpty ? "(NOT \(rows.exists))" : rows.count
@@ -781,7 +739,7 @@ extension PredicateExpressions.SequenceContains: SQLExpression {
             return "(\(isNil)COALESCE(\(value)\(collation) IN (SELECT value FROM json_each(\(try query.bind(.array(constants))))), 0))"
         }
         guard let list = query.read(sequence) else { throw query.unsupported(because: "looks in a \(LHS.Output.self) that is neither stored nor constant") }
-        // `@Relationships` holds the values themselves, which `contains(_:)` finds by id alone, as the database tells
+        // `@References` holds the values themselves, which `contains(_:)` finds by id alone, as the database tells
         // values apart, not by every property, which an unsaved edit could change.
         if let (reference, _) = try query.relatedValues(list) {
             guard let id: JSONRepresentation = (element as? any SQLConstant)?.json?["id"], id != .null,
@@ -789,16 +747,6 @@ extension PredicateExpressions.SequenceContains: SQLExpression {
                 throw query.unsupported(because: "looks in \(reference.type).\(reference.name) for a value that is not a constant with an id")
             }
             return holds
-        }
-        // A relationship's elements are its targets' ids, held by its references.
-        if let reference = try query.relationship(list) {
-            if let id: JSONRepresentation = (element as? any SQLConstant)?.json, id != .null, let holds = query.condition(holding: reference, to: id) {
-                return holds
-            }
-            guard let rows = try Relationship.references(through: reference, where: { (otherID) throws(DatabaseError) in
-                "\(otherID) IS \(try query.sql(element))"
-            }) else { throw query.unsupported(because: "looks in the relationship \(reference.type).\(reference.name)") }
-            return rows.exists
         }
         let elements: String = try query.sql(of: list)
         let alias: String = "e\(query.depth)"

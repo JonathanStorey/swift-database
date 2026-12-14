@@ -44,15 +44,15 @@ struct ContextUndoTests {
     @Test func oneUndoTakesBackAWholeCascade() throws {
         let context = try context(for: [Note.self, Tag.self, Folder.self])
         try step(context) {
-            try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.notes)
-            try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+            try context.insert(Note(id: "n1"), into: Folder(id: "f1"), at: \.$notes)
+            try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.$tags)
         }
         try context.save()
         try step(context) { try context.delete(Folder.self, id: "f1") }
         #expect(try context.fetch(Note.self, id: "n1") == nil)
         context.undoManager?.undo()
-        #expect(try context.fetch(Note.self, id: "n1")?.folder.id == "f1")
-        #expect(try context.fetch(Note.self, id: "n1").map { $0.tags.ids } == [1])
+        #expect(try context.fetch(\Note.$folder, of: "n1")?.id == "f1")
+        #expect(try context.fetch(\Note.$tags, of: "n1").map(\.id) == [1])
         #expect(!context.hasChanges, "Back as it was saved.")
     }
 
@@ -60,13 +60,13 @@ struct ContextUndoTests {
         let context = try context(for: [Note.self, Tag.self, Folder.self])
         try step(context) {
             context.insert(Note(id: "n1"), in: "work")
-            try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.tags)
+            try context.insert(Tag(id: 1), into: Note(id: "n1"), at: \.$tags)
         }
         try context.save()
         try step(context) { try context.delete(zone: "work") }
         #expect(try context.fetch(Note.self, in: "work").isEmpty)
         context.undoManager?.undo()
-        #expect(try context.fetch(Note.self, id: "n1", in: "work").map { $0.tags.ids } == [1])
+        #expect(try context.fetch(\Note.$tags, of: "n1", in: "work").map(\.id) == [1])
         #expect(!context.hasChanges)
     }
 

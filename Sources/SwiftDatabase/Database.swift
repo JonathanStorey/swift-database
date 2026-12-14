@@ -336,7 +336,7 @@ extension Database {
     }
 
     /// Reports a mistake in the app's code, as `warn(_:)` does, where no database is at hand, such as a
-    /// `Relationships` without a context.
+    /// `References` without a context.
     static func warn(_ text: String) {
         #if DEBUG && canImport(os) && canImport(MachO)
         os_log(.fault, dso: runtimeIssueImage, log: runtimeIssues, "%@", text)

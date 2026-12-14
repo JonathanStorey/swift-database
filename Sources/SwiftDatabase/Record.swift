@@ -2,23 +2,6 @@
 public import SwiftUI
 #endif
 
-extension RecordsContext {
-    /// Changes what a `@Record` property, or a `@Referenced` one reading a ``Reference``, shows from `current` to
-    /// `target`, in `zone`: an edit of the same value drafts it, and another value is drafted as it is, which a value
-    /// already saved unchanged is not, and points `reference` at it. `nil` removes `reference`, and without one changes
-    /// nothing, since a record never deletes the value it shows.
-    func replace<T: Codable & Identifiable>(_ current: T?, with target: T?, through reference: Reference<T>?, zone: Zone?) throws(DatabaseError)
-    where T.ID: Codable & Sendable {
-        if let target, target.id == current?.id {
-            try insert(target, zone: zone)
-        } else if let reference {
-            try apply(target.difference(from: current) { $0.id == $1.id }, to: reference.references)
-        } else if let target {
-            try insert(target, zone: zone)
-        }
-    }
-}
-
 #if canImport(SwiftUI)
 /// One value as a view shows and edits it, drafts included, found by its id, as `@Records` finds a query's.
 ///
@@ -36,7 +19,7 @@ extension RecordsContext {
 /// Setting an edit of the same value drafts it. Setting a value with another id drafts it as it is, which a value
 /// already saved unchanged is not, and the property follows the new id. Setting `nil` changes nothing, since a record
 /// never deletes the value it shows: delete it with the context, as `Context.delete(_:in:)` does. A value a reference
-/// points at is `@Referenced`'s, whose `nil` removes the reference.
+/// points at is `@Reference`'s, whose `nil` removes the reference.
 ///
 /// The value is in the zone `in:` names, else the one the nearest `databaseZone(_:)` set, else `Zone.default`, and it
 /// shows once it is inserted, by this view or anywhere else. Without a `database` modifier there is no value and changes
@@ -70,7 +53,8 @@ public struct Record<Value: Codable & Identifiable>: DynamicProperty where Value
         }, set: { @MainActor (target: Value?) in
             let current: Value? = observed.values.first
             do throws(DatabaseError) {
-                try context?.replace(current, with: target, through: nil, zone: zone)
+                // An edit of the same value, or another value as it is, which a value already saved unchanged is not.
+                if let target { try context?.insert(target, zone: zone) }
                 if let target, target.id != current?.id { moved.wrappedValue = (id, target.id) }
             } catch {
                 context?.log(error, "@Record could not set \(Value.self)")

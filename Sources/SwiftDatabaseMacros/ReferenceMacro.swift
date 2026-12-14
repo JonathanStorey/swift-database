@@ -4,86 +4,82 @@ public import SwiftSyntax
 import SwiftSyntaxBuilder
 public import SwiftSyntaxMacros
 
-/// `@Reference` and `@References`: turn `var folder: Reference<Folder>` or `var tags: References<Tag>` into a
-/// read-only property backed by a private stored `_tags`, whose type carries the reference so it survives decoding and
-/// reaches the schema.
+/// `@References`: turns `var notes: [Note]` into a property reading its storage, the same in a model and in a view,
+/// with `$notes` reaching the values. See References.md beside `References.swift`.
 ///
 /// ```swift
-/// @References(to: Note.self, deleteRule: .cascade) var notes: References<Note>
+/// @References(deleteRule: .cascade) var notes: [Note]
 ///
 /// // inside `struct Folder`, expands to
-/// var notes: References<Note> { get { _notes.references(of: self) } }
-/// private var _notes = _RelationshipStorage<_Relationship_notes>()
+/// var notes: [Note] { get { _notes.wrappedValue } }
+/// private var _notes = References<Note>()
+/// private var _relationship_notes = _RelationshipStorage<_Relationship_notes>()
 /// private enum _Relationship_notes: _RelationshipDescription {
 ///     typealias Holder = Folder
 ///     typealias Target = Note
 ///     static var name: String { "notes" }
-///     static var isMany: Bool { true }
+///     static var isMany: Bool { \(raw: isMany) }
 ///     static var deleteRule: Relationship.DeleteRule { .cascade }
 ///     static var source: String? { nil }
 /// }
+/// var $notes: References<Note> { _notes.held(by: self, from: _relationship_notes) }
 /// ```
 ///
-/// `to` must be the type in the property's `Reference`, and `deleteRule` is written as `.nullify`, `.cascade` or
-/// `.deleteOrphans`. `from` is a key path to a property of that type, such as `\Folder.notes`, or `\Contact.self` for a
-/// property that is its own other side. `@Reference` holds one and `@References` many.
-public struct ReferenceMacro {}
+/// `_notes` is what a view sets, `_notes = folder.$notes`, and what it reads live. `_relationship_notes` is what
+/// a model decodes its address into, and whose type carries the description into the holder's schema, so the database
+/// knows the property before it has any value. `$notes` picks one by the holder's type: a model's is stamped with its
+/// address and the description, and a view's is the storage as it was handed.
+public struct ReferencesMacro {}
 
-extension ReferenceMacro: AccessorMacro {
+extension ReferencesMacro: AccessorMacro {
     public static func expansion(
         of node: AttributeSyntax,
         providingAccessorsOf declaration: some DeclSyntaxProtocol,
         in context: some MacroExpansionContext
     ) throws -> [AccessorDeclSyntax] {
-        // The peer expansion reports a property that does not fit, once, with its Fix-Its.
-        guard let property: (name: String, target: String, isMany: Bool) = try? declaration.relationshipProperty(node) else {
-            return []
-        }
-        // Either carries its holder, so it reads and changes on its own.
-        return [property.isMany ? "get { _\(raw: property.name).references(of: self) }" : "get { _\(raw: property.name).reference(of: self) }"]
+        // The peer expansion reports a property that does not fit.
+        guard let property: (name: String, target: String) = try? declaration.relationshipProperty(isMany: true) else { return [] }
+        return ["get { _\(raw: property.name).wrappedValue }"]
     }
 }
 
-extension ReferenceMacro: PeerMacro {
+extension ReferencesMacro: PeerMacro {
     public static func expansion(
         of node: AttributeSyntax,
         providingPeersOf declaration: some DeclSyntaxProtocol,
         in context: some MacroExpansionContext
     ) throws -> [DeclSyntax] {
-        // The attribute as written, such as "@References", even when qualified as `@SwiftDatabase.References`.
-        let attribute: String = "@" + (node.attributeName.trimmedDescription.split(separator: ".").last ?? "")
-        let property: (name: String, target: String, isMany: Bool) = try declaration.relationshipProperty(node)
-        let marker: String = "_Relationship_" + property.name
-        if attribute == "@Reference" && property.isMany {
-            throw MacroExpansionErrorMessage("@Reference holds one value, as Reference<\(property.target)>. Use @References for many.")
-        }
-        if attribute == "@References" && !property.isMany {
-            throw MacroExpansionErrorMessage("@References holds many values, as References<\(property.target)>. Use @Reference for one.")
-        }
+        try peers(of: node, providingPeersOf: declaration, in: context, isMany: true)
+    }
 
-        // The arguments as written: an optional `to: Note.self` and `deleteRule: .cascade`, or `from:` with a key path
-        // to a property of the target, such as `\Folder.notes`, or `\Contact.self`.
+    /// The storage, marker, description and `$` property of a `@References` property, for `isMany`, or of a
+    /// `@Reference` property, which differ only in their shape, their storage type and `isMany`.
+    static func peers(
+        of node: AttributeSyntax, providingPeersOf declaration: some DeclSyntaxProtocol, in context: some MacroExpansionContext, isMany: Bool
+    ) throws -> [DeclSyntax] {
+        let attribute: String = isMany ? "@References" : "@Reference"
+        let possessive: String = isMany ? "@References'" : "@Reference's"
+        let storage: String = isMany ? "References" : "Reference"
+        let property: (name: String, target: String) = try declaration.relationshipProperty(isMany: isMany)
+        let marker: String = "_Relationship_" + property.name
+
+        // The arguments as written: `deleteRule: .cascade`, or `from:` with a key path to a property of the target,
+        // such as `\Folder.notes`, or `\Contact.self`.
         var deleteRule: String = "nullify"
         var source: String?
-        let arguments: LabeledExprListSyntax = node.arguments?.as(LabeledExprListSyntax.self) ?? []
-        for argument in arguments {
+        for argument in node.arguments?.as(LabeledExprListSyntax.self) ?? [] {
             switch argument.label?.text {
-            case "to":
-                guard let type = argument.expression.as(MemberAccessExprSyntax.self), type.declName.baseName.text == "self",
-                      type.base?.trimmedDescription == property.target else {
-                    throw MacroExpansionErrorMessage("\(attribute) points at \(property.target), so its to: is \(property.target).self.")
-                }
             case "deleteRule":
                 guard let rule = argument.expression.as(MemberAccessExprSyntax.self)?.declName.baseName.text,
                       ["nullify", "cascade", "deleteOrphans"].contains(rule) else {
-                    throw MacroExpansionErrorMessage("\(attribute)'s deleteRule is .nullify, .cascade or .deleteOrphans.")
+                    throw MacroExpansionErrorMessage("\(possessive) deleteRule is .nullify, .cascade or .deleteOrphans.")
                 }
                 deleteRule = rule
             case "from":
                 guard let path = argument.expression.as(KeyPathExprSyntax.self), path.root?.trimmedDescription == property.target,
                       path.components.count == 1,
                       let name = path.components.first?.component.as(KeyPathPropertyComponentSyntax.self)?.declName.baseName.text else {
-                    throw MacroExpansionErrorMessage("\(attribute)'s from: is a key path to a property of \(property.target), such as \\\(property.target).items, or \\\(property.target).self for its own other side.")
+                    throw MacroExpansionErrorMessage("\(possessive) from: is a key path to a property of \(property.target), such as \\\(property.target).items, or \\\(property.target).self for its own other side.")
                 }
                 source = name
             default:
@@ -99,16 +95,27 @@ extension ReferenceMacro: PeerMacro {
             throw MacroExpansionErrorMessage("\(attribute) must be on a property of a struct, class or actor.")
         }
 
+        // `$notes` is as visible as the property, so whoever reads `notes` can hand its relationships to a view.
+        let access: String = declaration.as(VariableDeclSyntax.self)?.modifiers
+            .filter { ["public", "package", "internal", "fileprivate", "private"].contains($0.name.text) && $0.detail == nil }
+            .map { $0.name.text + " " }.joined() ?? ""
+
         return [
-            "private var _\(raw: property.name) = _RelationshipStorage<\(raw: marker)>()",
+            "private var _\(raw: property.name) = \(raw: storage)<\(raw: property.target)>()",
+            "private var _relationship_\(raw: property.name) = _RelationshipStorage<\(raw: marker)>()",
             """
             private enum \(raw: marker): _RelationshipDescription {
                 typealias Holder = \(raw: holder)
                 typealias Target = \(raw: property.target)
                 static var name: String { "\(raw: property.name)" }
-                static var isMany: Bool { \(raw: property.isMany) }
+                static var isMany: Bool { \(raw: isMany) }
                 static var deleteRule: Relationship.DeleteRule { .\(raw: deleteRule) }
                 static var source: String? { \(raw: source.map { "\"\($0)\"" } ?? "nil") }
+            }
+            """,
+            """
+            \(raw: access)var $\(raw: property.name): \(raw: storage)<\(raw: property.target)> {
+                _\(raw: property.name).held(by: self, from: _relationship_\(raw: property.name))
             }
             """,
         ]
@@ -116,101 +123,93 @@ extension ReferenceMacro: PeerMacro {
 }
 
 private extension DeclSyntaxProtocol {
-    /// The property `attribute`, such as `@References`, is attached to: its name, its target's type as written, and
-    /// whether it holds many.
+    /// The property `@References`, for `isMany`, or `@Reference` is attached to: its name and its target's type
+    /// as written.
     ///
-    /// - Throws: Unless it is one `var` with a type of `References<Target>` or `Reference<Target>`, no initializer and
-    ///   no accessors. A missing type, or a type naming the target another way, such as `Photo?`, `[Photo]`,
-    ///   `Photo.ID?`, `Reference<Photo>?` or `[Reference<Photo>]`, is refused with a Fix-It writing the right type in its place.
-    func relationshipProperty(_ attribute: AttributeSyntax) throws -> (name: String, target: String, isMany: Bool) {
-        let macro: String = "@" + (attribute.attributeName.trimmedDescription.split(separator: ".").last ?? "")
+    /// - Throws: Unless it is one `var` of type `[Target]`, for `isMany`, or `Target?`, with no initial value or
+    ///   accessors. A type naming the target another way, such as `References<Note>`, `Note`, `Note?` or `[Note]?`, is
+    ///   refused with a Fix-It writing the right shape in its place.
+    func relationshipProperty(isMany: Bool) throws -> (name: String, target: String) {
+        let attribute: String = isMany ? "@References" : "@Reference"
+        let possessive: String = isMany ? "@References'" : "@Reference's"
         guard let variable = self.as(VariableDeclSyntax.self), variable.bindingSpecifier.tokenKind == .keyword(.var),
               variable.bindings.count == 1, let binding = variable.bindings.first,
               let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text else {
-            throw MacroExpansionErrorMessage("\(macro) must be on a single var.")
+            throw MacroExpansionErrorMessage("\(attribute) must be on a single var.")
         }
         guard binding.initializer == nil, binding.accessorBlock == nil else {
-            throw MacroExpansionErrorMessage("\(macro)'s property has no initial value or accessors: the database fills it.")
+            throw MacroExpansionErrorMessage("\(possessive) property has no initial value or accessors: the database fills it.")
+        }
+        guard let type = binding.typeAnnotation?.type else {
+            throw MacroExpansionErrorMessage("\(possessive) property needs its type, \(isMany ? "[Target]" : "Target?"), where Target is the type it points at.")
+        }
+        if isMany, let array = type.as(ArrayTypeSyntax.self) {
+            return (name, array.element.trimmedDescription)
+        }
+        if !isMany, let optional = type.as(OptionalTypeSyntax.self), !optional.wrappedType.is(ArrayTypeSyntax.self) {
+            return (name, optional.wrappedType.trimmedDescription)
         }
 
-        /// The `Target` of `Reference<Target>` or `References<Target>`, also when qualified as
-        /// `SwiftDatabase.Reference<Target>`, as written, with whether it is `References`.
-        func target(of type: TypeSyntax) -> (target: String, isMany: Bool)? {
-            let generic: GenericArgumentClauseSyntax?
-            let typeName: String
-            if let identifier = type.as(IdentifierTypeSyntax.self) {
-                (generic, typeName) = (identifier.genericArgumentClause, identifier.name.text)
-            } else if let member = type.as(MemberTypeSyntax.self) {
-                (generic, typeName) = (member.genericArgumentClause, member.name.text)
-            } else {
-                return nil
-            }
-            guard typeName == "Reference" || typeName == "References",
-                  let arguments = generic?.arguments, arguments.count == 1, let argument = arguments.first else { return nil }
-            return (argument.argument.trimmedDescription, typeName == "References")
-        }
-
-        let type: TypeSyntax? = binding.typeAnnotation?.type
-        if let type, let found = target(of: type) {
-            return (name, found.target, found.isMany)
-        }
-
-        // The type does not fit. The target is the one the arguments name, as `to: Photo.self` or
-        // `from: \Album.photos`, or else the one the type names, as `Photo`, `Photo.ID`, `Reference<Photo>` or
-        // `References<Photo>`.
-        var named: String?
-        for argument in attribute.arguments?.as(LabeledExprListSyntax.self) ?? [] {
-            switch argument.label?.text {
-            case "to":
-                if let type = argument.expression.as(MemberAccessExprSyntax.self), type.declName.baseName.text == "self" {
-                    named = type.base?.trimmedDescription
-                }
-            case "from":
-                named = argument.expression.as(KeyPathExprSyntax.self)?.root?.trimmedDescription
-            default:
-                break
-            }
-        }
-        var element: TypeSyntax? = type
-        if let wrapped = element?.as(OptionalTypeSyntax.self)?.wrappedType ?? element?.as(ImplicitlyUnwrappedOptionalTypeSyntax.self)?.wrappedType {
+        // The type does not fit: offer the right shape for the target it names, as `Note`, `Note?`, `[Note]`,
+        // `[Note]?`, `Reference<Note>` or `References<Note>`.
+        var element: TypeSyntax = type
+        if let wrapped = element.as(OptionalTypeSyntax.self)?.wrappedType ?? element.as(ImplicitlyUnwrappedOptionalTypeSyntax.self)?.wrappedType {
             element = wrapped
         }
-        if let array = element?.as(ArrayTypeSyntax.self) {
+        if let array = element.as(ArrayTypeSyntax.self) {
             element = array.element
         }
-        if let id = element?.as(MemberTypeSyntax.self), id.name.text == "ID", id.genericArgumentClause == nil {
-            element = id.baseType
+        if let generic = element.as(IdentifierTypeSyntax.self), ["Reference", "References"].contains(generic.name.text),
+           let argument = generic.genericArgumentClause?.arguments.first {
+            element = TypeSyntax(stringLiteral: argument.argument.trimmedDescription)
         }
-        let written: String? = element.map { target(of: $0)?.target ?? $0.trimmedDescription }
-        guard let target = named ?? written else {
-            let shapes: String = macro == "@Reference" ? "Reference<Target>" : "References<Target>"
-            throw MacroExpansionErrorMessage("\(macro)'s property needs its type, \(shapes), where Target is the type it points at.")
-        }
-
-        // The type to offer: the one the attribute holds.
-        let offer: String = macro == "@Reference" ? "Reference<\(target)>" : "References<\(target)>"
-        let fixIt: FixIt = {
-            let annotation = TypeAnnotationSyntax(colon: .colonToken(trailingTrivia: .space), type: TypeSyntax(stringLiteral: offer))
-            if let type {
-                return FixIt(message: MacroExpansionFixItMessage("Use \(offer)"),
-                             changes: [.replace(oldNode: Syntax(type), newNode: Syntax(annotation.type.with(\.trailingTrivia, type.trailingTrivia)))])
-            }
-            // The annotation goes between the name and whatever trivia followed it, such as a comment.
-            let typed: PatternBindingSyntax = binding
-                .with(\.pattern, binding.pattern.with(\.trailingTrivia, []))
-                .with(\.typeAnnotation, annotation.with(\.trailingTrivia, binding.pattern.trailingTrivia))
-            return FixIt(message: MacroExpansionFixItMessage("Add the type \(offer)"),
-                         changes: [.replace(oldNode: Syntax(binding), newNode: Syntax(typed))])
-        }()
-        let message: String = type.map { "\(macro)'s property is \(offer), not \($0.trimmedDescription)." }
-            ?? "\(macro)'s property needs its type, \(offer)."
+        let offer: String = isMany ? "[\(element.trimmedDescription)]" : "\(element.trimmedDescription)?"
         throw DiagnosticsError(diagnostics: [
-            Diagnostic(node: attribute, message: MacroExpansionErrorMessage(message), fixIts: [fixIt]),
+            Diagnostic(node: type, message: MacroExpansionErrorMessage("\(possessive) property is \(offer), not \(type.trimmedDescription)."),
+                       fixIts: [FixIt(message: MacroExpansionFixItMessage("Use \(offer)"),
+                                      changes: [.replace(oldNode: Syntax(type), newNode: Syntax(TypeSyntax(stringLiteral: offer).with(\.trailingTrivia, type.trailingTrivia)))])]),
         ])
+    }
+}
+
+/// `@Reference`: turns `var folder: Folder?` into a property reading its storage, as `@References` does for a
+/// list, with `$folder` a `Reference<Folder>` reaching the value.
+///
+/// ```swift
+/// @Reference(from: \Folder.notes) var folder: Folder?
+///
+/// // inside `struct Note`, expands to
+/// var folder: Folder? { get { _folder.wrappedValue } }
+/// private var _folder = Reference<Folder>()
+/// private var _relationship_folder = _RelationshipStorage<_Relationship_folder>()
+/// private enum _Relationship_folder: _RelationshipDescription { … static var isMany: Bool { false } … }
+/// var $folder: Reference<Folder> { _folder.held(by: self, from: _relationship_folder) }
+/// ```
+public struct ReferenceMacro {}
+
+extension ReferenceMacro: AccessorMacro {
+    public static func expansion(
+        of node: AttributeSyntax,
+        providingAccessorsOf declaration: some DeclSyntaxProtocol,
+        in context: some MacroExpansionContext
+    ) throws -> [AccessorDeclSyntax] {
+        // The peer expansion reports a property that does not fit.
+        guard let property: (name: String, target: String) = try? declaration.relationshipProperty(isMany: false) else { return [] }
+        return ["get { _\(raw: property.name).wrappedValue }"]
+    }
+}
+
+extension ReferenceMacro: PeerMacro {
+    public static func expansion(
+        of node: AttributeSyntax,
+        providingPeersOf declaration: some DeclSyntaxProtocol,
+        in context: some MacroExpansionContext
+    ) throws -> [DeclSyntax] {
+        try ReferencesMacro.peers(of: node, providingPeersOf: declaration, in: context, isMany: false)
     }
 }
 
 @main
 struct SwiftDatabaseMacrosPlugin: CompilerPlugin {
-    let providingMacros: [any Macro.Type] = [ReferenceMacro.self, RelationshipsMacro.self, RelationshipMacro.self]
+    let providingMacros: [any Macro.Type] = [ReferencesMacro.self, ReferenceMacro.self]
 }

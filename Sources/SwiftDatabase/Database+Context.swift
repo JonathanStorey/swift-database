@@ -65,10 +65,7 @@ extension Database {
         ///
         /// Views never observe it as a whole: each read observes exactly what it depends on, and each change tells
         /// exactly what it changed, as `Dependency` names them.
-        @ObservationIgnored var drafts: [Snapshot.ID: Draft] = [:] { didSet { draftChanges &+= 1 } }
-        /// How many times `drafts` or a draft in it changed, so references read with an unchanged count, and an unchanged
-        /// `Database.changes`, are what this context would read again.
-        @ObservationIgnored private var draftChanges: Int = 0
+        @ObservationIgnored var drafts: [Snapshot.ID: Draft] = [:]
         /// What hears each error this context catches where the app cannot, such as a failed autosave or a wrapper's
         /// write, as `onDatabaseError(perform:)` sets it.
         @ObservationIgnored var errorHandler: ((DatabaseError) -> Void)?
@@ -237,45 +234,13 @@ extension Database {
         /// The draft of the value of `type` with `id` in `zone`, or else its saved value, decoded as `Database.fetch`
         /// decodes it, or `nil` when it was deleted, there is none, or `type` cannot read it.
         ///
-        /// Each `@Reference` and `@References` property holds the value's references as this context has them, unsaved
-        /// references included. A view reading it refreshes when that value changes, and for no other.
+        /// Each `@Reference` and `@References` property holds its address, which `fetch(note.$tags)` reads. A view reading
+        /// it refreshes when that value changes, and for no other.
         public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Zone = .default) throws(Error) -> T?
         where T.ID: Codable & Sendable {
             let identifier = Snapshot.ID(type, id: id, zone: zone)
             observe(.value(identifier))
-            // A type with only `@Relationships` and `@Relationship` properties carries no references.
-            if database.schemas[identifier.type]?.readsReferences != false { observe(.values(Self.referenceType, zone)) }
             return try fetch(type, at: identifier)
-        }
-
-        /// The value `reference` points at, as this context has it now, or `nil` when it holds none or its target was
-        /// deleted.
-        ///
-        /// It is read afresh, as `fetch(_:)` reads a list: a `@Reference` property's newest target, so a folder set
-        /// anywhere since `reference` was read shows, and an element of a `@References` list its own target, while the
-        /// list still holds it. `nil` itself, read from no property, points at nothing.
-        ///
-        /// ```swift
-        /// let folder: Folder? = try context.fetch(note.folder)
-        /// ```
-        public func fetch<T: Codable & Identifiable>(_ reference: Reference<T>) throws(Error) -> T? where T.ID: Codable & Sendable {
-            observing(try read(reference)).first
-        }
-
-        /// The values `references` point at, as this context has them now, in the order they were added, leaving out any
-        /// deleted one.
-        ///
-        /// They are read afresh, drafts included, from the value holding `references` in the zone it was fetched from,
-        /// or for a value made in code, the zone this context inserted it in, else `Zone.default`, so a reference
-        /// added or removed anywhere since `references` was read shows.
-        ///
-        /// ```swift
-        /// let tags: [Tag] = try context.fetch(note.tags)
-        /// ```
-        ///
-        /// - Throws: `DatabaseError.schema` when `references` were read from no property pointing at `T`.
-        public func fetch<T: Codable & Identifiable>(_ references: References<T>) throws(Error) -> [T] where T.ID: Codable & Sendable {
-            observing(try read(references))
         }
 
         /// `value` as this context has it now: its draft, else its saved value, or `nil` when it was deleted.
@@ -311,12 +276,11 @@ extension Database {
         public func fetch<T: Codable>(forKey key: String, default defaultValue: T, in zone: Zone = .default) throws(Error) -> T {
             let identifier: Snapshot.ID = try storageID(of: T.self, forKey: key, in: zone)
             observe(.value(identifier))
-            observe(.values(Self.referenceType, zone))
             if let value: T = try fetch(T.self, at: identifier) { return value }
             // Read as if stored, so its references name where it is stored. A type without any needs no reading.
             guard database.schemas[identifier.type]?.referenceNames.isEmpty == false,
                   let json: Data = try? JSONEncoder().encode(defaultValue) else { return defaultValue }
-            return database.decode(T.self, from: json, id: identifier, userInfo: try referenceInfo(for: identifier)) ?? defaultValue
+            return database.decode(T.self, from: json, id: identifier, userInfo: database.referenceInfo(for: identifier)) ?? defaultValue
         }
 
         /// Stores `value` under `key` in `zone` and saves it at once, never as a draft, as `UserDefaults.set(_:forKey:)`
@@ -450,20 +414,11 @@ extension Database {
                     saved[row.id] = row.json
                 }
             }
-            // Every value's references at once, sorted out by value, so each decodes only its own.
-            // None for a type with only `@Relationships` and `@Relationship` properties, which hold no ids.
-            let readsReferences: Bool = database.schemas[String(describing: type)]?.readsReferences == true
-            let read = readStamp
-            let references: [[String]: [Relationship.Reference]] = readsReferences ? .init(byEnd: try self.references(of: identifiers)) : [:]
             var values: [T] = []
             for identifier in identifiers {
                 let json: Data? = drafts[identifier].map { $0.ours.map { Data($0.description.utf8) } } ?? saved[identifier]
                 guard let json else { continue }
-                var userInfo: [CodingUserInfoKey: any Sendable] = [.holder: identifier.id, .zone: JSONRepresentation(identifier: identifier.zone)]
-                if readsReferences {
-                    userInfo[.references] = references[[identifier.type, identifier.id], default: []]
-                    userInfo[.read] = read
-                }
+                let userInfo: [CodingUserInfoKey: any Sendable] = database.referenceInfo(for: identifier)
                 if let value: T = database.decode(type, from: json, id: identifier, userInfo: userInfo) { values.append(value) }
             }
             return values
@@ -479,67 +434,31 @@ extension Database {
                 json = try database.rows(where: Database.condition(for: identifier)).first?.json
             }
             guard let json else { return nil }
-            return database.decode(type, from: json, id: identifier, userInfo: try referenceInfo(for: identifier))
+            return database.decode(type, from: json, id: identifier, userInfo: database.referenceInfo(for: identifier))
         }
 
-        /// What decoding the value at `identifier` needs to fill its references as this context has them: each one
-        /// touching it, its id, its zone, and its type's name, which a value stored under a key names its own.
-        private func referenceInfo(for identifier: Snapshot.ID) throws(Error) -> [CodingUserInfoKey: any Sendable] {
-            var info: [CodingUserInfoKey: any Sendable] = [.holder: identifier.id, .holderType: identifier.type, .zone: JSONRepresentation(identifier: identifier.zone)]
-            // None for a type with only `@Relationships` and `@Relationship` properties, which hold no ids.
-            guard database.schemas[identifier.type]?.readsReferences == true else { return info }
-            let read = readStamp
-            info[.references] = try references(of: identifier)
-            info[.read] = read
-            return info
-        }
-
-        /// When this context reads references now: the database's write count, this context, and its draft count,
-        /// taken before the read, so a write during it only makes a later read look again.
-        private var readStamp: (changes: Int, context: ObjectIdentifier, drafts: Int) {
-            (database.changes, ObjectIdentifier(self), draftChanges)
-        }
-
-        /// The values `references` point at now, as `fetch(_:)` reads them, with what the list depends on: the
-        /// property's references.
-        private func read<T: Codable & Identifiable>(_ references: References<T>) throws(Error) -> Read<T> where T.ID: Codable & Sendable {
-            let (holder, ids, dependencies) = try targets(of: references)
-            return (try fetch(T.self, ids: ids, in: holder.zone), holder.zone, dependencies)
-        }
-
-        /// The value `reference` points at now, as `fetch(_:)` reads it, or none, with what it depends on, as
-        /// `read(_:)` reads a list.
-        private func read<T: Codable & Identifiable>(_ reference: Reference<T>) throws(Error) -> Read<T> where T.ID: Codable & Sendable {
-            guard let source = reference.references.source else { return ([], Zone.default, []) }
-            let (holder, ids, dependencies) = try targets(of: reference.references)
-            // An element of a list points at its own target while the list holds it, and a property holding one at its
-            // newest.
-            let target: T.ID? = database.relationships[source.name]?.isMany == true ? reference.id.flatMap { ids.contains($0) ? $0 : nil } : ids.last
-            return (try target.map { (id) throws(Error) in try fetch(T.self, ids: [id], in: holder.zone) } ?? [], holder.zone, dependencies)
-        }
-
-        /// The ids `references` hold now, drafts included, in the order they were added, the value holding them, and what
-        /// they depend on: the property's references, and every reference its zone saves, since the database names a
-        /// reference it commits by the reference's own id.
+        /// The values the property at `address` points at now, drafts included, in the order they were added, leaving out
+        /// any deleted one, or for a property holding one, its newest, with what the list depends on: the property's
+        /// references, and every reference its zone saves, since the database names a reference it commits by the
+        /// reference's own id.
         ///
-        /// - Throws: `.schema` when `references` were read from no property pointing at `T`.
-        private func targets<T: Identifiable>(of references: References<T>) throws(Error) -> (holder: Snapshot.ID, ids: [T.ID], dependencies: [Dependency]) {
-            let holder: Snapshot.ID = try id(of: references)
-            guard let source: Relationship.Reference.Path = references.source else { return (holder, [], []) }
+        /// - Throws: `.schema` when `address` names no `@Reference` or `@References` property.
+        func read<T: Codable & Identifiable>(_ address: Relationship.Address, of type: T.Type) throws(Error) -> Read<T> where T.ID: Codable & Sendable {
+            let holder: Snapshot.ID = try id(of: address)
+            // Set by `id(of:)`, which checks it.
+            let source: Relationship.Reference.Path = address.source!
+            let ids: [T.ID] = address.ids(of: T.self, in: try references(of: holder))
             let dependencies: [Dependency] = [.references(source, holder.zone), .values(Self.referenceType, holder.zone)]
-            // Read by this context with nothing written or drafted since, they are what reading them again gives.
-            if let read = references.read, read.context == ObjectIdentifier(self), read.drafts == draftChanges, read.changes == database.changes {
-                return (holder, references.ids, dependencies)
-            }
-            return (holder, References<T>(try self.references(of: holder), from: source, zone: nil).ids, dependencies)
+            let isMany: Bool = database.relationships[source.name]?.isMany ?? true
+            return (try fetch(T.self, ids: isMany ? ids : Array(ids.suffix(1)), in: holder.zone), holder.zone, dependencies)
         }
 
-        /// Adds `target` to the relationship at `keyPath` of `source`, from either side, as setting it in SwiftData
-        /// does.
+        /// Adds `target` to the `@References` property at `keyPath` of `source`, after the others, from either side, as
+        /// setting it in SwiftData does.
         ///
         /// ```swift
-        /// try context.insert(note, into: folder, at: \.notes)
-        /// try context.insert(tag, into: note, at: \.tags)
+        /// try context.insert(note, into: folder, at: \.$notes)
+        /// try context.insert(tag, into: note, at: \.$tags)
         /// ```
         ///
         /// A side holding one value holds only the new one, so adding a note to a folder takes it out of its old
@@ -550,70 +469,40 @@ extension Database {
         /// The reference is written in the zone `source` was fetched from, since references never cross zones, or for
         /// a value made in code, the zone this context inserted it in, else `Zone.default`.
         ///
-        /// - Throws: `DatabaseError.schema` when `keyPath` is not a `@References` property pointing at
-        ///   `Target`, or relates a value to itself through one property.
+        /// - Throws: `DatabaseError.schema` when `keyPath` relates a value to itself through one property.
         public func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, into source: Source, at keyPath: KeyPath<Source, References<Target>>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try insert(target, into: source[keyPath: keyPath])
+            try insert(target, into: source[keyPath: keyPath].address)
         }
 
-        /// Sets the `@Reference` property at `keyPath` of `source` to `target`, replacing what it held.
-        public func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, into source: Source, at keyPath: KeyPath<Source, Reference<Target>>
-        ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try insert(target, into: source[keyPath: keyPath].references)
-        }
-
-        /// Removes `target` from the `@References` property at `keyPath` of `source`, in the zone `source` was
-        /// fetched from. Both values stay.
+        /// Removes `target` from the `@References` property at `keyPath` of `source`, in the zone `source` was fetched
+        /// from. Both values stay, unless the property is `.deleteOrphans` and nothing holds `target` when the context
+        /// saves.
         ///
         /// ```swift
-        /// try context.remove(tag, from: note, at: \.tags)
+        /// try context.remove(tag, from: note, at: \.$tags)
         /// ```
         public func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, from source: Source, at keyPath: KeyPath<Source, References<Target>>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try remove(target, from: source[keyPath: keyPath])
+            try remove(target, from: source[keyPath: keyPath].address)
         }
 
-        /// Removes `target` from the `@Reference` property at `keyPath` of `source`. Both values stay.
+        /// Points the `@Reference` property at `keyPath` of `source` at `target`, replacing what it held, such as
+        /// `try context.insert(folder, into: note, at: \.$folder)`.
+        public func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, into source: Source, at keyPath: KeyPath<Source, Reference<Target>>
+        ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            try insert(target, into: source[keyPath: keyPath].address)
+        }
+
+        /// Removes `target` from the `@Reference` property at `keyPath` of `source`, when it holds it, as the
+        /// `@References` overload does.
         public func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, from source: Source, at keyPath: KeyPath<Source, Reference<Target>>
         ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try remove(target, from: source[keyPath: keyPath].references)
-        }
-
-        /// Adds `target` to the `@Relationships` property at `keyPath` of `source`, after the others, as
-        /// `insert(_:into:at:)` adds to a `@References` property, such as `try context.insert(book, into: shelf, at: \.$books)`.
-        public func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, into source: Source, at keyPath: KeyPath<Source, Relationships<Target>>
-        ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try insert(target, into: source[keyPath: keyPath].references)
-        }
-
-        /// Removes `target` from the `@Relationships` property at `keyPath` of `source`. Both values stay, unless the
-        /// property is `.deleteOrphans` and nothing holds `target` when the context saves.
-        public func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, from source: Source, at keyPath: KeyPath<Source, Relationships<Target>>
-        ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try remove(target, from: source[keyPath: keyPath].references)
-        }
-
-        /// Points the `@Relationship` property at `keyPath` of `source` at `target`, replacing what it held, such as
-        /// `try context.insert(folder, into: note, at: \.$folder)`.
-        public func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, into source: Source, at keyPath: KeyPath<Source, Related<Target>>
-        ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try insert(target, into: source[keyPath: keyPath].references)
-        }
-
-        /// Removes `target` from the `@Relationship` property at `keyPath` of `source`, when it holds it, as the
-        /// `@Relationships` overload does.
-        public func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
-            _ target: Target, from source: Source, at keyPath: KeyPath<Source, Related<Target>>
-        ) throws(Error) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
-            try remove(target, from: source[keyPath: keyPath].references)
+            try remove(target, from: source[keyPath: keyPath].address)
         }
 
         /// The values of `type` in `zone` that `predicate` accepts, sorted by `sortBy`, past the first `offset`, and at
@@ -778,19 +667,19 @@ extension Database {
             }
         }
 
-        /// Adds `target` to the property `references` were read from, as the public overloads describe.
-        private func insert<Target: Codable & Identifiable>(_ target: Target, into references: References<Target>) throws(Error)
+        /// Adds `target` to the property at `address`, as the public overloads describe.
+        private func insert<Target: Codable & Identifiable>(_ target: Target, into address: Relationship.Address) throws(Error)
         where Target.ID: Codable & Sendable {
-            let sourceID: Snapshot.ID = try id(of: references)
+            let sourceID: Snapshot.ID = try id(of: address)
             let zone: Zone = sourceID.zone
-            let found = try Database.reference(from: sourceID, at: references.source?.path,
+            let found = try Database.reference(from: sourceID, at: address.source?.path,
                                                to: Snapshot.ID(Target.self, id: target.id, zone: zone), following: database.relationships)
             // A value this context has none of, being new or deleted here or elsewhere, comes back as it was read.
             let sourceIsHere: Bool
             if let draft: Draft = drafts[sourceID] { sourceIsHere = draft.ours != nil } else {
                 sourceIsHere = try database.rows(where: Database.condition(for: sourceID)).first?.json != nil
             }
-            if !sourceIsHere, let holder = references.holder { write(JSONRepresentation(identifier: holder), to: sourceID) }
+            if !sourceIsHere, let holder = address.holder { write(JSONRepresentation(identifier: holder), to: sourceID) }
             if try fetch(Target.self, at: Snapshot.ID(Target.self, id: target.id, zone: zone)) == nil { insert(target, in: zone) }
             // Added already, so it keeps its timestamp and its place.
             guard try !self.references(of: sourceID).contains(where: { $0.id == found.reference.id }) else { return }
@@ -803,24 +692,25 @@ extension Database {
             insert(found.reference, in: zone)
         }
 
-        /// Removes `target` from the property `references` were read from, as the public overloads describe.
-        private func remove<Target: Codable & Identifiable>(_ target: Target, from references: References<Target>) throws(Error)
+        /// Removes `target` from the property at `address`, as the public overloads describe.
+        private func remove<Target: Codable & Identifiable>(_ target: Target, from address: Relationship.Address) throws(Error)
         where Target.ID: Codable & Sendable {
-            let sourceID: Snapshot.ID = try id(of: references)
-            let found = try Database.reference(from: sourceID, at: references.source?.path,
+            let sourceID: Snapshot.ID = try id(of: address)
+            let found = try Database.reference(from: sourceID, at: address.source?.path,
                                                to: Snapshot.ID(Target.self, id: target.id, zone: sourceID.zone), following: database.relationships)
             write(nil, to: Relationship.Reference.self, id: found.reference.id, in: sourceID.zone)
         }
 
-        /// The value `references` belong to, in the zone it was fetched from, or for one made in code, the zone this
-        /// context inserted it in, else `Zone.default`.
+        /// The value holding the property at `address`, in the zone it was fetched from, or for one made in code, the
+        /// zone this context inserted it in, else `Zone.default`.
         ///
-        /// - Throws: `.schema` when `references` were read from no property pointing at `T`.
-        private func id<T: Identifiable>(of references: References<T>) throws(Error) -> Snapshot.ID {
-            guard let source = references.source, database.relationships[source.name]?.target == String(describing: T.self) else {
-                throw .schema("\(references.source?.name ?? "These references") is not a @Reference or @References property pointing at \(T.self).")
+        /// - Throws: `.schema` when `address` names no `@Reference` or `@References` property, as a view's storage
+        ///   before it is handed one.
+        private func id(of address: Relationship.Address) throws(Error) -> Snapshot.ID {
+            guard let source = address.source, database.relationships[source.name] != nil else {
+                throw .schema("\(address.source?.name ?? "This property") is not a @Reference or @References property of a value.")
             }
-            if let zone: Zone = references.zone.flatMap({ try? $0.decode(Zone.self) }) {
+            if let zone: Zone = address.zone.flatMap({ try? $0.decode(Zone.self) }) {
                 return Snapshot.ID(type: source.type, stored: source.id, zone: zone)
             }
             // A value made in code knows no zone, so it is where this context holds it, such as `insert(_:in:)` put it.
@@ -883,11 +773,9 @@ extension Database {
 
         /// Tells each view that read what changing the value `identifier` from `old` to `new` changed: the value, each
         /// property whose JSON differs, which values its type has when it came or went, and what is unsaved. A
-        /// reference changes the properties holding it, and the values at both ends that carry their references.
+        /// reference changes the properties holding it, never the values at its ends, which hold only their address.
         private func changed(_ identifier: Snapshot.ID, from old: JSONRepresentation?, to new: JSONRepresentation?) {
             guard old != new else { return }
-            // A `Draft` changes in place, which `drafts` never sees.
-            draftChanges &+= 1
             notify(.drafts)
             let zone: Zone = identifier.zone
             guard identifier.type == Self.referenceType else {
@@ -906,12 +794,6 @@ extension Database {
             }
             guard let reference = (new ?? old).flatMap({ try? $0.decode(Relationship.Reference.self) }) else { return }
             for end in [reference.source, reference.target] {
-                // A value carries its references only through `@Reference` and `@References`, so one with only
-                // `@Relationships` and `@Relationship` properties reads the same.
-                if database.schemas[end.type]?.readsReferences != false {
-                    notify(.value(Snapshot.ID(type: end.type, stored: end.id, zone: zone)))
-                    notify(.property(nil, of: end.type, zone))
-                }
                 notify(.references(end, zone))
                 if let path: String = end.path { notify(.property(path, of: end.type, zone)) }
             }
@@ -992,14 +874,14 @@ extension Database.Context {
     }
 
     /// `read`'s values, observing what the list depends on and each value.
-    private func observing<T: Identifiable>(_ read: Read<T>) -> [T] where T.ID: Codable & Sendable {
+    func observing<T: Identifiable>(_ read: Read<T>) -> [T] where T.ID: Codable & Sendable {
         for dependency in read.dependencies { observe(dependency) }
         for value in read.values { observe(.value(Database.Snapshot.ID(T.self, id: value.id, zone: read.zone))) }
         return read.values
     }
 
     /// What a query on the values of `type` in `zone` depends on as a list: which values there are, every reference
-    /// when each value carries its references or the predicate tests one, and each property `predicate` and `sortBy` read, or any property when one cannot be
+    /// when the predicate tests one, and each property `predicate` and `sortBy` read, or any property when one cannot be
     /// named.
     private func dependencies<T: Codable & Identifiable>(
         of type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], in zone: Zone
@@ -1027,11 +909,9 @@ extension Database.Context {
                 properties.insert(nil)
             }
         }
-        // Every reference, when each value carries its references, or the predicate tests one, or reads what cannot be
-        // named. A type with only `@Relationships` and `@Relationship` properties carries none.
-        let schema: JSONSchema? = database.schemas[name]
-        let readsReferences: Bool = schema?.readsReferences != false || properties.contains(nil)
-            || !properties.isDisjoint(with: (schema?.referenceNames ?? []).map(Optional.some))
+        // Every reference, when the predicate tests one, or reads what cannot be named.
+        let readsReferences: Bool = properties.contains(nil)
+            || !properties.isDisjoint(with: (database.schemas[name]?.referenceNames ?? []).map(Optional.some))
         return [.values(name, zone)] + (readsReferences ? [.values(Self.referenceType, zone)] : [])
             + properties.map { .property($0, of: name, zone) } + targets
     }
@@ -1089,8 +969,9 @@ extension Database.Context: RecordsContext {
         return (value, stamp([.value(identifier)]))
     }
 
-    func fetch<Target: Codable & Identifiable>(_ references: References<Target>) throws(DatabaseError) -> Observed<Target> where Target.ID: Codable & Sendable {
-        observed(try read(references))
+    func fetch<Target: Codable & Identifiable>(_ address: Relationship.Address, of type: Target.Type) throws(DatabaseError) -> Observed<Target>
+    where Target.ID: Codable & Sendable {
+        observed(try read(address, of: type))
     }
 
     func observe<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, zone given: Zone?) throws(DatabaseError) -> Observed<T>
@@ -1099,10 +980,6 @@ extension Database.Context: RecordsContext {
         let value: T? = try fetch(type, at: identifier)
         let stamp: Stamp = stamp([.value(identifier)])
         return Observed(values: value.map { [$0] } ?? [], count: value == nil ? 0 : 1, stamp: stamp, stamps: value == nil ? [] : [stamp])
-    }
-
-    func fetch<Target: Codable & Identifiable>(_ reference: Reference<Target>) throws(DatabaseError) -> Observed<Target> where Target.ID: Codable & Sendable {
-        observed(try read(reference))
     }
 
     func insert<T: Codable & Identifiable>(_ value: T, zone: Zone?) throws(DatabaseError) where T.ID: Codable & Sendable {
@@ -1126,18 +1003,18 @@ extension Database.Context: RecordsContext {
     ///
     /// A reference's place is when it was added, so each insertion is added last, whatever its offset, and a property
     /// holding one replaces what it held.
-    func apply<Target: Codable & Identifiable>(_ difference: CollectionDifference<Target>, to references: References<Target>) throws(DatabaseError)
+    func apply<Target: Codable & Identifiable>(_ difference: CollectionDifference<Target>, to address: Relationship.Address) throws(DatabaseError)
     where Target.ID: Codable & Sendable {
         for case .remove(_, let target, _) in difference.removals {
-            try remove(target, from: references)
+            try remove(target, from: address)
         }
         for case .insert(_, let target, _) in difference.insertions {
-            try insert(target, into: references)
+            try insert(target, into: address)
         }
     }
 
-    func zone<Target: Identifiable>(of references: References<Target>) throws(DatabaseError) -> Zone {
-        try id(of: references).zone
+    func zone(of address: Relationship.Address) throws(DatabaseError) -> Zone {
+        try id(of: address).zone
     }
 
     func isCurrent(_ stamp: Stamp, observing: Bool) -> Bool {
