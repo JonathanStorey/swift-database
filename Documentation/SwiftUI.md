@@ -353,6 +353,7 @@ struct NoteTags: View {
             }
             Section("Tags") {
                 ForEach($tags) { $tag in TextField("Name", text: $tag.name) }
+                    .onDelete { $tags.remove(atOffsets: $0) }
                 Button("Add Tag") { $tags.insert(Tag(name: "New")) }
             }
         }
@@ -364,7 +365,8 @@ struct NoteTags: View {
 `References<Tag>`, is both the view's storage and its `$`.
 
 - **A list**, from `@References`, reads as an array in the order the references were added. `$tags.insert(_:)` adds a
-  reference last and returns `false` when the value is already there, `$tags.remove(_:)` removes one, and
+  reference last and returns `false` when the value is already there, `$tags.remove(_:)` removes one,
+  `$tags.remove(atOffsets:)` serves `onDelete`, and
   `ForEach($tags) { $tag in … }` edits each tag itself. A new tag is inserted with its reference.
 - **One value**, from `@Reference`, reads as an optional. `$folder.insert(_:)` points the reference at another value,
   `$folder.remove()` removes it, and `$folder.binding` is a `Binding<Folder?>`: setting another value points the

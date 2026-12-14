@@ -1,3 +1,4 @@
+public import Foundation
 import Synchronization
 import Versioning
 #if canImport(SwiftUI)
@@ -219,6 +220,20 @@ extension References {
         Database<Local>.warn("References.remove(_:) has no context outside a view. Use remove(_:using:).")
         return false
         #endif
+    }
+
+    /// Removes the references to the values shown at `offsets`, as `remove(_:)` removes each, for `onDelete`, and returns
+    /// whether it removed any:
+    ///
+    /// ```swift
+    /// ForEach(tags) { Text($0.name) }
+    ///     .onDelete { $tags.remove(atOffsets: $0) }
+    /// ```
+    @MainActor @discardableResult
+    public func remove(atOffsets offsets: IndexSet) -> Bool {
+        // Read every value first, since each removal changes what the offsets point at.
+        let values: [Target] = offsets.compactMap { $0 < endIndex ? self[$0] : nil }
+        return values.reduce(false) { removed, value in remove(value) || removed }
     }
 
     /// Removes the reference to `value` through `context`, as `remove(_:)` does, and returns whether there was one.

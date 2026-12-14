@@ -41,6 +41,8 @@ private struct NoteHeader: View {
     var body: some View {
         List {
             ForEach($tags) { $tag in Text("\(tag.id)") }
+            ForEach(tags) { Text("\($0.id)") }
+                .onDelete { $tags.remove(atOffsets: $0) }
         }
         .onAppear {
             _ = $tags.insert(Tag(id: 9))
