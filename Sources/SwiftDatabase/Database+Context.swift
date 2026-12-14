@@ -609,9 +609,10 @@ extension Database {
         /// most `limit` of them, as this context has them, as `ModelContext.fetch(_:)`, so a view shows any zone without
         /// touching the drafts this context keeps in others.
         ///
-        /// The answer is exactly what `Database.fetch` would give if every draft were saved: the database answers for
-        /// every value this context has not touched, and each drafted value, or value with a drafted reference, is read
-        /// from the context and tested in Swift. A view reading it refreshes when a draft or the database changes.
+        /// The answer is exactly what `Database.fetch` would give if every draft were saved, since SQLite answers it with
+        /// the drafts in `zone` written in for the one statement and taken out again, so the predicate, sort, offset and
+        /// limit run once, in SQL, over saved values and drafts alike. A view reading it refreshes when a draft or the
+        /// database changes.
         ///
         /// ```swift
         /// let notes: [Note] = try context.fetch(Note.self, where: #Predicate { !$0.isArchived }, sortBy: [SortDescriptor(\.title)])
@@ -629,15 +630,7 @@ extension Database {
         private func fetch<T: Codable & Identifiable>(
             _ type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], offset: Int, limit: Int?, observing zone: Zone
         ) throws(Error) -> [T] where T.ID: Codable & Sendable {
-            let drafted: Set<Snapshot.ID> = draftedIDs(of: String(describing: type), in: zone)
-            var values: [T] = try database.fetch(type, where: predicate, sortBy: sortBy, offset: 0, limit: limit.map { $0 + offset }, excluding: drafted, in: zone)
-            guard !drafted.isEmpty else { return Array(values.dropFirst(offset)) }
-            values += try draftedValues(of: type, at: drafted, where: predicate)
-            // In id order first, so values that sort the same keep it, as the database's do.
-            values = values
-                .sorted { Snapshot.ID(type, id: $0.id, zone: zone).text < Snapshot.ID(type, id: $1.id, zone: zone).text }
-                .sorted(using: sortBy)
-            return Array(values.dropFirst(offset).prefix(limit ?? .max))
+            try database.fetch(type, where: predicate, sortBy: sortBy, offset: offset, limit: limit, drafts: changedDrafts(of: String(describing: type), in: zone), in: zone)
         }
 
         /// How many values of `type` in `zone` `predicate` accepts, as this context has them, as
@@ -654,8 +647,25 @@ extension Database {
 
         /// How many values `count(_:where:in:)` counts, observing nothing.
         private func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?, observing zone: Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
-            let drafted: Set<Snapshot.ID> = draftedIDs(of: String(describing: type), in: zone)
-            return try database.count(type, where: predicate, excluding: drafted, in: zone) + draftedValues(of: type, at: drafted, where: predicate).count
+            try database.count(type, where: predicate, drafts: changedDrafts(of: String(describing: type), in: zone), in: zone)
+        }
+
+        /// Each draft in `zone` that a query of type `name` reads and that differs from what is saved, as the row
+        /// `save()` would write for it, so the query reads them as saved: the values of `name`, and each reference with
+        /// an end of `name`, which its predicate and its values' relationships read. A predicate reads only a reference's
+        /// ids, never the values at its other end, so no draft of another type is written.
+        private func changedDrafts(of name: String, in zone: Zone) -> [Snapshot] {
+            let referenceType: String = Self.referenceType
+            return drafts.compactMap { id, draft in
+                guard id.zone == zone, draft.ours != draft.base else { return nil }
+                if id.type == referenceType {
+                    guard let reference = (draft.ours ?? draft.base).flatMap({ try? $0.decode(Relationship.Reference.self) }),
+                          reference.source.type == name || reference.target.type == name else { return nil }
+                } else if id.type != name {
+                    return nil
+                }
+                return Snapshot(id: id, json: draft.ours.map { Data($0.description.utf8) }, tag: nil)
+            }
         }
 
         /// Whether `save()` has anything to write, as `ModelContext.hasChanges`.
@@ -753,37 +763,6 @@ extension Database {
                     changed(key, from: draft.ours, to: nil)
                 }
             }
-        }
-
-        /// The ids of each value of type `name` in `zone` that this context drafted, or whose references it drafted, so
-        /// a query reads it here rather than in the database.
-        private func draftedIDs(of name: String, in zone: Zone) -> Set<Snapshot.ID> {
-            let referenceType: String = Self.referenceType
-            var ids: Set<Snapshot.ID> = []
-            for (id, draft) in drafts where id.zone == zone {
-                if id.type == name {
-                    ids.insert(id)
-                } else if id.type == referenceType, let reference = (draft.ours ?? draft.base).flatMap({ try? $0.decode(Relationship.Reference.self) }) {
-                    for end in [reference.source, reference.target] where end.type == name {
-                        if let value = JSONRepresentation(text: end.id) { ids.insert(Snapshot.ID(type: name, id: value, zone: zone)) }
-                    }
-                }
-            }
-            return ids
-        }
-
-        /// The values at `ids` as this context has them that `predicate` accepts, leaving out deleted ones.
-        private func draftedValues<T: Codable & Identifiable>(of type: T.Type, at ids: Set<Snapshot.ID>, where predicate: Predicate<T>?) throws(Error) -> [T] where T.ID: Codable & Sendable {
-            var values: [T] = []
-            for id in ids {
-                guard let value: T = try fetch(type, at: id) else { continue }
-                do {
-                    if try predicate?.evaluate(value) ?? true { values.append(value) }
-                } catch {
-                    throw .predicate(error)
-                }
-            }
-            return values
         }
 
         /// Adds `target` to the property `references` were read from, as the public overloads describe.

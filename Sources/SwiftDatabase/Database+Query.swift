@@ -42,29 +42,34 @@ extension Database {
     public func fetch<T: Codable & Identifiable>(
         _ type: T.Type, where predicate: Predicate<T>? = nil, sortBy: [SortDescriptor<T>] = [], offset: Int = 0, limit: Int? = nil, in zone: Zone = .default
     ) throws(Error) -> [T] where T.ID: Codable & Sendable {
-        try fetch(type, where: predicate, sortBy: sortBy, offset: offset, limit: limit, excluding: [], in: zone)
+        try fetch(type, where: predicate, sortBy: sortBy, offset: offset, limit: limit, drafts: [], in: zone)
     }
 
-    /// The values the public `fetch` returns, leaving out each value whose id is in `excluded`, as a context's drafts.
+    /// The values the public `fetch` returns as if each of `drafts`, a context's changed values of `type` and references
+    /// touching it, were saved: one statement answers for both, paging and all, as `reading(_:_:)` describes.
     func fetch<T: Codable & Identifiable>(
-        _ type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], offset: Int, limit: Int?, excluding excluded: Set<Snapshot.ID>, in zone: Zone
+        _ type: T.Type, where predicate: Predicate<T>?, sortBy: [SortDescriptor<T>], offset: Int, limit: Int?, drafts: [Snapshot], in zone: Zone
     ) throws(Error) -> [T] where T.ID: Codable & Sendable {
         let name: String = String(describing: type)
         var arguments: [(any Sendable)?] = []
-        let condition: String = try self.condition(of: name, where: predicate, excluding: excluded, in: zone, arguments: &arguments)
+        let condition: String = try self.condition(of: name, where: predicate, in: zone, arguments: &arguments)
         // Every term must translate, or Swift sorts it all.
         let terms: [String?] = sortBy.map { $0.sql(on: #""values".value"#, schema: schemas[name]) }
         let isSorted: Bool = !terms.contains(nil)
         let order: String = (isSorted ? terms.compactMap(\.self) : []).map { $0 + ", " }.joined() + "id"
         if isSorted { arguments += [Int64(limit ?? -1), Int64(offset)] }
-        var rows: [(id: Snapshot.ID, json: String)] = []
-        for columns in try execute(#"SELECT zone, owner, type, id, value FROM "values" WHERE \#(condition) ORDER BY \#(order)\#(isSorted ? " LIMIT ? OFFSET ?" : "")"#, arguments) {
-            guard let id = Snapshot.ID(columns: columns), let json = columns[4] as? String else { continue }
-            rows.append((id, json))
-        }
-        // Every value's references in one statement, sorted out by value, rather than a statement for each.
         let hasReferences: Bool = schemas[name]?.referenceNames.isEmpty == false
-        let references: [[String]: [Relationship.Reference]] = hasReferences ? .init(byEnd: try self.references(of: rows.map(\.id))) : [:]
+        let sql: String = #"SELECT zone, owner, type, id, value FROM "values" WHERE \#(condition) ORDER BY \#(order)\#(isSorted ? " LIMIT ? OFFSET ?" : "")"#
+        let (rows, found): ([(id: Snapshot.ID, json: String)], [Relationship.Reference]) = try reading(drafts) { (connection) throws(Error) in
+            var rows: [(id: Snapshot.ID, json: String)] = []
+            for columns in try connection.execute(sql, arguments) {
+                guard let id = Snapshot.ID(columns: columns), let json = columns[4] as? String else { continue }
+                rows.append((id, json))
+            }
+            // Every value's references in one statement, sorted out by value, rather than a statement for each.
+            return (rows, hasReferences ? try self.references(of: rows.map(\.id), in: connection) : [])
+        }
+        let references: [[String]: [Relationship.Reference]] = hasReferences ? .init(byEnd: found) : [:]
         var values: [T] = []
         for (id, json) in rows {
             let userInfo: [CodingUserInfoKey: any Sendable] = hasReferences
@@ -81,32 +86,53 @@ extension Database {
     ///
     /// - Throws: `DatabaseError.unsupportedPredicate` when SQLite cannot run part of `predicate`.
     public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil, in zone: Zone = .default) throws(Error) -> Int where T.ID: Codable & Sendable {
-        try count(type, where: predicate, excluding: [], in: zone)
+        try count(type, where: predicate, drafts: [], in: zone)
     }
 
-    /// The count the public `count` returns, leaving out each value whose id is in `excluded`, as a context's drafts.
-    func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?, excluding excluded: Set<Snapshot.ID>, in zone: Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
+    /// The count the public `count` returns as if each of `drafts` were saved, as the internal `fetch` reads them.
+    func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?, drafts: [Snapshot], in zone: Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
         var arguments: [(any Sendable)?] = []
-        let condition: String = try self.condition(of: String(describing: type), where: predicate, excluding: excluded, in: zone, arguments: &arguments)
-        return try execute(#"SELECT count(*) FROM "values" WHERE \#(condition)"#, arguments).first?.first.flatMap { ($0 as? String).flatMap(Int.init) } ?? 0
+        let condition: String = try self.condition(of: String(describing: type), where: predicate, in: zone, arguments: &arguments)
+        let sql: String = #"SELECT count(*) FROM "values" WHERE \#(condition)"#
+        return try reading(drafts) { (connection) throws(Error) in
+            try connection.execute(sql, arguments).first?.first.flatMap { ($0 as? String).flatMap(Int.init) } ?? 0
+        }
     }
 
-    /// The SQL condition selecting the stored values of type `name` in `zone`, but not `excluded`, that `predicate`
-    /// accepts, binding its constants onto `arguments`.
+    /// Runs `body`, which only reads, on the connection with each of `drafts` written in as `Context.save()` would
+    /// leave it, then takes them out again, so one statement reads saved values and drafts alike, as SwiftData's
+    /// `ModelContext` answers a fetch from its store with its unsaved changes in it.
+    ///
+    /// The drafts go in under a savepoint that is always rolled back: nothing reaches the file, no observer hears of
+    /// them, and `Connection.changes` leaves them out. Each draft is written as it stands, with no merge, delete rule
+    /// or asset copy, since only the query reads it. A query with no drafts runs as it is.
+    private func reading<Result: Sendable>(_ drafts: [Snapshot], _ body: (borrowing Connection) throws(Error) -> Result) throws(Error) -> Result {
+        try connection.withLock { (connection) throws(Error) -> Result in
+            guard !drafts.isEmpty else { return try body(connection) }
+            let changes: Int = connection.changes
+            try connection.execute("SAVEPOINT drafts")
+            defer {
+                _ = try? connection.execute("ROLLBACK TO drafts")
+                _ = try? connection.execute("RELEASE drafts")
+                connection.discarded += connection.changes - changes
+            }
+            for draft in drafts {
+                // A reference's removal is written by its key alone, its ends read from the row already saved.
+                try connection.update(draft.id.key, value: draft.json.map { String(decoding: $0, as: UTF8.self) }, base: nil, modified: nil)
+            }
+            return try body(connection)
+        }
+    }
+
+    /// The SQL condition selecting the stored values of type `name` in `zone` that `predicate` accepts, binding its
+    /// constants onto `arguments`.
     ///
     /// - Throws: `.unsupportedPredicate` when SQLite cannot run part of `predicate`.
-    func condition<T: Decodable>(
-        of name: String, where predicate: Predicate<T>?, excluding excluded: Set<Snapshot.ID>, in zone: Zone, arguments: inout [(any Sendable)?]
-    ) throws(Error) -> String {
+    func condition<T: Decodable>(of name: String, where predicate: Predicate<T>?, in zone: Zone, arguments: inout [(any Sendable)?]) throws(Error) -> String {
         let (zoneCondition, zoneArguments) = Self.condition(for: zone)
         arguments += zoneArguments
         // The type is written out, not bound, so a partial index on one type applies.
-        var condition: String = "type = \(name.sqlLiteral) AND \(zoneCondition) AND value IS NOT NULL"
-        if !excluded.isEmpty {
-            let (listed, listArguments) = Self.condition(for: excluded)
-            condition += " AND NOT \(listed)"
-            arguments += listArguments
-        }
+        let condition: String = "type = \(name.sqlLiteral) AND \(zoneCondition) AND value IS NOT NULL"
         guard let predicate else { return condition }
         let filter = try PredicateSQL(predicate, on: #""values".value"#, schema: schemas[name], relationships: relationships, zone: (zoneCondition, zoneArguments))
         arguments += filter.arguments

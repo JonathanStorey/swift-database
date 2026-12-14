@@ -139,6 +139,7 @@ struct ContextTests {
         let context = try context()
         try context.database.transaction { $0.insert(Note(id: "1", title: "A")) }
         context.database.waitForObservers()
+        context.database.waitForObservers()
         let transactions = Mutex(0)
         let observer = context.database.observe { _ in transactions.withLock { $0 += 1 } }
         try context.save()
@@ -986,6 +987,26 @@ struct ContextQueryTests {
         }
     }
 
+    @Test func aQueryOverDraftsLeavesNothingBehind() throws {
+        let context = try context()
+        context.database.waitForObservers()
+        let transactions = Mutex(0)
+        let observer = context.database.observe { _ in transactions.withLock { $0 += 1 } }
+        defer { withExtendedLifetime(observer) {} }
+        context.insert(Note(id: "20", title: "new"))
+        try context.delete(Note.self, id: "3")
+        let changes: Int = context.database.changes
+        #expect(try context.fetch(Note.self, sortBy: [SortDescriptor(\Note.title)], limit: 2).map(\.title) == ["a", "b"])
+        #expect(try context.count(Note.self) == 9)
+        #expect(context.database.changes == changes, "Drafts written in for a query are not counted as writes.")
+        #expect(try context.database.text(#"SELECT count(*) FROM "values" WHERE value IS NOT NULL"#) == [["9"]], "Every draft was taken out again.")
+        #expect(try context.database.fetch(Note.self, id: "20") == nil && context.database.fetch(Note.self, id: "3") != nil)
+        context.database.waitForObservers()
+        #expect(transactions.withLock { $0 } == 0, "No observer hears of a query.")
+        try context.save()
+        #expect(try context.database.count(Note.self) == 9)
+    }
+
     @Test func aDraftedReferenceChangesARelationshipQuery() throws {
         typealias Note = ReferenceTests.Note
         typealias Tag = ReferenceTests.Tag
@@ -1046,6 +1067,7 @@ struct ContextAutosaveTests {
 
     @Test func eachChangeRestartsTheWait() async throws {
         let context = try context(autosave: .whenIdle(for: .milliseconds(500)))
+        context.database.waitForObservers()
         let transactions = Mutex(0)
         let observer = context.database.observe { _ in transactions.withLock { $0 += 1 } }
         context.insert(Note(id: "1", title: "A"))
