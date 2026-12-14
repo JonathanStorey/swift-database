@@ -13,6 +13,9 @@ struct Connection: ~Copyable {
     /// Each statement prepared so far, by its SQL, kept to run again. Preparing one reads the whole schema, every
     /// `@Indexed` property's index included, which costs more than most statements take to run.
     private let statements: UnsafeMutablePointer<[String: OpaquePointer]>
+    /// How many of SQLite's counted writes were rolled back on purpose, as a context's drafts written in for one query,
+    /// so `changes` leaves them out.
+    var discarded: Int = 0
 
     init(path: String) throws(DatabaseError) {
         var handle: OpaquePointer?
@@ -30,8 +33,9 @@ struct Connection: ~Copyable {
     }
 
     /// How many rows this connection's statements have inserted, updated or deleted since it opened, which grows with
-    /// every write and never goes back, so a count that is unchanged means nothing was written in between.
-    var changes: Int { Int(sqlite3_total_changes64(handle)) }
+    /// every write and never goes back, so a count that is unchanged means nothing was written in between. Writes
+    /// rolled back on purpose, as `discarded` counts them, are left out.
+    var changes: Int { Int(sqlite3_total_changes64(handle)) - discarded }
 
     deinit {
         for statement in statements.pointee.values { sqlite3_finalize(statement) }

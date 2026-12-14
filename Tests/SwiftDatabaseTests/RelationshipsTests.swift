@@ -160,6 +160,22 @@ struct RelationshipsTests {
         #expect(try context.fetch(Book.self, where: #Predicate { !$0.$authors.ids.contains(one) }).map(\.id).sorted() == ["b2", "b3"])
     }
 
+    @Test func aPredicateReadsDraftedIDs() throws {
+        let context = try context()
+        try Book(id: "b1").$authors.insert(Author(id: 1), using: context)
+        try context.save()
+        // Unsaved: b2 gains author 1, b1 loses it, and b3 is new with none.
+        try Book(id: "b2").$authors.insert(Author(id: 1), using: context)
+        try Book(id: "b1").$authors.remove(Author(id: 1), using: context)
+        context.insert(Book(id: "b3"))
+        let one: Int = 1
+        #expect(try context.fetch(Book.self, where: #Predicate { $0.$authors.ids.contains(one) }).map(\.id) == ["b2"])
+        #expect(try context.fetch(Book.self, where: #Predicate { $0.$authors.ids.isEmpty }).map(\.id) == ["b1", "b3"])
+        #expect(try context.count(Book.self, where: #Predicate { $0.$authors.ids.contains(one) }) == 1)
+        #expect(try context.fetch(Author.self, where: #Predicate { $0.$books.ids.contains("b2") }).map(\.id) == [1], "From the answering side.")
+        #expect(try context.database.fetch(Book.self, where: #Predicate { $0.$authors.ids.contains(one) }).map(\.id) == ["b1"], "Nothing saved.")
+    }
+
     @Test func aContextWritesByKeyPath() throws {
         let context = try context()
         let shelf = Shelf(id: "s1")

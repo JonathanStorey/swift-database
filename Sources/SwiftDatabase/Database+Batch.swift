@@ -99,7 +99,7 @@ extension Database {
             let name: String = String(describing: type)
             changes.append(.updating(selecting: { (database) throws(Error) in
                 var arguments: [(any Sendable)?] = []
-                let condition: String = try database.condition(of: name, where: predicate, excluding: [], in: zone, arguments: &arguments)
+                let condition: String = try database.condition(of: name, where: predicate, in: zone, arguments: &arguments)
                 return (condition, arguments)
             }, edit: Self.editing(type, keeping: { AnyHashable($0.id) }, with: edit)))
         }
