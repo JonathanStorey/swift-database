@@ -98,6 +98,7 @@ public struct References<Target: Codable & Identifiable>: RandomAccessCollection
 
     /// The values, as `[Target]`, which the macro's property reads.
     public var wrappedValue: [Target] {
+        Relationship.Address.reading?.found = address
         #if canImport(SwiftUI)
         return loaded(observing: nil)
         #else

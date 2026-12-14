@@ -25,7 +25,7 @@ struct ReferenceMacroTests {
             public struct Folder {
                 public var notes: [Note] {
                     get {
-                        _notes.wrappedValue
+                        $notes.wrappedValue
                     }
                 }
 
@@ -48,9 +48,6 @@ struct ReferenceMacroTests {
                     static var source: String? {
                         nil
                     }
-                    static var keyPath: PartialKeyPath<Holder> {
-                        \\Holder.notes
-                    }
                 }
 
                 public var $notes: References<Note> {
@@ -72,7 +69,7 @@ struct ReferenceMacroTests {
             struct Tag {
                 var notes: [Note] {
                     get {
-                        _notes.wrappedValue
+                        $notes.wrappedValue
                     }
                 }
 
@@ -94,9 +91,6 @@ struct ReferenceMacroTests {
                     }
                     static var source: String? {
                         "tags"
-                    }
-                    static var keyPath: PartialKeyPath<Holder> {
-                        \\Holder.notes
                     }
                 }
 
@@ -144,7 +138,7 @@ struct ReferenceMacroTests {
             struct Note {
                 var folder: Folder? {
                     get {
-                        _folder.wrappedValue
+                        $folder.wrappedValue
                     }
                 }
 
@@ -166,9 +160,6 @@ struct ReferenceMacroTests {
                     }
                     static var source: String? {
                         "notes"
-                    }
-                    static var keyPath: PartialKeyPath<Holder> {
-                        \\Holder.folder
                     }
                 }
 
@@ -222,7 +213,7 @@ struct ReferenceMacroTests {
                 struct Note {
                     var tags: [Tag] {
                         get {
-                            _tags.wrappedValue
+                            $tags.wrappedValue
                         }
                     }
                 }
@@ -253,7 +244,7 @@ struct ReferenceMacroTests {
             expands: """
             var folder: Folder? {
                 get {
-                    _folder.wrappedValue
+                    $folder.wrappedValue
                 }
             }
             """,

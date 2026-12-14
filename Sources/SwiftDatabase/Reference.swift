@@ -79,6 +79,7 @@ public struct Reference<Target: Codable & Identifiable>: Hashable where Target.I
 
     /// The value, which the macro's property reads: `nil` in a model, or without a context.
     public var wrappedValue: Target? {
+        Relationship.Address.reading?.found = address
         #if canImport(SwiftUI)
         return loaded()
         #else

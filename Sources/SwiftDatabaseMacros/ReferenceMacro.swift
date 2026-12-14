@@ -11,7 +11,7 @@ public import SwiftSyntaxMacros
 /// @References(deleteRule: .cascade) var notes: [Note]
 ///
 /// // inside `struct Folder`, expands to
-/// var notes: [Note] { get { _notes.wrappedValue } }
+/// var notes: [Note] { get { $notes.wrappedValue } }
 /// private var _notes = References<Note>()
 /// private var _relationship_notes = _RelationshipStorage<_Relationship_notes>()
 /// private enum _Relationship_notes: _RelationshipDescription {
@@ -39,7 +39,7 @@ extension ReferencesMacro: AccessorMacro {
     ) throws -> [AccessorDeclSyntax] {
         // The peer expansion reports a property that does not fit.
         guard let property: (name: String, target: String) = try? declaration.relationshipProperty(isMany: true) else { return [] }
-        return ["get { _\(raw: property.name).wrappedValue }"]
+        return ["get { $\(raw: property.name).wrappedValue }"]
     }
 }
 
@@ -111,7 +111,6 @@ extension ReferencesMacro: PeerMacro {
                 static var isMany: Bool { \(raw: isMany) }
                 static var deleteRule: Relationship.DeleteRule { .\(raw: deleteRule) }
                 static var source: String? { \(raw: source.map { "\"\($0)\"" } ?? "nil") }
-                static var keyPath: PartialKeyPath<Holder> { \\Holder.\(raw: property.name) }
             }
             """,
             """
@@ -180,7 +179,7 @@ private extension DeclSyntaxProtocol {
 /// @Reference(from: \Folder.notes) var folder: Folder?
 ///
 /// // inside `struct Note`, expands to
-/// var folder: Folder? { get { _folder.wrappedValue } }
+/// var folder: Folder? { get { $folder.wrappedValue } }
 /// private var _folder = Reference<Folder>()
 /// private var _relationship_folder = _RelationshipStorage<_Relationship_folder>()
 /// private enum _Relationship_folder: _RelationshipDescription { … static var isMany: Bool { false } … }
@@ -196,7 +195,7 @@ extension ReferenceMacro: AccessorMacro {
     ) throws -> [AccessorDeclSyntax] {
         // The peer expansion reports a property that does not fit.
         guard let property: (name: String, target: String) = try? declaration.relationshipProperty(isMany: false) else { return [] }
-        return ["get { _\(raw: property.name).wrappedValue }"]
+        return ["get { $\(raw: property.name).wrappedValue }"]
     }
 }
 
