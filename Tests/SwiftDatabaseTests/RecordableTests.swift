@@ -34,8 +34,12 @@ struct RecordableTests {
     }
 
     func render(_ id: Note.ID, in context: LocalDatabase.Context?, zone: Zone = .default) -> Seen {
+        render(Recordable(Note.self, id: id), in: context, zone: zone)
+    }
+
+    func render(_ note: Recordable<Note>, in context: LocalDatabase.Context?, zone: Zone = .default) -> Seen {
         let seen = Seen()
-        let editor = NoteEditor(note: Recordable(Note.self, id: id), seen: seen)
+        let editor = NoteEditor(note: note, seen: seen)
         if let context {
             _ = ImageRenderer(content: editor.databaseContext(context).databaseZone(zone)).cgImage
         } else {
@@ -86,6 +90,33 @@ struct RecordableTests {
         seen.assign?(Note(id: "a", title: "Work Edited"))
         #expect(try context.fetch(Note.self, id: "a", in: "Work")?.title == "Work Edited")
         #expect(try context.fetch(Note.self, id: "a")?.title == "A", "The default zone's is untouched.")
+    }
+
+    @Test func aNewValueIsShownAndInsertedOnlyOnceItChanges() throws {
+        let context = try context()
+        let seen = render(Recordable(Note(id: "new", title: "")), in: context)
+        #expect(seen.titles.last == "", "Shown as handed, though the context has none.")
+        #expect(seen.binding?.wrappedValue?.id == "new")
+
+        seen.assign?(Note(id: "new", title: ""))
+        seen.binding?.wrappedValue = Note(id: "new", title: "")
+        #expect(try context.fetch(Note.self, id: "new") == nil, "Unchanged, so nothing is inserted.")
+        #expect(!context.hasChanges)
+
+        seen.binding?.wrappedValue = Note(id: "new", title: "Typed")
+        #expect(try context.fetch(Note.self, id: "new")?.title == "Typed", "The first change inserts it.")
+    }
+
+    @Test func nilOnANewValueDeletesNothing() throws {
+        let context = try context()
+        render(Recordable(Note(id: "new", title: "")), in: context).assign?(nil)
+        #expect(try context.fetch(Note.self, id: "new") == nil)
+        #expect(try context.fetch(Note.self, id: "a") != nil)
+    }
+
+    @Test func aSavedValueHandedOverIsReadFromTheContext() throws {
+        let context = try context()
+        #expect(render(Recordable(Note(id: "a", title: "Stale")), in: context).titles.last == "A", "The context's value wins.")
     }
 
     @Test func withoutAContextNothingChanges() throws {

@@ -241,6 +241,11 @@ Setting `note`, or `$note`:
 - **Another value** is drafted as it is, and the property follows its id.
 - **`nil`** deletes the note shown, by its rules, as a draft that undo and `rollback()` bring back.
 
+A new value works as is: `Recordable(Note())` shows the empty note though the context has none, and inserts it only
+once it changes, compared by its JSON, so an editor opened on a new note and left at once inserts nothing. The value
+handed over is kept for the view's life, as `@State(initialValue:)` keeps its first, so a parent that makes a new note
+on every render keeps showing the first one. A note the context has is always read from the context.
+
 It holds only the id, so it never knows whether the note came from a query, a relationship or code, and it reads and
 writes in the environment's `databaseZone`, with no `in:`. Show a value from another zone under
 `.databaseZone(_:)` naming it, or a write saves a copy in the environment's zone.
