@@ -1,5 +1,7 @@
 import Foundation
+import Observation
 @testable import SwiftDatabase
+import Synchronization
 import Testing
 import Versioning
 #if canImport(SwiftUI)
@@ -33,8 +35,12 @@ struct RelationshipsTests {
 
     struct Tag: Codable, Hashable, Identifiable {
         var id: String
+        var name: String = ""
         @Relationships(from: \Book.tags) var books: [Book]
-        init(id: String) { self.id = id }
+        init(id: String, name: String = "") {
+            self.id = id
+            self.name = name
+        }
     }
 
     struct Author: Codable, Hashable, Identifiable {
@@ -174,6 +180,67 @@ struct RelationshipsTests {
         #expect(try context.count(Book.self, where: #Predicate { $0.$authors.ids.contains(one) }) == 1)
         #expect(try context.fetch(Author.self, where: #Predicate { $0.$books.ids.contains("b2") }).map(\.id) == [1], "From the answering side.")
         #expect(try context.database.fetch(Book.self, where: #Predicate { $0.$authors.ids.contains(one) }).map(\.id) == ["b1"], "Nothing saved.")
+    }
+
+    /// Books b1 tagged Rock, b2 tagged Jazz, b3 tagged both, and b4 untagged, saved.
+    func taggedBooks() throws -> LocalDatabase.Context {
+        let context = try context()
+        let rock = Tag(id: "rock", name: "Rock"), jazz = Tag(id: "jazz", name: "Jazz")
+        for (id, tags) in [("b1", [rock]), ("b2", [jazz]), ("b3", [rock, jazz])] {
+            let book = Book(id: id)
+            context.insert(book)
+            for tag in tags { try book.$tags.insert(tag, using: context) }
+        }
+        context.insert(Book(id: "b4"))
+        try context.save()
+        return context
+    }
+
+    @Test func aPredicateTestsTheRelatedValues() throws {
+        let context = try taggedBooks()
+        let database: LocalDatabase = context.database
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.$tags.contains { $0.name == "Rock" } }).map(\.id) == ["b1", "b3"])
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.$tags.allSatisfy { $0.name == "Rock" } }).map(\.id) == ["b1", "b4"],
+                "Every one of none holds, as in Swift.")
+        #expect(try database.fetch(Book.self, where: #Predicate { !$0.$tags.contains { $0.name.starts(with: "J") } }).map(\.id) == ["b1", "b4"])
+        #expect(try database.count(Book.self, where: #Predicate { $0.$tags.contains { $0.name == "Jazz" || $0.name == "Rock" } }) == 3)
+        #expect(try database.fetch(Tag.self, where: #Predicate { $0.$books.contains { $0.id == "b2" } }).map(\.id) == ["jazz"], "From the answering side.")
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.$tags.contains { $0.name == "Rock" } && $0.$tags.contains { $0.name == "Jazz" } }).map(\.id) == ["b3"])
+    }
+
+    @Test func aPredicateFindsARelatedValueByItsID() throws {
+        let context = try taggedBooks()
+        // Renamed in code only: still the same tag to the database.
+        let rock = Tag(id: "rock", name: "Renamed")
+        #expect(try context.database.fetch(Book.self, where: #Predicate { $0.$tags.contains(rock) }).map(\.id) == ["b1", "b3"])
+        #expect(try context.database.fetch(Book.self, where: #Predicate { !$0.$tags.contains(rock) }).map(\.id) == ["b2", "b4"])
+    }
+
+    @Test func aPredicateTestsDraftedRelatedValues() throws {
+        let context = try taggedBooks()
+        context.insert(Tag(id: "jazz", name: "Rock"))
+        try Book(id: "b4").$tags.insert(Tag(id: "punk", name: "Rock"), using: context)
+        #expect(try context.fetch(Book.self, where: #Predicate { $0.$tags.contains { $0.name == "Rock" } }).map(\.id) == ["b1", "b2", "b3", "b4"])
+        #expect(try context.database.fetch(Book.self, where: #Predicate { $0.$tags.contains { $0.name == "Rock" } }).map(\.id) == ["b1", "b3"], "Nothing saved.")
+    }
+
+    @Test func aRelatedValuesRelationshipCannotBeTested() throws {
+        let context = try taggedBooks()
+        #expect(throws: DatabaseError.self) {
+            try context.database.fetch(Book.self, where: #Predicate { $0.$tags.contains { $0.$books.ids.isEmpty } })
+        }
+    }
+
+    @Test func aQueryOnRelatedValuesFollowsTheirEdits() throws {
+        let context = try taggedBooks()
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = try? context.fetch(Book.self, where: #Predicate { $0.$tags.contains { $0.name == "Rock" } })
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        context.insert(Tag(id: "jazz", name: "Rock"))
+        #expect(changed.withLock { $0 }, "Renaming a tag can change which books the query finds.")
     }
 
     @Test func aContextWritesByKeyPath() throws {
