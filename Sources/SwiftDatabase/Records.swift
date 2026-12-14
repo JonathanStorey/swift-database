@@ -5,6 +5,15 @@ public import SwiftUI
 import Foundation
 #endif
 
+extension RecordsContext {
+    /// `value` as this context has it now, read again in `zone` when anything `stamp` names changed since, observing it
+    /// for the view reading it, or `nil` when it did not change or is gone.
+    func current<Value: Codable & Identifiable>(_ value: Value, stamp: Stamp, zone: Zone?) -> Value? where Value.ID: Codable & Sendable {
+        guard !isCurrent(stamp, observing: true) else { return nil }
+        return (try? fetch(Value.self, id: value.id, zone: zone))??.value
+    }
+}
+
 /// A context `@Records`, `@References` and `@Reference` read and change without knowing its server: `@Records` gives
 /// each zone, `nil` for `Zone.default`, and `@References` and `@Reference` give their property's address, which keeps
 /// the value it belongs to and the zone it was fetched from.
