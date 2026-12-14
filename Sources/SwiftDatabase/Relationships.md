@@ -1,7 +1,9 @@
-# `@Relationships`
+# `@Relationships` and `@Relationship`
 
-`@Relationships` declares a relationship to many values with one attribute that works in both places it is needed: on a
-model struct, where it describes the relationship, and in a SwiftUI view, where it shows the related values live.
+`@Relationships` declares a relationship to many values, and `@Relationship` a relationship to one, each with one
+attribute that works in both places it is needed: on a model struct, where it describes the relationship, and in a
+SwiftUI view, where it shows the related values live. The singular mirrors the plural in every part, and has its own
+section below.
 
 ```swift
 struct Shelf: Codable, Identifiable {
@@ -24,8 +26,9 @@ struct ShelfBooks: View {
 }
 ```
 
-It sits beside `@Reference` and `@References`, which stay as they are. The two kinds pair with each other, so
-`@Reference(from: \Shelf.books) var shelf: Reference<Shelf>` answers a `@Relationships` property.
+It sits beside `@Reference` and `@References`, which stay as they are. All four pair with each other, so
+`@Relationship(from: \Shelf.books) var shelf: Shelf?` and `@Reference(from: \Shelf.books) var shelf: Reference<Shelf>`
+both answer a `@Relationships` property.
 
 ## Public behavior
 
@@ -35,7 +38,7 @@ It sits beside `@Reference` and `@References`, which stay as they are. The two k
 | --- | --- |
 | `@Relationships var books: [Book]` | One-sided, or answered by a `from:` on `Book`. Deleting the holder deletes only the references. |
 | `@Relationships(deleteRule: .cascade)` | Deleting the holder deletes the books too. Needs an answer on `Book` that holds one. |
-| `@Relationships(deleteRule: .deleteOrphans)` | Deleting the holder deletes each book nothing else refers to. |
+| `@Relationships(deleteRule: .deleteOrphans)` | Deleting the holder, or removing a book, deletes each book nothing else refers to. |
 | `@Relationships(from: \Book.authors)` | This property is the other side of `Book.authors`. `\Author.self` makes a property its own other side. |
 
 The property is a single `var` of type `[Target]` with no initial value. Any other shape, such as `References<Book>`
@@ -61,10 +64,20 @@ or `Book?`, is refused with a Fix-It that writes `[Book]`.
 | --- | --- |
 | `try context.fetch(\Author.$books, of: 1)` | The author's books, drafts included, without fetching the author. `Database` has the same. |
 | `try context.insert(book, into: shelf, at: \.$books)` | Adds a reference, as `insert(_:using:)` does. |
-| `try context.remove(book, from: shelf, at: \.$books)` | Removes a reference. Both values stay. |
+| `try context.remove(book, from: shelf, at: \.$books)` | Removes a reference, as `remove(_:using:)` does. |
 | `batch.insert(book, into: shelf, at: \.$books)` | Adds a reference in a transaction, inserting either value the database has none of. |
 | `batch.insert(id: "b1", into: "s1", at: \Shelf.$books)` | Adds a reference by ids alone, inserting no value, for an import or a seed. |
-| `batch.remove(book, from: shelf, at: \.$books)`, `batch.remove(id:from:at:)` | Remove a reference. Both values stay. |
+| `batch.remove(book, from: shelf, at: \.$books)`, `batch.remove(id:from:at:)` | Remove a reference, as `remove(_:using:)` does, checking `.deleteOrphans` when the transaction ends. |
+
+### Removing and the delete rule
+
+The delete rule says what happens to a target when its holder lets go of it. Deleting the holder lets go of every
+target, as the table above says. Removing a reference lets go of one, and only `.deleteOrphans` acts on it: when the
+context saves, or the batch's transaction ends, each target a `.deleteOrphans` property let go of is deleted, by its
+own rules, if nothing holds it then. Checking at the save, not at the call, is what makes a move safe: a book removed
+from one shelf and added to another within one save is never an orphan. `.cascade` acts only on deleting the holder,
+since every move would otherwise delete the value partway through, as JPA keeps `orphanRemoval` apart from cascade.
+`.nullify` keeps both values.
 
 ### In a predicate
 
@@ -196,8 +209,49 @@ observes only that value's stamp, so an edit refreshes its row alone. Its setter
 from different values differ. It is `Sendable`, and decoding and merging happen off the main actor. Its SwiftUI parts
 are touched only on the main actor, inside `MainActor.assumeIsolated`.
 
+## `@Relationship`: one value
+
+```swift
+struct Book: Codable, Identifiable {
+    var id: String
+    @Relationship(from: \Shelf.books) var shelf: Shelf?
+    @Relationship(deleteRule: .deleteOrphans) var cover: Cover?
+}
+
+struct BookShelf: View {
+    @Relationship var shelf: Shelf?
+    init(book: Book) { _shelf = book.$shelf }
+
+    var body: some View {
+        Picker("Shelf", selection: $shelf.binding) {
+            Text("None").tag(Shelf?.none)
+            ForEach(shelves) { Text($0.name).tag(Optional($0)) }
+        }
+    }
+}
+```
+
+- The property is a single `var` of type `Target?`. Any other shape is refused with a Fix-It that writes `Shelf?`.
+- `shelf` is always `nil` in a model, as `books` is empty. In a view handed `book.$shelf` with a context, it is the
+  shelf, live.
+- `$shelf` is a `Related<Shelf>`, the singular `Relationships`. It is named `Related` because `Relationship` is the
+  namespace of `Relationship.DeleteRule`. It carries `id: Shelf.ID?` (the stored id, readable anywhere),
+  `deleteRule`, `inverse` and `isLive`.
+- `$shelf.insert(_:)` points the book at another shelf, replacing the reference, and `$shelf.remove()` drops it, as does `$shelf.remove(shelf)`, but only while the book holds that shelf. Both
+  use the environment's context, warn without one, and return whether they changed anything. `insert(_:using:)`,
+  `remove(using:)` and `remove(_:using:)` take a context and work anywhere. The shelf let go of follows the rule, as for the plural.
+- `$shelf.binding` is a `Binding<Shelf?>` for a `Picker` or a detail view. Setting a value with the same id drafts an
+  edit of the shelf itself, another id points the book at it, and `nil` removes the reference. It never deletes.
+- Reads without the holder: `context.fetch(book.$shelf)` and `context.fetch(\Book.$shelf, of: "b1")`, and the same on
+  `Database`, each give `Shelf?`.
+- Writes by key path: `context.insert(shelf, into: book, at: \.$shelf)`, `context.remove(_:from:at:)`, and the batch
+  `insert`/`remove` forms by value and by id, as for the plural.
+- Predicates: `#Predicate<Book> { $0.$shelf.id == shelfID }`, `$0.$shelf.id == nil` and `!=`.
+- The macro writes what `@Relationships` writes, with `Related<Shelf>` as the storage and `isMany` `false`.
+
 ## Not yet
 
 - **Predicates on the values themselves.** A predicate tests the ids, not the related values' properties, as
   `$0.$authors.contains { $0.name == "A" }` would. Fetch the authors first, then test their ids.
-- **To-one.** A singular `@Relationship` is the next step. Until then, `@Reference` holds one.
+- **Retiring the old kinds.** `Reference`, `References`, `@Reference`, `@References` and `@Referenced` stay until
+  the new pair has replaced them in the app.

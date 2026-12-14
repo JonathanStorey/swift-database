@@ -20,8 +20,20 @@ struct RelationshipsTests {
     struct Book: Codable, Hashable, Identifiable {
         var id: String
         var title: String = ""
-        @Reference(from: \Shelf.books) var shelf: Reference<Shelf>
+        @Relationship(from: \Shelf.books) var shelf: Shelf?
+        @Relationship(deleteRule: .deleteOrphans) var cover: Cover?
         @Relationships var authors: [Author]
+        @Relationships(deleteRule: .deleteOrphans) var tags: [Tag]
+        init(id: String) { self.id = id }
+    }
+
+    struct Cover: Codable, Hashable, Identifiable {
+        var id: String
+    }
+
+    struct Tag: Codable, Hashable, Identifiable {
+        var id: String
+        @Relationships(from: \Book.tags) var books: [Book]
         init(id: String) { self.id = id }
     }
 
@@ -32,7 +44,7 @@ struct RelationshipsTests {
     }
 
     func context() throws -> LocalDatabase.Context {
-        LocalDatabase.Context(try LocalDatabase(for: [Shelf.self, Book.self, Author.self], file: nil))
+        LocalDatabase.Context(try LocalDatabase(for: [Shelf.self, Book.self, Author.self, Tag.self, Cover.self], file: nil))
     }
 
     @Test func aModelHoldsNoValuesButKnowsItsProperty() {
@@ -62,7 +74,7 @@ struct RelationshipsTests {
         let author: String = try JSONSchema(for: Author.self).description
         #expect(author.contains(#""x-reference":"Author.books: References<Book>","x-source":"authors""#), "\(author)")
 
-        let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self], file: nil)
+        let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self, Tag.self, Cover.self], file: nil)
         #expect(database.relationships["Shelf.books"]?.kind == .oneToMany)
         #expect(database.relationships["Shelf.books"]?.deleteRule == .cascade)
         #expect(database.relationships["Book.authors"]?.kind == .manyToMany)
@@ -79,7 +91,8 @@ struct RelationshipsTests {
         #expect(try context.fetch(shelf.$books).map(\.id) == ["b1", "b2"])
         #expect(try context.fetch(Shelf.self, id: "s1") != nil, "The shelf is inserted with its first book.")
         let fetched: Book = try #require(try context.fetch(Book.self, id: "b2"))
-        #expect(try context.fetch(fetched.shelf)?.id == "s1", "The other side reads it.")
+        #expect(try context.fetch(fetched.$shelf)?.id == "s1", "The other side reads it.")
+        #expect(fetched.$shelf.id == "s1")
 
         #expect(try shelf.$books.remove(Book(id: "b1"), using: context))
         #expect(try !shelf.$books.remove(Book(id: "b1"), using: context))
@@ -157,7 +170,7 @@ struct RelationshipsTests {
     }
 
     @Test func aBatchWritesByKeyPathAndID() throws {
-        let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self], file: nil)
+        let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self, Tag.self, Cover.self], file: nil)
         let shelf = Shelf(id: "s1")
         try database.transaction { batch in
             batch.insert(Book(id: "b1"), into: shelf, at: \.$books)
@@ -174,6 +187,145 @@ struct RelationshipsTests {
         #expect(try database.fetch(Book.self, id: "b1") != nil, "Both values stay.")
     }
 
+    @Test func removingFromADeleteOrphansPropertyDeletesWhatNothingHoldsAtSave() throws {
+        let context = try context()
+        let (one, two) = (Book(id: "b1"), Book(id: "b2"))
+        try one.$tags.insert(Tag(id: "lone"), using: context)
+        try one.$tags.insert(Tag(id: "shared"), using: context)
+        try two.$tags.insert(Tag(id: "shared"), using: context)
+        try context.save()
+
+        try one.$tags.remove(Tag(id: "lone"), using: context)
+        try one.$tags.remove(Tag(id: "shared"), using: context)
+        #expect(try context.fetch(Tag.self, id: "lone") != nil, "Checked at save, not at the remove.")
+        try context.save()
+        #expect(try context.fetch(Tag.self, id: "lone") == nil, "Nothing holds it.")
+        #expect(try context.fetch(Tag.self, id: "shared") != nil, "Another book holds it.")
+    }
+
+    @Test func aValueMovedWithinOneSaveStays() throws {
+        let context = try context()
+        let (one, two) = (Book(id: "b1"), Book(id: "b2"))
+        try one.$tags.insert(Tag(id: "t"), using: context)
+        try context.insert(two)
+        try context.save()
+
+        try one.$tags.remove(Tag(id: "t"), using: context)
+        try two.$tags.insert(Tag(id: "t"), using: context)
+        try context.save()
+        #expect(try context.fetch(Tag.self, id: "t") != nil)
+        #expect(try context.fetch(\Book.$tags, of: "b2").map(\.id) == ["t"])
+    }
+
+    @Test func removingFromOtherRulesKeepsBothValues() throws {
+        let context = try context()
+        let book = Book(id: "b1")
+        try book.$authors.insert(Author(id: 1), using: context)
+        try Shelf(id: "s1").$books.insert(book, using: context)
+        try context.save()
+        try book.$authors.remove(Author(id: 1), using: context)
+        try Shelf(id: "s1").$books.remove(book, using: context)
+        try context.save()
+        #expect(try context.fetch(Author.self, id: 1) != nil, ".nullify")
+        #expect(try context.fetch(Book.self, id: "b1") != nil, ".cascade is for deleting the holder only.")
+    }
+
+    @Test func aBatchRemoveDeletesOrphansAtTheEndOfItsTransaction() throws {
+        let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self, Tag.self, Cover.self], file: nil)
+        try database.transaction { batch in
+            batch.insert(Tag(id: "t"), into: Book(id: "b1"), at: \.$tags)
+            batch.insert(Tag(id: "u"), into: Book(id: "b1"), at: \.$tags)
+            batch.insert(Book(id: "b2"))
+        }
+        try database.transaction { batch in
+            batch.remove(id: "t", from: "b1", at: \Book.$tags)
+            batch.remove(id: "u", from: "b1", at: \Book.$tags)
+            batch.insert(id: "u", into: "b2", at: \Book.$tags)
+        }
+        #expect(try database.fetch(Tag.self, id: "t") == nil)
+        #expect(try database.fetch(Tag.self, id: "u") != nil, "Moved in the same transaction.")
+    }
+
+    @Test func aSingleValueIsNilInAModelAndKnowsItsProperty() throws {
+        let book = Book(id: "b1")
+        #expect(book.shelf == nil && book.$shelf.id == nil && !book.$shelf.isLive)
+        #expect(book.$shelf.inverse == "books")
+        #expect(book.$cover.deleteRule == .deleteOrphans)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        #expect(String(decoding: try encoder.encode(book), as: UTF8.self) == #"{"id":"b1","title":""}"#)
+        let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self, Tag.self, Cover.self], file: nil)
+        #expect(database.relationships["Book.shelf"]?.kind == .oneToMany)
+        #expect(database.relationships["Book.shelf"]?.isMany == false)
+        #expect(database.relationships["Book.cover"]?.kind == .toOne)
+    }
+
+    @Test func aSingleValueIsSetAndRemovedThroughAContext() throws {
+        let context = try context()
+        let book = Book(id: "b1")
+        #expect(try book.$shelf.insert(Shelf(id: "s1"), using: context))
+        #expect(try !book.$shelf.insert(Shelf(id: "s1"), using: context), "Held already.")
+        #expect(try context.fetch(book.$shelf)?.id == "s1")
+        #expect(try context.fetch(Shelf(id: "s1").$books).map(\.id) == ["b1"], "The other side reads it.")
+
+        #expect(try book.$shelf.insert(Shelf(id: "s2"), using: context))
+        #expect(try context.fetch(book.$shelf)?.id == "s2", "Setting another replaces it.")
+        #expect(try context.fetch(Shelf(id: "s1").$books).isEmpty)
+
+        #expect(try !book.$shelf.remove(Shelf(id: "s1"), using: context), "Not the shelf it holds.")
+        #expect(try context.fetch(book.$shelf)?.id == "s2")
+        #expect(try book.$shelf.remove(Shelf(id: "s2"), using: context))
+        #expect(try !book.$shelf.remove(using: context))
+        try book.$shelf.insert(Shelf(id: "s2"), using: context)
+        #expect(try book.$shelf.remove(using: context))
+        #expect(try context.fetch(book.$shelf) == nil)
+        #expect(try context.fetch(Shelf.self, id: "s2") != nil, ".nullify keeps it.")
+    }
+
+    @Test func aSingleValueByKeyPathPredicateAndBatch() throws {
+        let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self, Tag.self, Cover.self], file: nil)
+        try database.transaction { batch in
+            batch.insert(Shelf(id: "s1"), into: Book(id: "b1"), at: \.$shelf)
+            batch.insert(Book(id: "b2"))
+            batch.insert(Shelf(id: "s2"))
+            batch.insert(id: "s2", into: "b2", at: \Book.$shelf)
+            batch.insert(Book(id: "b3"))
+        }
+        #expect(try database.fetch(\Book.$shelf, of: "b1")?.id == "s1")
+        #expect(try database.fetch(\Book.$shelf, of: "b3") == nil)
+        #expect(try database.fetch(Book.self, id: "b2")?.$shelf.id == "s2")
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.$shelf.id == "s1" }).map(\.id) == ["b1"])
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.$shelf.id == nil }).map(\.id) == ["b3"])
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.$shelf.id != "s1" }).map(\.id) == ["b2", "b3"])
+
+        try database.transaction { batch in
+            batch.remove(Shelf(id: "s1"), from: Book(id: "b1"), at: \.$shelf)
+            batch.remove(id: "s2", from: "b2", at: \Book.$shelf)
+        }
+        #expect(try database.fetch(\Book.$shelf, of: "b1") == nil)
+        #expect(try database.fetch(\Book.$shelf, of: "b2") == nil)
+
+        let context = LocalDatabase.Context(database)
+        try context.insert(Shelf(id: "s1"), into: Book(id: "b1"), at: \.$shelf)
+        #expect(try context.fetch(\Book.$shelf, of: "b1")?.id == "s1")
+        try context.remove(Shelf(id: "s1"), from: Book(id: "b1"), at: \.$shelf)
+        #expect(try context.fetch(\Book.$shelf, of: "b1") == nil)
+    }
+
+    @Test func pointingADeleteOrphansValueElsewhereLetsGoOfTheOldOne() throws {
+        let context = try context()
+        let book = Book(id: "b1")
+        try book.$cover.insert(Cover(id: "c1"), using: context)
+        try context.save()
+        try book.$cover.insert(Cover(id: "c2"), using: context)
+        try context.save()
+        #expect(try context.fetch(Cover.self, id: "c1") == nil, "Nothing holds it.")
+        #expect(try context.fetch(\Book.$cover, of: "b1")?.id == "c2")
+        try book.$cover.remove(using: context)
+        try context.save()
+        #expect(try context.fetch(Cover.self, id: "c2") == nil)
+    }
+
     @Test func withoutAContextAModelChangesNothing() {
         #expect(!Shelf(id: "s1").$books.insert(Book(id: "b1")), "Outside a view there is no context, which is a runtime warning.")
         #expect(!Shelf(id: "s1").$books.remove(Book(id: "b1")))
@@ -185,6 +337,8 @@ struct RelationshipsTests {
         var books: [[String]] = []
         var isLive: [Bool] = []
         var bindings: [Binding<Book>] = []
+        var shelves: [String?] = []
+        var shelfBindings: [Binding<Shelf?>] = []
     }
 
     /// The same attribute as the model, bare, set from the model's `$books`.
@@ -219,6 +373,45 @@ struct RelationshipsTests {
         _ = ImageRenderer(content: ShelfBooks(shelf: shelf, seen: none)).cgImage
         #expect(none.books.last == [], "Without a context there are no values.")
         #expect(none.isLive.last == false)
+    }
+
+    /// The same attribute as the model's one shelf, bare, set from the model's `$shelf`.
+    struct BookShelf: View {
+        @Relationship var shelf: Shelf?
+        let seen: Seen
+
+        init(book: Book, seen: Seen) {
+            _shelf = book.$shelf
+            self.seen = seen
+        }
+
+        var body: some View {
+            let _ = seen.shelves.append(shelf?.id)
+            let _ = seen.shelfBindings.append($shelf.binding)
+            Text(shelf?.id ?? "None")
+        }
+    }
+
+    @Test func aViewHandedTheModelsRelationshipReadsItLiveAndBindsIt() throws {
+        let context = try context()
+        let book = Book(id: "b1")
+        try book.$shelf.insert(Shelf(id: "s1"), using: context)
+
+        let seen = Seen()
+        _ = ImageRenderer(content: BookShelf(book: book, seen: seen).databaseContext(context)).cgImage
+        #expect(seen.shelves.last == "s1")
+        let binding: Binding<Shelf?> = try #require(seen.shelfBindings.last)
+        #expect(binding.wrappedValue?.id == "s1")
+
+        binding.wrappedValue = Shelf(id: "s2")
+        #expect(try context.fetch(book.$shelf)?.id == "s2", "Another id points the book at it.")
+        binding.wrappedValue = nil
+        #expect(try context.fetch(book.$shelf) == nil, "nil removes the reference.")
+        #expect(try context.fetch(Shelf.self, id: "s2") != nil, "and keeps the shelf.")
+
+        let none = Seen()
+        _ = ImageRenderer(content: BookShelf(book: book, seen: none)).cgImage
+        #expect(none.shelves.last == .some(nil), "Without a context there is no value.")
     }
 
     /// Each book as a binding, in a `ForEach` and in a `List`.

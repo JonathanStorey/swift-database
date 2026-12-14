@@ -4,9 +4,9 @@ import SwiftSyntaxMacroExpansion
 import SwiftSyntaxMacrosGenericTestSupport
 import Testing
 
-/// What `@Relationships` writes, and what it refuses.
+/// What `@Relationships` and `@Relationship` write, and what they refuse.
 struct RelationshipsMacroTests {
-    let macros: [String: MacroSpec] = ["Relationships": MacroSpec(type: RelationshipsMacro.self)]
+    let macros: [String: MacroSpec] = ["Relationships": MacroSpec(type: RelationshipsMacro.self), "Relationship": MacroSpec(type: RelationshipMacro.self)]
 
     func expect(_ source: String, expands expanded: String, diagnostics: [DiagnosticSpec] = [], applying fixIts: [String]? = nil, fixed: String? = nil, sourceLocation: Testing.SourceLocation = #_sourceLocation) {
         assertMacroExpansion(source, expandedSource: expanded, diagnostics: diagnostics, macroSpecs: macros, applyFixIts: fixIts, fixedSource: fixed, indentationWidth: .spaces(4)) { failure in
@@ -122,6 +122,75 @@ struct RelationshipsMacroTests {
             fixed: """
             struct Folder {
                 @Relationships var notes: [Note]
+            }
+            """
+        )
+    }
+
+    @Test func aSingleValueIsRelatedAndNotMany() {
+        expect(
+            """
+            struct Note {
+                @Relationship(from: \\Folder.notes) var folder: Folder?
+            }
+            """,
+            expands: """
+            struct Note {
+                var folder: Folder? {
+                    get {
+                        _folder.wrappedValue
+                    }
+                }
+
+                private var _folder = Related<Folder>()
+
+                private var _relationship_folder = _RelationshipStorage<_Relationship_folder>()
+
+                private enum _Relationship_folder: _RelationshipDescription {
+                    typealias Holder = Note
+                    typealias Target = Folder
+                    static var name: String {
+                        "folder"
+                    }
+                    static var isMany: Bool {
+                        false
+                    }
+                    static var deleteRule: Relationship.DeleteRule {
+                        .nullify
+                    }
+                    static var source: String? {
+                        "notes"
+                    }
+                }
+
+                var $folder: Related<Folder> {
+                    _folder.held(by: self, from: _relationship_folder)
+                }
+            }
+            """
+        )
+    }
+
+    @Test func aSingleValueOfAnotherShapeIsRefusedWithAFixIt() {
+        expect(
+            """
+            struct Note {
+                @Relationship var folder: Reference<Folder>
+            }
+            """,
+            expands: """
+            struct Note {
+                var folder: Reference<Folder>
+            }
+            """,
+            diagnostics: [
+                DiagnosticSpec(message: "@Relationship's property is Folder?, not Reference<Folder>.", line: 2, column: 31,
+                               fixIts: [FixItSpec(message: "Use Folder?")]),
+            ],
+            applying: ["Use Folder?"],
+            fixed: """
+            struct Note {
+                @Relationship var folder: Folder?
             }
             """
         )

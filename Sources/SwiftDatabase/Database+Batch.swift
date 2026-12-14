@@ -328,7 +328,7 @@ extension Database {
         }
 
         /// Removes `target` from the `@Relationships` property at `keyPath` of `source` in `zone`. Both values stay,
-        /// whatever the delete rule.
+        /// unless the property is `.deleteOrphans` and nothing holds `target` when the transaction ends.
         public mutating func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             _ target: Target, from source: Source, at keyPath: KeyPath<Source, Relationships<Target>>, in zone: Zone = .default
         ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
@@ -338,9 +338,50 @@ extension Database {
         }
 
         /// Removes the value with `targetID` from the `@Relationships` property at `keyPath` of the value with `sourceID`
-        /// in `zone`. Both values stay.
+        /// in `zone`, as `remove(_:from:at:in:)` does.
         public mutating func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
             id targetID: Target.ID, from sourceID: Source.ID, at keyPath: KeyPath<Source, Relationships<Target>>, in zone: Zone = .default
+        ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            changes.append(.reference(source: Snapshot(removing: Source.self, id: sourceID, zone: zone), target: Snapshot(removing: Target.self, id: targetID, zone: zone),
+                                      name: keyPath.relationshipEnd()?.path, isAdded: false))
+        }
+
+        /// Points the `@Relationship` property at `keyPath` of `source` in `zone` at `target`, replacing what it held:
+        ///
+        /// ```swift
+        /// try database.transaction { batch in batch.insert(folder, into: note, at: \.$folder) }
+        /// ```
+        public mutating func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, into source: Source, at keyPath: KeyPath<Source, Related<Target>>, in zone: Zone = .default
+        ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            let references: References<Target> = source[keyPath: keyPath].references
+            changes.append(.reference(source: Snapshot(source, holding: references, zone: zone), target: Snapshot(target, zone: zone),
+                                      name: references.source?.path, isAdded: true))
+        }
+
+        /// Points the `@Relationship` property at `keyPath` of the value with `sourceID` in `zone` at the value with
+        /// `targetID`, replacing what it held, inserting no value.
+        public mutating func insert<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            id targetID: Target.ID, into sourceID: Source.ID, at keyPath: KeyPath<Source, Related<Target>>, in zone: Zone = .default
+        ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            changes.append(.reference(source: Snapshot(removing: Source.self, id: sourceID, zone: zone), target: Snapshot(removing: Target.self, id: targetID, zone: zone),
+                                      name: keyPath.relationshipEnd()?.path, isAdded: true))
+        }
+
+        /// Removes `target` from the `@Relationship` property at `keyPath` of `source` in `zone`, when it holds it,
+        /// as the `@Relationships` overload does.
+        public mutating func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            _ target: Target, from source: Source, at keyPath: KeyPath<Source, Related<Target>>, in zone: Zone = .default
+        ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
+            let references: References<Target> = source[keyPath: keyPath].references
+            changes.append(.reference(source: Snapshot(source, holding: references, zone: zone), target: Snapshot(removing: Target.self, id: target.id, zone: zone),
+                                      name: references.source?.path, isAdded: false))
+        }
+
+        /// Removes the value with `targetID` from the `@Relationship` property at `keyPath` of the value with
+        /// `sourceID` in `zone`, as `remove(_:from:at:in:)` does.
+        public mutating func remove<Source: Codable & Identifiable, Target: Codable & Identifiable>(
+            id targetID: Target.ID, from sourceID: Source.ID, at keyPath: KeyPath<Source, Related<Target>>, in zone: Zone = .default
         ) where Source.ID: Codable & Sendable, Target.ID: Codable & Sendable {
             changes.append(.reference(source: Snapshot(removing: Source.self, id: sourceID, zone: zone), target: Snapshot(removing: Target.self, id: targetID, zone: zone),
                                       name: keyPath.relationshipEnd()?.path, isAdded: false))
@@ -446,7 +487,11 @@ extension Database {
     /// is saved when it applies. A context's `editing` changes do neither, since the context already did.
     func apply(_ changes: [Batch.Change]) throws(Error) {
         guard !changes.isEmpty else { return }
+        let referenceType: String = String(describing: Relationship.Reference.self)
         try write(by: nil) { (connection, ids) throws(Error) in
+            // Each reference removed without deleting a value, with its zone, whose `.deleteOrphans` ends are checked once
+            // every change is written.
+            var released: [(reference: Relationship.Reference, zone: Zone)] = []
             for change in changes {
                 switch change {
                 case .row(let row):
@@ -475,6 +520,7 @@ extension Database {
                     guard isAdded else {
                         try remove(Snapshot(id: referenceID, json: nil, tag: nil), in: connection)
                         ids.insert(referenceID)
+                        released.append((found.reference, source.id.zone))
                         continue
                     }
                     for value in [source, target] {
@@ -490,6 +536,7 @@ extension Database {
                             let oldID = Snapshot.ID(Relationship.Reference.self, id: old.id, zone: source.id.zone)
                             try remove(Snapshot(id: oldID, json: nil, tag: nil), in: connection)
                             ids.insert(oldID)
+                            released.append((old, source.id.zone))
                         }
                     }
                     try connection.update(referenceID.key, adding: found.reference, modified: .now)
@@ -507,6 +554,10 @@ extension Database {
                         try store(edited, json: json, in: connection)
                     } else {
                         try remove(edited, in: connection)
+                        // A context's removed reference, saved.
+                        if row.id.type == referenceType, let reference = try? base?.decode(Relationship.Reference.self) {
+                            released.append((reference, row.id.zone))
+                        }
                     }
                     ids.insert(row.id)
                 case .updating(let selecting, let edit):
@@ -535,6 +586,35 @@ extension Database {
                         try remove(Snapshot(id: id, json: nil, tag: nil), in: connection)
                         ids.insert(id)
                     }
+                }
+            }
+
+            // Each value a `.deleteOrphans` property let go of by removing its reference, rather than by deleting its
+            // holder, is deleted, by its own rules, when nothing holds it now that every change is written. So a value
+            // moved within one save, removed from one holder and added to another, stays.
+            var candidates: [Snapshot.ID] = []
+            for (reference, zone) in released {
+                for (near, far) in [(reference.source, reference.target), (reference.target, reference.source)] {
+                    guard let path = near.path, relationships["\(near.type).\(path)"]?.deleteRule == .deleteOrphans,
+                          let id = JSONRepresentation(text: far.id) else { continue }
+                    let candidate = Snapshot.ID(type: far.type, id: id, zone: zone)
+                    if !candidates.contains(candidate) { candidates.append(candidate) }
+                }
+            }
+            for candidate in candidates {
+                guard try connection.stored(candidate.key)?.value != nil else { continue }
+                // Its own one-sided references never keep it, as `deleteOrphans` describes.
+                let isOrphan: Bool = try references(of: candidate, in: connection).allSatisfy { reference in
+                    let isSource: Bool = reference.source.type == candidate.type && reference.source.id == candidate.id.text
+                    let far: Relationship.Reference.Path = isSource ? reference.target : reference.source
+                    return (isSource && far.path == nil) || (far.type == candidate.type && far.id == candidate.id.text)
+                }
+                guard isOrphan else { continue }
+                let deletion = try Self.deletion(of: candidate, following: relationships) { (id) throws(Error) in try references(of: id, in: connection) }
+                let removed: [Snapshot.ID] = deletion.values + deletion.references.map { Snapshot.ID(Relationship.Reference.self, id: $0.id, zone: candidate.zone) }
+                for id in removed {
+                    try remove(Snapshot(id: id, json: nil, tag: nil), in: connection)
+                    ids.insert(id)
                 }
             }
         }
