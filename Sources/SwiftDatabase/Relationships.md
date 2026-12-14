@@ -92,6 +92,19 @@ A predicate reads a property's references through `ids`:
 Each runs in SQLite as the same indexed subquery on the references table that `@References` predicates use, so it
 combines with the rest of a predicate and works in `@Records(where:)`.
 
+A predicate also tests the related values themselves, read from their own rows:
+
+```swift
+#Predicate<Book> { $0.$tags.contains { $0.name == "Rock" } }
+#Predicate<Book> { $0.$tags.allSatisfy { $0.name == "Rock" } }   // true for a book with no tags, as in Swift
+#Predicate<Book> { $0.$tags.contains(rock) }                      // by id, for an Equatable Tag
+```
+
+The test reads any stored property of the value, but not its own relationships, which throws
+`unsupportedPredicate`. `contains(_:)` compares ids only, as the database tells values apart, so a tag renamed in code
+still matches its saved self. A reference to a value that is gone neither meets nor fails a test. In a context, drafts
+of the related type count, and a view showing the query refreshes when a property the test reads changes.
+
 ### In a view
 
 - The view declares the same attribute, bare: `@Relationships var books: [Book]`, and is handed the model's
@@ -190,6 +203,13 @@ In a predicate, `\Book.$authors.ids` is found by the placeholder too: the marker
 `ids` encodes as them, so Versioning finds the path `$._relationship_authors`, whose `x-reference` names the property.
 From there the predicate translator treats it exactly as a `@References` property.
 
+A test on the values, `$0.$tags.contains { … }`, is found the same way: the translator appends `\.ids` to
+`\Book.$tags`, since the handle itself encodes nothing for the placeholder to find. The values meeting the test are
+selected from their own rows first, `SELECT t0.id FROM "values" AS t0 WHERE t0.type = 'Tag' AND …`, then the holders
+of references to them, from the far end's index, so every book is found at once rather than tested one by one.
+`allSatisfy` is the books holding no tag that fails the test. A context writes the drafts of each type a type's
+relationships hold into its query's savepoint, since the test reads them.
+
 ### Writing
 
 `insert` and `remove` read the property's current values through the context, then hand the context a one-element
@@ -251,7 +271,7 @@ struct BookShelf: View {
 
 ## Not yet
 
-- **Predicates on the values themselves.** A predicate tests the ids, not the related values' properties, as
-  `$0.$authors.contains { $0.name == "A" }` would. Fetch the authors first, then test their ids.
+- **Predicates through a related value's relationships**, such as `$0.$tags.contains { $0.$books.ids.isEmpty }`.
+- **Predicates on a `@Relationship`'s value**, such as the shelf's name. `$0.$shelf.id` works.
 - **Retiring the old kinds.** `Reference`, `References`, `@Reference`, `@References` and `@Referenced` stay until
   the new pair has replaced them in the app.

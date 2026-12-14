@@ -651,17 +651,19 @@ extension Database {
         }
 
         /// Each draft in `zone` that a query of type `name` reads and that differs from what is saved, as the row
-        /// `save()` would write for it, so the query reads them as saved: the values of `name`, and each reference with
-        /// an end of `name`, which its predicate and its values' relationships read. A predicate reads only a reference's
-        /// ids, never the values at its other end, so no draft of another type is written.
+        /// `save()` would write for it, so the query reads them as saved: the values of `name`, each reference with an
+        /// end of `name`, which its predicate and its values' relationships read, and the values of each type its
+        /// relationships hold, which a predicate such as `$0.$tags.contains { $0.name == "Rock" }` reads. A predicate
+        /// never reads the relationships of those, so no other draft is written.
         private func changedDrafts(of name: String, in zone: Zone) -> [Snapshot] {
             let referenceType: String = Self.referenceType
+            let related: Set<String> = Set(database.relationships.compactMap { path, pairing in path.hasPrefix(name + ".") ? pairing.target : nil })
             return drafts.compactMap { id, draft in
                 guard id.zone == zone, draft.ours != draft.base else { return nil }
                 if id.type == referenceType {
                     guard let reference = (draft.ours ?? draft.base).flatMap({ try? $0.decode(Relationship.Reference.self) }),
                           reference.source.type == name || reference.target.type == name else { return nil }
-                } else if id.type != name {
+                } else if id.type != name, !related.contains(id.type) {
                     return nil
                 }
                 return Snapshot(id: id, json: draft.ours.map { Data($0.description.utf8) }, tag: nil)
@@ -996,16 +998,21 @@ extension Database.Context {
                 properties.insert(nil)
             }
         }
+        // Each related type's values the predicate reads, such as `Tag`'s `name` for `$0.$tags.contains { $0.name == "Rock" }`.
+        var targets: [Dependency] = []
         if let predicate {
             if let translated: PredicateSQL = try? PredicateSQL(
-                predicate, on: "value", schema: database.schemas[name], relationships: database.relationships, zone: Database.condition(for: zone)
+                predicate, on: "value", schemas: database.schemas, relationships: database.relationships, zone: Database.condition(for: zone)
             ) {
                 properties.formUnion(translated.properties.map { $0 })
+                for (target, keys) in translated.targets {
+                    targets += [.values(target, zone)] + keys.map { .property($0, of: target, zone) }
+                }
             } else {
                 properties.insert(nil)
             }
         }
-        return [.values(name, zone), .values(Self.referenceType, zone)] + properties.map { .property($0, of: name, zone) }
+        return [.values(name, zone), .values(Self.referenceType, zone)] + properties.map { .property($0, of: name, zone) } + targets
     }
 
     /// One value's unsaved change: the value as the app changed it, and the saved value it started from.

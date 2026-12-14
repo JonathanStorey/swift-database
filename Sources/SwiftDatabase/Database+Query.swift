@@ -134,7 +134,7 @@ extension Database {
         // The type is written out, not bound, so a partial index on one type applies.
         let condition: String = "type = \(name.sqlLiteral) AND \(zoneCondition) AND value IS NOT NULL"
         guard let predicate else { return condition }
-        let filter = try PredicateSQL(predicate, on: #""values".value"#, schema: schemas[name], relationships: relationships, zone: (zoneCondition, zoneArguments))
+        let filter = try PredicateSQL(predicate, on: #""values".value"#, schemas: schemas, relationships: relationships, zone: (zoneCondition, zoneArguments))
         arguments += filter.arguments
         return condition + " AND (\(filter.condition))"
     }
