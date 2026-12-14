@@ -96,7 +96,7 @@ switcher.
 | [Modeling data](Documentation/Models.md) | Why structs, what a type can hold, ids, versions, custom merges, `@Asset`, `@Indexed`, references and relationships. |
 | [How changes merge](Documentation/Merging.md) | Server and draft three-way merges, what each kind of property does by default, and `Mergeable`. |
 | [Working with a context](Documentation/Context.md) | Editing, saving, queries, deletes, undo, autosave, following changes, and writing from the background. |
-| [Building views](Documentation/SwiftUI.md) | `@Records`, `@Record`, `@Referenced` and `@DataStorage`, editors with Cancel, detail views, previews, and how views stay current. |
+| [Building views](Documentation/SwiftUI.md) | `@Records`, `@Record`, `@Recordable`, `@Referenced` and `@DataStorage`, editors with Cancel, detail views, previews, and how views stay current. |
 | [Building a server](Documentation/Servers.md) | The `SyncableServer` protocol, the session, tokens, zones, references, validating the round trip, testing with `SwiftDatabaseTesting`, and what needs special care. |
 
 ## Concepts
@@ -142,6 +142,7 @@ switcher.
 | `@Attribute(.externalStorage)` | `@Asset` |
 | `@Transient var cache` | a computed property, or `@State` in the view |
 | a model handed to a detail view | `@Record var note: Note?`, set to `Record(note)` or `Record(Note.self, id:)` |
+| a model a view changes directly | `@Recordable var note: Note?`, set to `Recordable(note)`; `note = nil` deletes it |
 | `#Index<Note>([\.title])` | `@Indexed var title: String` |
 | `@ModelActor` | the `Sendable` database, from any task |
 | `ModelContext.didSave` | `database.observe(_:)` |

@@ -217,9 +217,41 @@ A value read by id is found in `in:`'s zone, else the environment's `databaseZon
 inserts it. A value a reference points at is `@Referenced`'s, whose `nil` removes the reference, as
 [Show a value's references](#show-a-values-references) shows.
 
+### Change a value directly with `@Recordable`
+
+`@Recordable` reads one value as `@Record` does, but its value is writable, as `@State` and `@Bindable` are, so an
+action changes it without `$`:
+
+```swift
+struct NoteEditor: View {
+    @Recordable var note: Note?
+    init(note: Note) { _note = Recordable(note) }   // or Recordable(Note.self, id: id)
+
+    var body: some View {
+        if let title = Binding($note)?.title { TextField("Title", text: title) }
+        Button("Clear Title") { note?.title = "" }
+        Button("Delete", role: .destructive) { note = nil }
+    }
+}
+```
+
+Setting `note`, or `$note`:
+
+- **An edit of the same value** is drafted.
+- **Another value** is drafted as it is, and the property follows its id.
+- **`nil`** deletes the note shown, by its rules, as a draft that undo and `rollback()` bring back.
+
+It holds only the id, so it never knows whether the note came from a query, a relationship or code, and it reads and
+writes in the environment's `databaseZone`, with no `in:`. Show a value from another zone under
+`.databaseZone(_:)` naming it, or a write saves a copy in the environment's zone.
+
+> [!WARNING]
+> A `Picker` with a "None" row bound to `$note` deletes the note it shows. To choose which value a property points
+> at, bind the picker to a `@Relationship`'s `$folder.binding`, whose `nil` removes only the reference.
+
 ### Pass a value to a child view
 
-None of `@Record`, `@Records` or `@Referenced` takes `init(wrappedValue:)`, so a child view's memberwise
+None of `@Record`, `@Recordable`, `@Records` or `@Referenced` takes `init(wrappedValue:)`, so a child view's memberwise
 initializer takes the wrapper itself, as one with `@Binding` takes a `Binding`, and the child needs no `init`:
 
 ```swift
