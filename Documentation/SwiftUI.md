@@ -10,8 +10,7 @@ property wrappers cover the common work, and the context itself covers the rest:
 | Wrapper | Reads | Its `$` |
 |---|---|---|
 | `@Records` | The values a query finds, as SwiftData's `@Query` does. | Inserts, deletes, loads more, and hands each row a `Binding`. |
-| `@Record` | One value, handed over as a value or an id. | A `Binding` that drafts edits. `nil` changes nothing. |
-| `@Recordable` | One value, writable without `$`, as `@Bindable` is. | A `Binding` that drafts edits. `nil` deletes the value. |
+| `@Record` | The newest value with the id of the one handed over, writable as `@Bindable` is. | A `Binding` that drafts edits. |
 | `@References`, `@Reference` | The values one reference property of a model points at, as the model declares it. | Adds and removes references, and edits each target. |
 | `@DataStorage` | One value stored under a key, as `@AppStorage` does, synced and merged. | A `Binding` that saves at once. |
 | `@Environment(LocalDatabase.Context.self)` | Anything else. | `save()`, `rollback()`, `refresh()`, `failure(of:)`. |
@@ -194,80 +193,67 @@ struct NoteDetail: View {
 ```
 
 The `Binding` reads the note from the context each time, so a change synced from another device shows in the detail
-view while it is open. A view handed a value or an id instead reads it with `@Record`, which shows one value,
-drafts included, and edits it through `$`:
+view while it is open. A view handed a value instead, such as a navigation destination, shows and edits it with
+`@Record`:
 
 ```swift
-struct NoteDestination: View {
-    @Record var note: Note?
-
-    init(id: Note.ID) { _note = Record(Note.self, id: id) }   // from navigationDestination(for: Note.ID.self)
+struct NoteDetail: View {
+    @Record var note: Note   // NoteDetail(note: note), from navigationDestination(for: Note.self)
 
     var body: some View {
-        if let title = Binding($note)?.title { TextField("Title", text: title) }
+        TextField("Title", text: $note.title)
+        Button("Clear Title") { note.title = "" }
     }
 }
 ```
 
-`@Record`'s value is get-only, and `$` is a `Binding<Note?>`:
+The note handed over says only which note to show. Each time the view updates, `@Record` reads the note with that id
+from the context, drafts included, so a route that carries a note read a while ago shows it as it is now, and a change
+synced from another device shows while the view is open. The id follows the parent, so a parent handing over another
+note shows that one.
 
-- **An edit of the same value** is drafted, as a row's binding drafts it.
-- **Another value** is drafted as it is, which a saved one unchanged is not, and the record follows its id.
-- **`nil`** changes nothing. A record never deletes the value it shows: the context does, as `delete(_:in:)`.
+A new note is made once and owned where it is made, in `@State`, as a SwiftData app owns a new model:
 
-A value read by id is found in `in:`'s zone, else the environment's `databaseZone`, and shows as soon as anything
-inserts it. A value a reference points at is `@Reference`'s, whose binding's `nil` removes the reference, as
+```swift
+struct NoteList: View {
+    @State private var newNote: Note?
+
+    var body: some View {
+        Button("New Note") { newNote = Note() }
+            .sheet(item: $newNote) { NoteDetail(note: $0) }
+    }
+}
+```
+
+`NoteDetail(note: Note())` written in a body, or `@Record var note = Note()` as a default, makes a new note with a new
+id on every update, so the view moves to a new blank note while the one being typed into stays a draft no view shows.
+
+Setting `note`, or `$note`, drafts the change, as a row's binding drafts it. Reading never inserts:
+
+- **A new note**, such as `NoteDetail(note: Note())`, shows as handed though the context has none, and is inserted the
+  first time it changes. Setting it as it is shown, compared by its JSON, writes nothing, so an editor opened on a new
+  note and left at once inserts nothing.
+- **A note deleted elsewhere** shows the note handed over, and is inserted again if it changes.
+- **A note with another id** is refused with a runtime warning, as `ForEach`'s bindings refuse it. Hand the view that
+  note instead.
+
+A record never deletes: the context does, as `delete(_:in:)`. The note is found in `in:`'s zone, as an `init` names it with
+`_note = Record(wrappedValue: note, in: "Work")`, else the environment's `databaseZone`. A value a reference points at
+is `@Reference`'s, whose binding's `nil` removes the reference, as
 [Show a value's references](#show-a-values-references) shows.
-
-### Change a value directly with `@Recordable`
-
-`@Recordable` reads one value as `@Record` does, but its value is writable, as `@State` and `@Bindable` are, so an
-action changes it without `$`:
-
-```swift
-struct NoteEditor: View {
-    @Recordable var note: Note?
-    init(note: Note) { _note = Recordable(note) }   // or Recordable(Note.self, id: id)
-
-    var body: some View {
-        if let title = Binding($note)?.title { TextField("Title", text: title) }
-        Button("Clear Title") { note?.title = "" }
-        Button("Delete", role: .destructive) { note = nil }
-    }
-}
-```
-
-Setting `note`, or `$note`:
-
-- **An edit of the same value** is drafted.
-- **Another value** is drafted as it is, and the property follows its id.
-- **`nil`** deletes the note shown, by its rules, as a draft that undo and `rollback()` bring back.
-
-A new value works as is: `Recordable(Note())` shows the empty note though the context has none, and inserts it only
-once it changes, compared by its JSON, so an editor opened on a new note and left at once inserts nothing. The value
-handed over is kept for the view's life, as `@State(initialValue:)` keeps its first, so a parent that makes a new note
-on every render keeps showing the first one. A note the context has is always read from the context.
-
-It holds only the id, so it never knows whether the note came from a query, a relationship or code, and it reads and
-writes in the environment's `databaseZone`, with no `in:`. Show a value from another zone under
-`.databaseZone(_:)` naming it, or a write saves a copy in the environment's zone.
-
-> [!WARNING]
-> A `Picker` with a "None" row bound to `$note` deletes the note it shows. To choose which value a property points
-> at, bind the picker to a `@Reference`'s `$folder.binding`, whose `nil` removes only the reference.
 
 ### Pass a value to a child view
 
-None of `@Record`, `@Recordable` or `@Records` takes `init(wrappedValue:)`, so a child view's memberwise initializer
-takes the wrapper itself, as one with `@Binding` takes a `Binding`, and the child needs no `init`. A reference is
-handed over as the model's `$` twin, in an `init`:
+`@Record` takes `init(wrappedValue:)`, as `@State` does, so a child view's memberwise initializer takes the plain
+value and the child needs no `init`. `@Records` does not, so a child takes the wrapper itself, as one with `@Binding`
+takes a `Binding`. A reference is handed over as the model's `$` twin, in an `init`:
 
 ```swift
 struct NoteHeader: View {
-    @Record var note: Note?
+    @Record var note: Note
 }
 
-NoteHeader(note: Record(note))
+NoteHeader(note: note)
 
 struct NoteBadges: View {
     @References var tags: [Tag]
@@ -275,11 +261,9 @@ struct NoteBadges: View {
 }
 ```
 
-The values stay get-only in the child, which changes them only through `$`.
-
 > [!IMPORTANT]
 > A view given a plain `let note: Note` shows that copy, as any struct does, and never hears a change made after it
-> was handed over. Pass a `Binding`, a `Record`, or the model's `$tags`.
+> was handed over. Pass a `Binding`, declare it `@Record`, or hand over the model's `$tags`.
 
 ## Edit a value with Save and Cancel
 

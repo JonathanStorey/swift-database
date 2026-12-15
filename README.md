@@ -141,8 +141,7 @@ switcher.
 | `ForEach(note.tags)` in a view | `@References var tags: [Tag]`, set to `note.$tags` |
 | `@Attribute(.externalStorage)` | `@Asset` |
 | `@Transient var cache` | a computed property, or `@State` in the view |
-| a model handed to a detail view | `@Record var note: Note?`, set to `Record(note)` or `Record(Note.self, id:)` |
-| a model a view changes directly | `@Recordable var note: Note?`, set to `Recordable(note)`; `note = nil` deletes it |
+| `@Bindable var note: Note` in a detail view | `@Record var note: Note`, which reads the newest by id and drafts edits |
 | `#Index<Note>([\.title])` | `@Indexed var title: String` |
 | `@ModelActor` | the `Sendable` database, from any task |
 | `ModelContext.didSave` | `database.observe(_:)` |
