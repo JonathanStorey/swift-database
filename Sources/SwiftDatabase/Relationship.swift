@@ -39,24 +39,10 @@ public enum Relationship {
 }
 
 extension Relationship {
-    /// The kind of relationship a property belongs to, from the shapes of its two sides.
-    public enum Kind: String, Hashable, Sendable {
-        /// A `@Reference` nothing answers: it points at one value, and the far side knows nothing of it.
-        case toOne
-        /// A `@References` nothing answers: it points at many values, and the far side knows nothing of them.
-        case toMany
-        /// Each side holds one value.
-        case oneToOne
-        /// One side holds many values, such as `Folder.notes`, and the other one, such as `Note.folder`.
-        case oneToMany
-        /// Each side holds many values.
-        case manyToMany
-    }
-
     /// One property paired with its other side, as `[String: JSONSchema].relationships()` pairs it: the type it points
-    /// at, the property there that is its other side, if any, the kind of relationship, what deleting the holder does,
-    /// whether its references start from this side, and whether it holds many values.
-    typealias Pairing = (target: String, inverse: String?, kind: Kind, deleteRule: DeleteRule, isSource: Bool, isMany: Bool)
+    /// at, the property there that is its other side, if any, what deleting the holder does, whether its references
+    /// start from this side, and whether it holds many values.
+    typealias Pairing = (target: String, inverse: String?, deleteRule: DeleteRule, isSource: Bool, isMany: Bool)
 }
 
 /// A property as `@Reference` or `@References` describes it, in a type the macro writes for each
@@ -276,13 +262,12 @@ extension KeyedEncodingContainer {
 
 extension [String: JSONSchema] {
     /// Each type's `@Reference` and `@References` properties paired from the schemas, keyed by path, such as
-    /// `"Note.tags"`: the type it points at, the property there that is its other side, such as `"notes"`, the kind of
-    /// relationship its references belong to, and what deleting the holder does.
+    /// `"Note.tags"`: the type it points at, the property there that is its other side, such as `"notes"`, and what
+    /// deleting the holder does.
     ///
     /// An answering side, one with `from:`, pairs with the property it names, which must point back at its type, answer
-    /// nothing itself and be answered only once. The two shapes decide the kind: many and one is `oneToMany` (whichever
-    /// side answers), one and one is `oneToOne`, and many and many is `manyToMany`. A side answering itself is its own
-    /// other side. A reference nothing answers is a one-sided reference, `toOne` or `toMany`, with no inverse.
+    /// nothing itself and be answered only once. A side answering itself is its own other side. A reference nothing
+    /// answers is a one-sided reference, with no inverse.
     ///
     /// `isSource` says whether a reference starts from this side: true unless it answers another property with `from:`.
     /// `isMany` says whether it is a `@References`.
@@ -375,13 +360,6 @@ extension [String: JSONSchema] {
             } else {
                 other = nil
             }
-            let kind: Relationship.Kind = switch (property.isMany, other?.isMany) {
-            case (_, nil): property.isMany ? .toMany : .toOne
-            case (true, true): .manyToMany
-            case (false, false): .oneToOne
-            default: .oneToMany
-            }
-
             // Cascade only where each target belongs to this holder alone. A shared target takes `deleteOrphans`.
             if property.deleteRule == .cascade, other == nil {
                 throw .schema("\(path) cascades, but nothing answers it, so each \(property.target) may belong to others. Use .deleteOrphans to delete each \(property.target) nothing else refers to, or answer it on \(property.target) with @Reference(from: \\\(property.holder).\(property.name)).")
@@ -389,7 +367,7 @@ extension [String: JSONSchema] {
             if property.deleteRule == .cascade, let other, other.isMany {
                 throw .schema("\(path) cascades, but \(property.target).\(other.name) holds many, so each \(property.target) may belong to others. Use .deleteOrphans to delete each \(property.target) nothing else refers to.")
             }
-            relationships[path] = (property.target, other?.name, kind, property.deleteRule, property.source == nil || property.source == "self", property.isMany)
+            relationships[path] = (property.target, other?.name, property.deleteRule, property.source == nil || property.source == "self", property.isMany)
             // A value of the holder stored under a key holds the same one-sided references. A relationship's other side
             // names the holder's type, which a stored value is not, so it holds none of those.
             if other == nil, self[String(storageOf: property.holder)] != nil {

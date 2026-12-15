@@ -136,13 +136,13 @@ struct BatchReferenceTests {
         #expect(try database.fetch(Tag.self, id: 1) != nil)
     }
 
-    @Test func aServerSeesEachPropertysRules() throws {
+    @Test func eachPropertyIsPairedWithItsRules() throws {
         let database = try database()
-        let relationships = TaggedDatabase.Session(database: database).relationships
+        let relationships = database.relationships
         #expect(relationships.filter { !$0.key.isStorageName }.count == 5, "Besides those of values stored under keys.")
         let notes = try #require(relationships["Folder.notes"])
-        #expect(notes.target == "Note" && notes.inverse == "folder" && notes.kind == .oneToMany && notes.deleteRule == .cascade)
+        #expect(notes.target == "Note" && notes.inverse == "folder" && notes.isMany && notes.deleteRule == .cascade)
         let related = try #require(relationships["Note.related"])
-        #expect(related.inverse == nil && related.kind == .toMany && related.deleteRule == .nullify)
+        #expect(related.inverse == nil && related.isMany && related.deleteRule == .nullify)
     }
 }

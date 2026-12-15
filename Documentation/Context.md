@@ -261,11 +261,12 @@ app's own changes and the server type's name for the server's.
 ## Sync from a context
 
 `refresh()` syncs, then returns once the context shows everything the sync brought in. Drafts are neither saved nor
-dropped: each is merged with what arrived. `refresh(_:)` reads one value you are holding as the context has it now:
+dropped: each is merged with what arrived. `fetch(_:id:in:)` reads one value you are holding as the context has it
+now:
 
 ```swift
 try await context.refresh()
-note = try context.refresh(note) ?? note
+note = try context.fetch(Note.self, id: note.id) ?? note
 ```
 
 `failure(of:)` reads why the server last refused a value until the app changes it, such as a record too large, as the

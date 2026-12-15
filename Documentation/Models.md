@@ -36,7 +36,7 @@ A struct is a value, and values make the hard parts of a database app simple:
   merges changes key by key, rather than tracking objects.
 
 The trade is that a copy never updates itself. A value read from the database is the value as it was when it was
-read. To see changes made elsewhere, read it again: with `context.fetch` or `context.refresh(_:)` in code, or with
+read. To see changes made elsewhere, read it again: with `context.fetch` in code, or with `@Record`,
 `@Records`, `@References` or a `Binding` from `ForEach($notes)` in a view, which read again on their own. A child view
 given `let note: Note` shows that copy until its parent hands it a new one.
 
