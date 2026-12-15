@@ -1,6 +1,6 @@
 # Building views
 
-Show, edit and relate values in SwiftUI with three property wrappers and the context in the environment.
+Show, edit and relate values in SwiftUI with property wrappers and the context in the environment.
 
 ## Overview
 
@@ -10,6 +10,8 @@ property wrappers cover the common work, and the context itself covers the rest:
 | Wrapper | Reads | Its `$` |
 |---|---|---|
 | `@Records` | The values a query finds, as SwiftData's `@Query` does. | Inserts, deletes, loads more, and hands each row a `Binding`. |
+| `@Record` | One value, handed over as a value or an id. | A `Binding` that drafts edits. `nil` changes nothing. |
+| `@Recordable` | One value, writable without `$`, as `@Bindable` is. | A `Binding` that drafts edits. `nil` deletes the value. |
 | `@References`, `@Reference` | The values one reference property of a model points at, as the model declares it. | Adds and removes references, and edits each target. |
 | `@DataStorage` | One value stored under a key, as `@AppStorage` does, synced and merged. | A `Binding` that saves at once. |
 | `@Environment(LocalDatabase.Context.self)` | Anything else. | `save()`, `rollback()`, `refresh()`, `failure(of:)`. |
@@ -49,7 +51,7 @@ Two modifiers scope the views inside them, as `modelContext(_:)` and `font(_:)` 
 - **`databaseZone(_:)`** gives them another zone, such as one shared with the user, as
   [Show a list](#show-a-list) shows.
 
-Every wrapper below either reads what it set.
+Every wrapper below reads the context and the zone they set.
 
 ## Show a list
 

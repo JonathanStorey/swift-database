@@ -111,11 +111,13 @@ both fail the same way on every run, so the first run finds them.
 
 ## Choose a server
 
-| Server | Syncs | Zones |
-|---|---|---|
-| `Local` | Never. `sync()` does nothing. | `String`, with `"Default"` as the default zone. |
-| Your own `SyncableServer` | With any service: a REST API, a document store, another database. | Whatever its `Zone` type names. |
-| `CKRecordServer`, from [swift-record](https://github.com/JonathanStorey/swift-record) | With the user's private and shared iCloud databases, through `CKSyncEngine`. | CloudKit record zones, with their owners. |
+| Server | Syncs |
+|---|---|
+| `Local` | Never. `sync()` does nothing. |
+| Your own `SyncableServer` | With any service: a REST API, a document store, another database. |
+| `CKRecordServer`, from [swift-record](https://github.com/JonathanStorey/swift-record) | With the user's private and shared iCloud databases, through `CKSyncEngine`, each `Zone` a CloudKit record zone. |
+
+Every server names zones with the same `Zone`, as [Group values into zones](#group-values-into-zones) describes.
 
 The database's type names its server, so a typealias keeps every view short, as `LocalDatabase` does for `Local`:
 
@@ -288,5 +290,5 @@ touches the app's file:
 }
 ```
 
-Two databases syncing through one fake server that keeps its entities in memory behave as two devices, which is how
+Two databases syncing through `TestServer`, from the `SwiftDatabaseTesting` library, behave as two devices, which is how
 the package tests merging. [Testing a server](Servers.md#testing-a-server) describes it.
