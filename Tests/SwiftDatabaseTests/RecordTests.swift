@@ -82,8 +82,13 @@ struct RecordViewTests {
     }
 
     struct WorkEditor: View {
-        @Record(in: "Work") var note: Note
+        @Record var note: Note
         let seen: Seen
+
+        init(note: Note, seen: Seen) {
+            _note = Record(wrappedValue: note, in: "Work")
+            self.seen = seen
+        }
 
         var body: some View {
             let _ = seen.titles.append(note.title)

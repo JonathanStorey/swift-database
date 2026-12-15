@@ -221,8 +221,8 @@ Setting `note`, or `$note`, drafts the change, as a row's binding drafts it. Rea
 - **A note with another id** is refused with a runtime warning, as `ForEach`'s bindings refuse it. Hand the view that
   note instead.
 
-A record never deletes: the context does, as `delete(_:in:)`. The note is found in `in:`'s zone, as
-`@Record(in: "Work") var note: Note` names it, else the environment's `databaseZone`. A value a reference points at
+A record never deletes: the context does, as `delete(_:in:)`. The note is found in `in:`'s zone, as an `init` names it with
+`_note = Record(wrappedValue: note, in: "Work")`, else the environment's `databaseZone`. A value a reference points at
 is `@Reference`'s, whose binding's `nil` removes the reference, as
 [Show a value's references](#show-a-values-references) shows.
 

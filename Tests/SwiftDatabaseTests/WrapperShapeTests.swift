@@ -33,7 +33,7 @@ private enum Shapes {
         @References var tags: [Tag]
 
         init(note: Note) {
-            _note = Record(wrappedValue: note)
+            _note = Record(wrappedValue: note, in: "Work")
             _folder = note.$folder
             _tags = note.$tags
         }
@@ -56,10 +56,10 @@ private enum Shapes {
         }
     }
 
-    /// A child view taking `@Record` through its memberwise init, which takes a plain `Note`, in a zone `in:` names.
+    /// A child view taking `@Record` through its memberwise init, which takes a plain `Note`.
     @MainActor
     struct NoteTitle: View {
-        @Record(in: "Work") var note: Note
+        @Record var note: Note
 
         var body: some View {
             TextField("Id", text: $note.id)
