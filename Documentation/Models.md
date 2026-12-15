@@ -315,7 +315,7 @@ and the two shapes decide its kind:
 Each property has a `$` twin, `note.$folder` of type `Reference<Folder>` and `note.$tags` of type `References<Tag>`,
 that says where the references are: which property of which value, in which zone. That is all a model holds. In a
 model, `note.folder` is always `nil` and `note.tags` always empty, fetched or not, since a reference is a stored row of
-its own and never part of the value. A context, a view or a key path reads the targets.
+its own and never part of the value. A context or a view reads the targets, named by the property itself.
 
 The macros keep each property in `private` storage with a default, so a new value starts with no references. That
 private storage makes Swift's memberwise initializer `fileprivate`, usable only in the type's own file, so a type with
@@ -376,6 +376,7 @@ try context.insert(note, into: folder.notes)    // or: try context.insert(folder
 try context.insert(tag, into: note.tags)         // inserts the tag too, if it is new
 try context.remove(tag, from: note.tags)         // both values stay
 try note.$tags.insert(tag, using: context)       // the same, asked of the property's $ twin
+try database.transaction { try $0.insert(tag, into: note.tags) }   // the same, saved at once
 ```
 
 Each change keeps the relationship's kind. Putting a note in a folder takes it out of its old one, since a note holds

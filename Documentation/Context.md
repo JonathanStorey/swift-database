@@ -47,7 +47,7 @@ A value is a struct, so an edit is a copy until the context gets it back:
 - **`insert(_:in:)`** opens or replaces the draft of a value with that id, in `Zone.default` unless it names
   another. It is an upsert: the same call adds a new value and changes a saved one. A value inserted exactly as
   it is saved is no change.
-- **`fetch`** and **`count`** read each draft first, then the database, so the edit shows at once everywhere the
+- **`fetch`** and **`fetchCount`** read each draft first, then the database, so the edit shows at once everywhere the
   context is read.
 - **`save()`** writes every changed draft, in every zone, in one transaction. Each one merges onto whatever was saved
   since the draft opened, such as a change that synced while the user typed, and the draft wins where both changed one
@@ -103,7 +103,7 @@ Views show such a context with `databaseContext(_:)`, as
 ```swift
 let pinned: [Note] = try context.fetch(Note.self, where: #Predicate { $0.isPinned }, sortBy: [SortDescriptor(\.title)], limit: 20)
 let archived: Int = try context.fetchCount(Note.self, where: #Predicate { $0.isArchived })
-let tagged: [Note] = try context.fetch(Note.self, where: #Predicate { note in note.$tags.contains { $0.id == tagID } })
+let tagged: [Note] = try context.fetch(Note.self, where: #Predicate { note in note.tags.contains { $0.id == tagID } })
 ```
 
 A query returns exactly what Swift would: every value of the type decoded, then `filter`, `sorted(using:)`,
@@ -249,7 +249,7 @@ search index:
 
 ```swift
 let observer = database.observe { transaction in   // until `observer` is released
-    let notes: [Note.ID] = transaction.ids.filter { $0.type == "Note" }.compactMap { try? $0.id.decode(Note.ID.self) }
+    let notes: [Note.ID] = transaction.ids.filter { $0.type == "Note" }.compactMap { try? JSONDecoder().decode(Note.ID.self, from: Data($0.id.utf8)) }
     print(transaction.author ?? "the app", "changed", notes)
 }
 ```
@@ -369,7 +369,7 @@ do {
 | Case | When |
 |---|---|
 | `table(code:message:)` | SQLite failed: the file could not open, the disk is full, the file is corrupt. `code` is SQLite's result code. |
-| `schema(_:)` | A type cannot be stored as declared, found as the database opens, or a reference call names a key path that is not a reference to the target's type. |
+| `schema(_:)` | A type cannot be stored as declared, found as the database opens, or a reference call is handed something other than a `@Reference` or `@References` property, such as a plain array. |
 | `predicate(_:)` | `Predicate.evaluate` threw while a predicate ran in Swift on a context's drafts. |
 | `unsupportedPredicate(_:)` | SQLite cannot run part of a predicate, named in the message. |
 | `server(_:)` | The server failed, with its own error, such as a `URLError`. |

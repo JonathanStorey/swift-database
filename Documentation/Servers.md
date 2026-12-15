@@ -160,7 +160,9 @@ A server reads and writes `Database.Snapshot`s. A snapshot is one stored value o
   `Failure` type, reads as `nil`.
 
 The server builds the `Snapshot.ID` of everything it fetches with `Snapshot.ID(type:id:zone:)`. The type name must be the one the
-app registered, which is a key of `session.schemas`.
+app registered, which is a key of `session.schemas`. The `id` is the value's own id, such as `42` or `"note-1"`, or
+`snapshot.id.value` for one the server kept. `snapshot.id.id` is that id as the canonical JSON text the database compares, such as `"note-1"` with its
+quotes, so handing it back as the id quotes it a second time and names another value.
 
 **Values stored under a key have the same shape too**, as `@DataStorage` writes them: type `"DataStorage_Preferences"`
 for a registered `Preferences`, the key as the id, and the value's JSON. `session.schemas` holds each registered type
@@ -628,7 +630,7 @@ Three rules make the conversion checkable:
   relationships only from those. A removal has no JSON, so it never becomes an entity.
 
 **`validate(roundTripsIn:)` checks every type.** It builds six samples of each registered type from its schema, in the
-default zone and again in a zone named `"Sample"` when `Zone` can name one, with the values that most often change
+default zone and again in a zone named `"Sample"`, with the values that most often change
 on the way:
 
 | Kind | Samples |

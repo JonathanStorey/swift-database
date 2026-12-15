@@ -176,7 +176,7 @@ extension Database where Server == Local {
 /// Every error the package throws, by where it comes from, as `DecodingError` names its failures.
 ///
 /// ```swift
-/// do { notes = try context.fetch(Note.self, where: predicate) } catch .predicate(let error) { alert = error.localizedDescription }
+/// do { notes = try context.fetch(Note.self, where: predicate) } catch .unsupportedPredicate(let message) { print(message) }
 /// do { try await context.refresh() } catch .server(let error as CKError) where error.code == .networkUnavailable { … }
 /// ```
 public enum DatabaseError: Error {
