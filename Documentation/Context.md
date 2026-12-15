@@ -85,7 +85,7 @@ other context until it saves:
     guard var folder: Folder = try editor.fetch(Folder.self, id: id) else { return editor }
     folder.name = "Archive"
     editor.insert(folder)
-    try editor.insert(Note(title: "Moved here"), into: folder, at: \.$notes)
+    try editor.insert(Note(title: "Moved here"), into: folder.notes)
     return editor   // the caller saves it with try editor.save(), or drops it
 }
 ```
@@ -118,9 +118,10 @@ SQLite runs these parts of a predicate:
   each other.
   `<` and its kin order numbers, `Date`s and text as Swift does. A `Decimal` orders from its exact stored digits, so a
   price query agrees with Swift past the 17 digits a `Double` keeps, though no index serves it.
-- References through the model's `$` twin, such as `$0.$folder.id == id`, `$0.$folder.id == nil`,
-  `$0.$tags.contains { $0.id == tagID }`, `$0.$tags.contains(tag)`, `$0.$tags.isEmpty` and `$0.$tags.count`, and the
-  targets' own stored properties, such as `$0.$tags.contains { $0.name == "Rock" }` or `allSatisfy`.
+- References through the property itself, such as `$0.folder?.id == id`, `$0.folder == nil`, `$0.folder == folder`,
+  `$0.tags.contains { $0.id == tagID }`, `$0.tags.contains(tag)`, `$0.tags.isEmpty` and `$0.tags.count`, and the
+  targets' own stored properties, such as `$0.tags.contains { $0.name == "Rock" }`, `allSatisfy` or
+  `$0.folder?.name == "Work"`.
 - `&&`, `||`, `!`, `??` and the ternary operator, and arithmetic on integers and `Double`s.
 - `count` and `isEmpty` of text, lists, sets and references.
 - A list's `contains(_:)`, `contains(where:)` and `allSatisfy(_:)`, and a range's `contains(_:)`.
@@ -144,27 +145,28 @@ A sort SQLite cannot express, such as one by a computed property, runs in Swift 
 A context adds and removes references from either side, keeping each relationship's kind:
 
 ```swift
-try context.insert(note, into: folder, at: \.$notes)   // takes the note out of its old folder
-try context.insert(tag, into: note, at: \.$tags)        // a new tag is inserted with the reference
-try context.remove(tag, from: note, at: \.$tags)        // both values stay
-try context.insert(tag, into: note.$tags)               // the same, through the note's own property
+try context.insert(note, into: folder.notes)    // takes the note out of its old folder
+try context.insert(folder, into: note.folder)   // the same, from the note's side
+try context.insert(tag, into: note.tags)        // a new tag is inserted with the reference
+try context.remove(tag, from: note.tags)        // both values stay
 ```
 
+Each call names the property itself, `note.tags`, which it reads once to learn which property of which note it is.
 A reference is written in the zone its holder was fetched from, since references never cross zones. A holder made in
-code has no such zone, so it is the zone the context inserted it in, else the default zone. Both calls throw
-`DatabaseError.schema` when the key path is not a reference property pointing at the target's type.
+code has no such zone, so it is the zone the context inserted it in, else the default zone. Each call throws
+`DatabaseError.schema` when it is handed something other than a reference property, such as a plain array.
 
 A model holds no references, only where they are, so a context reads them live, drafts included:
 
 ```swift
-let folder: Folder? = try context.fetch(note.$folder)
-let tags: [Tag] = try context.fetch(note.$tags)
-let same: [Tag] = try context.fetch(\.tags, of: note)
-let notes: [Note] = try context.fetch(\Folder.$notes, of: folderID)   // without fetching the folder
-let count: Int = try context.fetchCount(note.$tags)                   // as fetch reads them, without decoding any
+let folder: Folder? = try context.fetch(note.folder)
+let tags: [Tag] = try context.fetch(note.tags)
+let notes: [Note] = try context.fetch(\Folder.notes, of: folderID)   // without fetching the folder
+let count: Int = try context.fetchCount(note.tags)                   // as fetch reads them, without decoding any
 ```
 
-The database reads saved references by key path the same way, as `database.fetch(\Folder.$notes, of: folderID)`.
+The database reads saved references the same way, as `database.fetch(note.tags)` or
+`database.fetch(\Folder.notes, of: folderID)`.
 
 ## Delete values
 
@@ -296,9 +298,9 @@ try database.transaction { batch in
     batch.insert(note)                               // inserts, or replaces the stored value with this id
     batch.update(Note.self, id: id) { $0.opens += 1 }  // edits the stored value as it is now
     batch.insert([first, second], in: "work")
-    batch.insert(note, into: folder, at: \.$notes)    // inserts either value when it is missing
-    batch.remove(tag, from: note, at: \.$tags)
-    batch.insert(id: tagID, into: noteID, at: \Note.$tags)   // by ids alone, inserting no value
+    try batch.insert(note, into: folder.notes)       // inserts either value when it is missing
+    try batch.remove(tag, from: note.tags)
+    batch.insert(id: tagID, into: noteID, at: \Note.tags)   // by ids alone, inserting no value
     batch.delete(old)                                // with its references, by its delete rules
     batch.delete(zone: "archive")
 }

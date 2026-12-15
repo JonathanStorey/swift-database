@@ -17,8 +17,11 @@ import Versioning
 /// - a stored list's `contains(_:)`, `contains(where:)` and `allSatisfy(_:)`, and a constant list's `contains(_:)`.
 /// - `String`'s `contains(_:)`, `starts(with:)` and `localizedStandardContains(_:)`, through SQL functions that call
 ///   them, as `Connection.configure()` registers them.
-/// - a `@Reference`'s `$folder.id` compared with an id or `nil`, and a `@References` list's `$tags.contains(_:)` by id,
-///   `contains(where:)` and `allSatisfy(_:)` on its values, read from their own rows, and its `count` and `isEmpty`.
+/// - a `@Reference` property compared with `nil` or a value, by its id, as `$0.folder == nil`, its value's id, as
+///   `$0.folder?.id == id`, and any stored property of its value, as `$0.folder?.name == "Inbox"`, and a
+///   `@References` property's `contains(_:)` by id, `contains(where:)` and `allSatisfy(_:)` on its values, as
+///   `$0.tags.contains { $0.name == "Rock" }`, and its `count` and `isEmpty`, each value read from its own row. A
+///   relationship is named as it reads, as `$0.tags`, and found by reading its key path on a placeholder.
 ///
 /// Anything else throws `DatabaseError.unsupportedPredicate` naming it, such as a computed property or a method.
 struct PredicateSQL {
@@ -37,7 +40,7 @@ struct PredicateSQL {
     /// a view showing the values exactly when an edit may change which values those are.
     private(set) var properties: Set<String> = []
     /// The properties the predicate reads of each related type's values, by type name and JSON key, such as
-    /// `["Tag": ["name"]]` for `$0.$tags.contains { $0.name == "Rock" }`, so a context refreshes a view showing the
+    /// `["Tag": ["name"]]` for `$0.tags.contains { $0.name == "Rock" }`, so a context refreshes a view showing the
     /// values when one of those changes.
     private(set) var targets: [String: Set<String>] = [:]
     /// Each relationship paired with its other side, keyed by path, such as `"Note.tags"`, so a test for one id reads
@@ -168,7 +171,16 @@ extension PredicateSQL {
     fileprivate mutating func equality(_ lhs: Any, _ rhs: Any, of type: Any.Type, isEqual: Bool) throws(DatabaseError) -> String {
         for (side, other) in [(lhs, rhs), (rhs, lhs)] {
             guard let read = read(side), let reference = try relatedValues(read)?.reference else { continue }
-            if let id: JSONRepresentation = (other as? any SQLConstant)?.json, id != .null, let holds = condition(holding: reference, to: id) {
+            let constant: JSONRepresentation? = (other as? any SQLConstant)?.json
+            // `$0.folder == folder` compares the value held by its id, as the database tells values apart. `$0.folder?.id`
+            // reads the relationship too, compared with the id itself.
+            if type is any RelatedValues.Type, constant != .null {
+                guard let id: JSONRepresentation = constant?["id"], id != .null, let holds = condition(holding: reference, to: id) else {
+                    throw unsupported(because: "compares \(reference.type).\(reference.name) with something other than nil or a constant value with an id")
+                }
+                return isEqual ? holds : "(NOT \(holds))"
+            }
+            if let id: JSONRepresentation = constant, id != .null, let holds = condition(holding: reference, to: id) {
                 return isEqual ? holds : "(NOT \(holds))"
             }
             let isNil: Bool = (other as? any SQLConstant)?.json == .null
@@ -255,7 +267,7 @@ extension PredicateSQL {
     }
 
     /// Whether some value the relationship `reference` holds, or with `all` every one, meets `test`, which reads the
-    /// value, held by a handle of the type `related`, as `variable`, such as `$0.$tags.contains { $0.name == "Rock" }`.
+    /// value, of the list or optional type `related`, as `variable`, such as `$0.tags.contains { $0.name == "Rock" }`.
     ///
     /// Each value is read from its own row, so the test reads any of its stored properties, but not its own
     /// relationships. Every holder is found at once, as a test for one id finds them: the values meeting the test, then
@@ -281,7 +293,7 @@ extension PredicateSQL {
         if !all, let equal = test as? any SQLEquality {
             let sides: [(Any, Any)] = [(equal.lhs, equal.rhs), (equal.rhs, equal.lhs)]
             for (side, other) in sides {
-                guard let element = self.read(side), element.variable == variable, element.keyPath == related.targetID,
+                guard let element = self.read(side), element.variable == variable, related.readsID(element.keyPath),
                       let id: JSONRepresentation = (other as? any SQLConstant)?.json, id != .null,
                       let holds = condition(holding: reference, to: id) else { continue }
                 return holds
@@ -306,6 +318,43 @@ extension PredicateSQL {
         }
         let holds: String = "(" + holders.joined(separator: " OR ") + ")"
         return all ? "(NOT \(holds))" : holds
+    }
+
+    /// What `transform` reads of the value the `@Reference` property `read` holds, read as `variable`, such as the
+    /// `name` of `$0.folder?.name`: one value, from the newest reference, should two devices each have set one, or
+    /// `NULL` when it holds none, as optional chaining gives `nil`.
+    ///
+    /// The value is read from its own row, so `transform` reads any of its stored properties, but not its own
+    /// relationships. The holder's end is found by its type, property and id, which its index serves, once for each
+    /// value tested, as `count` reads a relationship.
+    fileprivate mutating func held(_ read: Read, as variable: PredicateExpressions.VariableID, value transform: Any) throws(DatabaseError) -> String {
+        guard let (reference, related) = try relatedValues(read), let pairing: Relationship.Pairing = relationships["\(reference.type).\(reference.name)"] else {
+            throw unsupported(because: "reads through \(type(of: read.keyPath).valueType), which nothing pairs")
+        }
+        let alias: String = "t\(depth)"
+        depth += 1
+        defer { depth -= 1 }
+        let target: any Decodable.Type = related.target
+        scopes[variable] = Scope(path: { Self.path($0, on: target) }, prefix: [], document: "\(alias).value", schema: schemas[pairing.target],
+                                 target: pairing.target)
+        // The transform's constants bind once for each end, so they are taken out and put back.
+        let start: Int = arguments.count
+        let value: String = try sql(transform)
+        let tested: [(any Sendable)?] = Array(arguments[start...])
+        arguments.removeSubrange(start...)
+        let isOneProperty: Bool = pairing.target == reference.type && pairing.inverse == reference.name
+        let ends: [(near: String, far: String)] = isOneProperty ? [("source", "target"), ("target", "source")]
+            : pairing.isSource ? [("source", "target")] : [("target", "source")]
+        var values: [String] = []
+        for (near, far) in ends {
+            arguments += tested
+            values.append(#"(SELECT \#(value) FROM "references" AS l INDEXED BY references_\#(near) JOIN "values" AS \#(alias) ON \#(alias).zone = l.zone "#
+                + #"AND \#(alias).owner = l.owner AND \#(alias).type = \#(pairing.target.sqlLiteral) AND \#(alias).id = l.\#(far)_id "#
+                + #"WHERE l.\#(near)_type = \#(reference.type.sqlLiteral) AND l.\#(near)_path = \#(reference.name.sqlLiteral) AND l.\#(near)_id = "values".id "#
+                + #"AND l.zone = "values".zone AND l.owner = "values".owner AND l.timestamp IS NOT NULL AND \#(alias).value IS NOT NULL "#
+                + #"ORDER BY l.timestamp DESC LIMIT 1)"#)
+        }
+        return values.count == 1 ? values[0] : "COALESCE(\(values.joined(separator: ", ")))"
     }
 
     /// Throws unless SQLite orders values of `type` as Swift's `<` does: numbers by value, `Date`s by time, and text
@@ -401,25 +450,30 @@ private protocol SQLConjunction {
     var rhs: RHS { get }
 }
 
-/// A `@References` or `@Reference` handle, which holds no ids: a predicate finds its property by its key path,
-/// and tests its values, of the type `target`, through their references.
+/// The type a `@References` property, `[Tag]`, or a `@Reference` property, `Folder?`, reads as. A model holds no
+/// references, so a predicate never reads the property's value: it finds the property by its key path, as reading it
+/// on a placeholder reports, and tests its values, of the type `target`, through their references. A stored list or
+/// optional of the same type reports no property, so it is read as stored.
 private protocol RelatedValues {
     /// The type of the values it holds.
-    static var target: any Decodable.Type { get }
-    /// The key path to a value's id, which `contains { $0.id == id }` reads.
-    static var targetID: AnyKeyPath { get }
-    /// The key path to the id of the value a `@Reference` holds, which `$0.$folder.id == id` reads, or `nil` for
-    /// `@References`.
-    static var heldID: AnyKeyPath? { get }
-    /// The type and name of the property `keyPath`, from any value to a handle of this type, reads, as
-    /// `relationshipEnd()` finds them, or `nil` for a key path from a type with no placeholder.
-    static func end(of keyPath: AnyKeyPath) -> (type: String, path: String)?
+    static var target: any (Decodable & Identifiable).Type { get }
 }
 
-extension RelatedValues where Self: RelationshipHandle, Target: Decodable {
-    static var target: any Decodable.Type { Target.self }
-    static var targetID: AnyKeyPath { \Target.id }
+extension RelatedValues {
+    /// Whether `keyPath`, from a value of `target`, reads its id, as `contains { $0.id == id }` and `$0.folder?.id == id`
+    /// do, found by where each sits in its JSON, since `\Tag.id` and the requirement's `\Element.id` are different key
+    /// paths to the same property.
+    static func readsID(_ keyPath: AnyKeyPath) -> Bool {
+        /// Whether `keyPath` reads the id, opened on the target's type.
+        func readsID<Target: Decodable & Identifiable>(on target: Target.Type) -> Bool {
+            guard let keyPath = keyPath as? PartialKeyPath<Target>, let path = JSONRepresentation.Path(keyPath: keyPath) else { return false }
+            return path == JSONRepresentation.Path(keyPath: \Target.id)
+        }
+        return readsID(on: target)
+    }
 
+    /// The type and name of the property `keyPath`, from any value to one of this type, reads, as
+    /// `relationshipEnd()` finds them, or `nil` for a stored property, or a key path from a type with no placeholder.
     static func end(of keyPath: AnyKeyPath) -> (type: String, path: String)? {
         /// The end of `keyPath`, opened on its root type.
         func end<Root: Decodable>(on root: Root.Type) -> (type: String, path: String)? {
@@ -430,12 +484,12 @@ extension RelatedValues where Self: RelationshipHandle, Target: Decodable {
     }
 }
 
-extension References: RelatedValues {
-    static var heldID: AnyKeyPath? { nil }
+extension Array: RelatedValues where Element: Decodable & Identifiable {
+    fileprivate static var target: any (Decodable & Identifiable).Type { Element.self }
 }
 
-extension Reference: RelatedValues {
-    static var heldID: AnyKeyPath? { \Self.id }
+extension Optional: RelatedValues where Wrapped: Decodable & Identifiable {
+    fileprivate static var target: any (Decodable & Identifiable).Type { Wrapped.self }
 }
 
 extension PredicateSQL {
@@ -444,6 +498,13 @@ extension PredicateSQL {
     ///
     /// - Throws: `.unsupportedPredicate` for one of a related value, whose test cannot find holders by the input's row,
     ///   and for one nothing pairs.
+    /// The type `read` reads when it is a `@References` or `@Reference` property, without checking that a predicate may
+    /// read it there, as `relatedValues(_:)` does.
+    fileprivate func relationship(_ read: Read) -> (any RelatedValues.Type)? {
+        guard let related = type(of: read.keyPath).valueType as? any RelatedValues.Type, related.end(of: read.keyPath) != nil else { return nil }
+        return related
+    }
+
     fileprivate mutating func relatedValues(_ read: Read) throws(DatabaseError) -> (reference: (type: String, name: String), related: any RelatedValues.Type)? {
         guard let related = type(of: read.keyPath).valueType as? any RelatedValues.Type, let end = related.end(of: read.keyPath) else { return nil }
         if let target = scopes[read.variable]?.target { throw unsupported(because: "reads the relationship \(target).\(end.path) of a related value") }
@@ -489,10 +550,6 @@ extension Set: Counted {
     fileprivate static var isEmptyKeyPath: AnyKeyPath { \Self.isEmpty }
 }
 
-extension References: Counted {
-    fileprivate static var countKeyPath: AnyKeyPath? { \Self.count }
-    fileprivate static var isEmptyKeyPath: AnyKeyPath { \Self.isEmpty }
-}
 
 
 /// A collection whose JSON lists its elements in no set order, so two equal ones can differ as text.
@@ -525,9 +582,26 @@ private extension Optional {
     }
 }
 
-extension PredicateExpressions.Variable: SQLExpression {
+extension PredicateExpressions.Variable: SQLExpression, SQLVariable {
     fileprivate func read(in query: inout PredicateSQL) -> PredicateSQL.Read? {
         query.scopes[key] == nil ? nil : (key, \Output.self)
+    }
+}
+
+/// A predicate's variable, such as `$0`, whose key a key path from it names.
+private protocol SQLVariable {
+    var key: PredicateExpressions.VariableID { get }
+}
+
+/// A key path read from a variable, such as `$1.id`, which needs no scope to tell what it reads.
+private protocol SQLVariableKeyPath {
+    /// The variable and the key path from its value, or `nil` when the root is not a variable.
+    var variableRead: PredicateSQL.Read? { get }
+}
+
+extension PredicateExpressions.KeyPath: SQLVariableKeyPath {
+    fileprivate var variableRead: PredicateSQL.Read? {
+        (root as? any SQLVariable).map { ($0.key, keyPath as AnyKeyPath) }
     }
 }
 
@@ -540,8 +614,6 @@ extension PredicateExpressions.KeyPath: SQLExpression {
 
     fileprivate func read(in query: inout PredicateSQL) -> PredicateSQL.Read? {
         guard !isCounting, let root = query.read(root) else { return nil }
-        // `$0.$folder.id` reads the relationship itself, whose reference holds the id.
-        if let related = Root.Output.self as? any RelatedValues.Type, keyPath as AnyKeyPath == related.heldID { return root }
         return root.keyPath.appending(path: keyPath).map { (root.variable, $0) }
     }
 
@@ -579,14 +651,28 @@ extension PredicateExpressions.OptionalFlatMap: SQLExpression {
         return wrapped
     }
 
-    /// Optional chaining to a stored value, such as `$0.address?.city`, which reads `NULL` when `address` is `nil`.
+    /// The `@Reference` property this chains through, such as `$0.folder`, or `nil` for a stored optional.
+    private func relationship(in query: inout PredicateSQL) -> (read: PredicateSQL.Read, related: any RelatedValues.Type)? {
+        guard let wrapped = query.read(wrapped), let related = query.relationship(wrapped) else { return nil }
+        return (wrapped, related)
+    }
+
+    /// Optional chaining to a stored value, such as `$0.address?.city`, which reads `NULL` when `address` is `nil`, or
+    /// to the id of the value a `@Reference` holds, `$0.folder?.id`, which reads the relationship itself, whose
+    /// reference holds the id.
     fileprivate func read(in query: inout PredicateSQL) -> PredicateSQL.Read? {
+        if let (held, related) = relationship(in: &query) {
+            guard let (key, keyPath) = (transform as? any SQLVariableKeyPath)?.variableRead, key == variable.key, related.readsID(keyPath) else { return nil }
+            return held
+        }
         guard unwrap(in: &query) != nil else { return nil }
         return query.read(transform)
     }
 
-    /// Optional chaining to anything else, such as `$0.subtitle?.isEmpty`, `NULL` when the wrapped value is `nil`.
+    /// Optional chaining through a `@Reference` property, such as `$0.folder?.name`, which reads the value it holds,
+    /// or to anything else, such as `$0.subtitle?.isEmpty`, `NULL` when the wrapped value is `nil`.
     fileprivate func sql(in query: inout PredicateSQL) throws(DatabaseError) -> String {
+        if let (held, _) = relationship(in: &query) { return try query.held(held, as: variable.key, value: transform) }
         if let read = read(in: &query) { return try query.sql(of: read) }
         guard let wrapped = unwrap(in: &query) else { throw query.unsupported(because: "chains through a \(Wrapped.self)? that is not stored") }
         return "CASE WHEN \(try query.sql(of: wrapped)) IS NULL THEN NULL ELSE \(try query.sql(transform)) END"

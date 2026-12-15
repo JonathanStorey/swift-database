@@ -267,7 +267,7 @@ synced, and the database makes or drops the index as it opens. Each index makes 
 slower, so index what a large list filters or sorts by, not everything.
 
 References need no index of yours. The database's reference rows declare both their ends `@Indexed`, like any other
-type, so `$0.$tags.contains { $0.id == tag }` and `$0.$folder.id == folder` read every value that holds that tag or
+type, so `$0.tags.contains { $0.id == tag }` and `$0.folder?.id == folder` read every value that holds that tag or
 folder at once.
 
 > [!IMPORTANT]
@@ -337,31 +337,34 @@ struct Note: Codable, Identifiable {
 
 ### Read references
 
-A context reads a property's targets through its `$` twin, live, with its drafts, in the order they were added:
+A context reads a property's targets by naming the property, with its drafts, in the order they were added:
 
 ```swift
-let folder: Folder? = try context.fetch(note.$folder)
-let tags: [Tag] = try context.fetch(note.$tags)
-let tags: [Tag] = try context.fetch(\.tags, of: note)                 // the same, by the property
-let books: [Book] = try context.fetch(\Author.$books, of: authorID)     // without fetching the author
-let count: Int = try context.fetchCount(note.$tags)                     // without decoding any tag
+let folder: Folder? = try context.fetch(note.folder)
+let tags: [Tag] = try context.fetch(note.tags)
+let books: [Book] = try context.fetch(\Author.books, of: authorID)      // without fetching the author
+let count: Int = try context.fetchCount(note.tags)                      // without decoding any tag
 ```
 
-`context.fetch(note.tags)` does not compile, with a message pointing at these, since `note.tags` is the empty array a
-model holds and says nothing about where it came from.
+`note.tags` is always empty in a model, so the call never reads its values. It takes the property as an
+`@autoclosure` and reads it once to learn which property of which note it is, as Observation learns what a view
+reads. A plain array, or a read past the property such as `note.tags.first`, holds no references and throws
+`DatabaseError.schema`.
 
-The database reads saved references the same way, by key path: `try database.fetch(\Note.$tags, of: noteID)`.
+The database reads saved references the same way: `try database.fetch(note.tags)` or
+`try database.fetch(\Note.tags, of: noteID)`.
 
 In a view, the same attribute reads them and refreshes as they change, as
 [Show a value's references](SwiftUI.md#show-a-values-references) describes.
 
-A query tests references through the `$` twin too, in SQLite, without reading any value's targets:
+A query tests references through the same property, in SQLite, without reading any value's targets:
 
 ```swift
-#Predicate<Note> { $0.$tags.contains { $0.id == tagID } }      // holds this tag
-#Predicate<Note> { $0.$tags.contains { $0.name == "Rock" } }   // holds a tag named Rock
-#Predicate<Note> { $0.$tags.isEmpty }                         // or .count, .allSatisfy, .contains(tag)
-#Predicate<Note> { $0.$folder.id == folderID }                // in this folder, or == nil for none
+#Predicate<Note> { $0.tags.contains { $0.id == tagID } }      // holds this tag
+#Predicate<Note> { $0.tags.contains { $0.name == "Rock" } }   // holds a tag named Rock
+#Predicate<Note> { $0.tags.isEmpty }                         // or .count, .allSatisfy, .contains(tag)
+#Predicate<Note> { $0.folder?.id == folderID }               // in this folder, or $0.folder == nil for none
+#Predicate<Note> { $0.folder?.name == "Work" }               // in a folder named Work
 ```
 
 ### Change references
@@ -369,12 +372,10 @@ A query tests references through the `$` twin too, in SQLite, without reading an
 A context, a view's `$` twin or a batch adds and removes references, from either side:
 
 ```swift
-try context.insert(note, into: folder, at: \.$notes)   // or: try context.insert(folder, into: note, at: \.$folder)
-try context.insert(tag, into: note, at: \.$tags)        // inserts the tag too, if it is new
-try context.remove(tag, from: note, at: \.$tags)        // both values stay
-try context.insert(tag, into: note.$tags)               // the same, through the note's own property
-try context.remove(tag, from: note.$tags)
-try note.$tags.insert(tag, using: context)             // the same again, asked of the property
+try context.insert(note, into: folder.notes)    // or: try context.insert(folder, into: note.folder)
+try context.insert(tag, into: note.tags)         // inserts the tag too, if it is new
+try context.remove(tag, from: note.tags)         // both values stay
+try note.$tags.insert(tag, using: context)       // the same, asked of the property's $ twin
 ```
 
 Each change keeps the relationship's kind. Putting a note in a folder takes it out of its old one, since a note holds

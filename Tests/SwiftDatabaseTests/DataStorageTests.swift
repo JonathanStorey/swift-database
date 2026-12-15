@@ -121,17 +121,17 @@ struct DataStorageTests {
     @Test func itHoldsOneSidedReferences() throws {
         let context = try context(for: [Note.self, Tag.self, Folder.self, Pinned.self])
         let pinned: Pinned = try context.fetch(forKey: "main", default: Pinned())
-        try context.insert(Note(id: "n1"), into: pinned, at: \.$notes)
+        try context.insert(Note(id: "n1"), into: pinned.notes)
         let read: Pinned = try context.fetch(forKey: "main", default: Pinned())
-        #expect(try context.fetch(read.$notes).map(\.id) == ["n1"])
-        #expect(try context.fetch(pinned.$notes).map(\.id) == ["n1"], "The default it read is stored under the key too.")
+        #expect(try context.fetch(read.notes).map(\.id) == ["n1"])
+        #expect(try context.fetch(pinned.notes).map(\.id) == ["n1"], "The default it read is stored under the key too.")
         #expect(try context.fetch(Pinned.self).isEmpty, "Stored with it, not as a value of its type.")
         try context.save()
         #expect(try context.database.fetch(forKey: "main", default: Pinned()).$notes == read.$notes)
-        #expect(try context.fetch(read.$notes).map(\.id) == ["n1"], "Saved.")
+        #expect(try context.fetch(read.notes).map(\.id) == ["n1"], "Saved.")
         try context.delete(Note.self, id: "n1")
-        #expect(try context.fetch(read.$notes).isEmpty, "A deleted target leaves it.")
-        try context.insert(Note(id: "n2"), into: read, at: \.$notes)
+        #expect(try context.fetch(read.notes).isEmpty, "A deleted target leaves it.")
+        try context.insert(Note(id: "n2"), into: read.notes)
         try context.save()
         try context.database.transaction { $0.delete(Pinned.self, forKey: "main") }
         #expect(try context.database.fetch(Note.self, id: "n2") != nil, "Deleting it nullifies, leaving the note.")
@@ -141,15 +141,15 @@ struct DataStorageTests {
     @Test func aBatchAddsAndRemovesItsReferences() throws {
         let database = try LocalDatabase(for: [Note.self, Tag.self, Folder.self, Pinned.self], file: nil)
         let pinned: Pinned = try database.fetch(forKey: "main", default: Pinned(isCompact: true))
-        try database.transaction { $0.insert(Note(id: "n1"), into: pinned, at: \.$notes) }
+        try database.transaction { try $0.insert(Note(id: "n1"), into: pinned.notes) }
         let stored: Pinned = try database.fetch(forKey: "main", default: Pinned())
         // A key path names a value by its id, so a value under a key is read through its own address.
         let context = LocalDatabase.Context(database)
-        #expect(try context.fetch(stored.$notes).map(\.id) == ["n1"])
+        #expect(try context.fetch(stored.notes).map(\.id) == ["n1"])
         #expect(stored.isCompact, "The default was saved with its first reference.")
         #expect(try database.fetch(Pinned.self, id: 0) == nil, "Not a value of its type.")
-        try database.transaction { $0.remove(Note(id: "n1"), from: stored, at: \.$notes) }
-        #expect(try context.fetch(stored.$notes).isEmpty)
+        try database.transaction { try $0.remove(Note(id: "n1"), from: stored.notes) }
+        #expect(try context.fetch(stored.notes).isEmpty)
         #expect(try database.fetch(Note.self, id: "n1") != nil, "Both values stay.")
     }
 
@@ -157,7 +157,7 @@ struct DataStorageTests {
         let context = try context(for: [Note.self, Tag.self, Folder.self])
         let favorite: Tag = try context.fetch(forKey: "favorite", default: Tag(id: 9))
         #expect(throws: DatabaseError.self, "Note.tags answers Tag.notes, and names Tag, not the stored tag.") {
-            try context.insert(Note(id: "n1"), into: favorite, at: \.$notes)
+            try context.insert(Note(id: "n1"), into: favorite.notes)
         }
     }
 

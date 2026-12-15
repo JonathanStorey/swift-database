@@ -75,8 +75,8 @@ public struct SyncScenarios<Harness: SyncHarness>: Sendable {
             try await harness.apply(fault, to: device.server)
         }
         /// Saves `body`'s changes on `device`.
-        func change(_ device: Device, _ body: (inout Device.Batch) -> Void) throws {
-            try device.transaction { batch in body(&batch) }
+        func change(_ device: Device, _ body: (inout Device.Batch) throws -> Void) throws {
+            try device.transaction { batch in try body(&batch) }
         }
         /// Inserts note `id` on A, then syncs A and B, so both start with it.
         func share(_ note: Note, from a: Device, to b: Device) async throws {
@@ -237,20 +237,20 @@ public struct SyncScenarios<Harness: SyncHarness>: Sendable {
 
         case .addReference, .removeReference, .deleteFollowsRule:
             let (a, b) = (try device(), try device())
-            try change(a) { $0.insert(Note(id: "1", title: "Filed"), into: Folder(id: "f", name: "Folder"), at: \.$notes, in: zone) }
+            try change(a) { try $0.insert(Note(id: "1", title: "Filed"), into: Folder(id: "f", name: "Folder").notes, in: zone) }
             try await sync(a, "A")
             try await sync(b, "B")
             // What B's folder holds and which folder B's note is in, `nil` when B has no such folder or note.
-            var notes: [String]? = try b.fetch(Folder.self, id: "f", in: zone) == nil ? nil : b.fetch(\Folder.$notes, of: "f", in: zone).map(\.id)
-            var folder: String?? = try note("1", on: b) == nil ? nil : .some(b.fetch(\Note.$folder, of: "1", in: zone)?.id)
+            var notes: [String]? = try b.fetch(Folder.self, id: "f", in: zone) == nil ? nil : b.fetch(\Folder.notes, of: "f", in: zone).map(\.id)
+            var folder: String?? = try note("1", on: b) == nil ? nil : .some(b.fetch(\Note.folder, of: "1", in: zone)?.id)
             expect(notes == ["1"], "B's Folder \"f\" holds \(notes.map { "\($0)" } ?? "nothing, since B has no folder"), expected [\"1\"]")
             expect(folder == "f", "B's Note \"1\" is in \(folder.map { $0 ?? "no folder" } ?? "nothing, since B has no note"), expected \"f\"")
             if scenario == .removeReference {
-                try change(a) { $0.remove(id: "1", from: "f", at: \Folder.$notes, in: zone) }
+                try change(a) { $0.remove(id: "1", from: "f", at: \Folder.notes, in: zone) }
                 try await sync(a, "A")
                 try await sync(b, "B")
-                notes = try b.fetch(Folder.self, id: "f", in: zone) == nil ? nil : b.fetch(\Folder.$notes, of: "f", in: zone).map(\.id)
-                folder = try note("1", on: b) == nil ? nil : .some(b.fetch(\Note.$folder, of: "1", in: zone)?.id)
+                notes = try b.fetch(Folder.self, id: "f", in: zone) == nil ? nil : b.fetch(\Folder.notes, of: "f", in: zone).map(\.id)
+                folder = try note("1", on: b) == nil ? nil : .some(b.fetch(\Note.folder, of: "1", in: zone)?.id)
                 expect(notes == [], "B's Folder \"f\" holds \(notes.map { "\($0)" } ?? "nothing, since B has no folder") after A removed its note")
                 expect(folder == .some(nil), "B's Note \"1\" is in \(folder.map { $0 ?? "no folder" } ?? "nothing, since B has no note") after A removed it from its folder")
             } else if scenario == .deleteFollowsRule {

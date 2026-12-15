@@ -79,17 +79,12 @@ public struct Reference<Target: Codable & Identifiable>: Hashable where Target.I
 
     /// The value, which the macro's property reads: `nil` in a model, or without a context.
     public var wrappedValue: Target? {
-        Relationship.Address.reading?.found = address
+        Relationship.Address.reading?.report(address, as: Target?.self)
         return loaded()
     }
 
     /// The id of the value the property holds, as a view reads it, or `nil` in a model, which holds none. A predicate
-    /// reads the property's reference through it:
-    ///
-    /// ```swift
-    /// #Predicate<Note> { $0.$folder.id == folderID }
-    /// #Predicate<Note> { $0.$folder.id == nil }
-    /// ```
+    /// reads the property itself, `$0.folder?.id == folderID`.
     public var id: Target.ID? { wrappedValue?.id }
 
     /// Whether a view holds this reference with a context in its environment, so it holds the value there is.
@@ -273,79 +268,61 @@ extension KeyedEncodingContainer {
 }
 
 extension Database {
+    /// The value the `@Reference` property read by `value` points at, as saved, or `nil`:
+    ///
+    /// ```swift
+    /// let folder: Folder? = try database.fetch(note.folder)
+    /// ```
+    ///
+    /// A model holds no references, so `note.folder` itself is always `nil`. It is read for which property it is, as
+    /// `Relationship.Address.reported(by:)` describes.
+    ///
+    /// - Throws: `DatabaseError.schema` when `value` reads no `@Reference` property.
+    public func fetch<T: Codable & Identifiable>(_ value: @autoclosure () throws(DatabaseError) -> T?) throws(DatabaseError) -> T?
+    where T.ID: Codable & Sendable {
+        try fetch(T.self, at: try Relationship.Address.reported(by: value)).first
+    }
+
     /// The value the `@Reference` property at `keyPath` of the value with `holderID` in `zone` points at, or `nil`,
     /// without fetching the holder:
     ///
     /// ```swift
-    /// let folder: Folder? = try database.fetch(\Note.$folder, of: noteID)
+    /// let folder: Folder? = try database.fetch(\Note.folder, of: noteID)
     /// ```
     ///
-    /// - Throws: `DatabaseError.schema` when `Holder` has no placeholder to name the property by.
+    /// - Throws: `DatabaseError.schema` when `keyPath` names no `@Reference` property.
     public func fetch<Holder: Decodable, T: Codable & Identifiable>(
-        _ keyPath: KeyPath<Holder, Reference<T>>, of holderID: some Encodable, in zone: Zone = .default
+        _ keyPath: KeyPath<Holder, T?>, of holderID: some Encodable, in zone: Zone = .default
     ) throws(DatabaseError) -> T? where T.ID: Codable & Sendable {
         try fetch(T.self, at: keyPath.address(of: holderID, in: zone)).first
     }
-
-    /// The value the `@Reference` property at `keyPath` of `holder` points at, as saved, or `nil`:
-    ///
-    /// ```swift
-    /// let folder: Folder? = try database.fetch(\.folder, of: note)
-    /// ```
-    ///
-    /// - Throws: `DatabaseError.schema` when `keyPath` names no `@Reference` property of `Holder`.
-    public func fetch<Holder: Encodable & Identifiable & Sendable, T: Codable & Identifiable>(
-        _ keyPath: KeyPath<Holder, T?>, of holder: Holder
-    ) throws(DatabaseError) -> T? where Holder.ID: Encodable, T.ID: Codable & Sendable {
-        try fetch(T.self, at: holder.address(at: keyPath)).first
-    }
 }
 
 extension Database.Context {
-    /// The value the `@Reference` property at `keyPath` of `holder` points at, as this context has it now, drafts
-    /// included, or `nil`, as `fetch(holder.$folder)` reads it:
+    /// The value the `@Reference` property read by `value` points at, as this context has it now, drafts
+    /// included, or `nil`: what a view holding it shows.
     ///
     /// ```swift
-    /// let folder: Folder? = try context.fetch(\.folder, of: note)
+    /// let folder: Folder? = try context.fetch(note.folder)
     /// ```
     ///
-    /// - Throws: `DatabaseError.schema` when `keyPath` names no `@Reference` property of `Holder`.
-    public func fetch<Holder: Encodable & Identifiable & Sendable, T: Codable & Identifiable>(
-        _ keyPath: KeyPath<Holder, T?>, of holder: Holder
-    ) throws(DatabaseError) -> T? where Holder.ID: Encodable, T.ID: Codable & Sendable {
-        observing(try read(try holder.address(at: keyPath), of: T.self)).first
+    /// - Throws: `DatabaseError.schema` when `value` reads no `@Reference` property.
+    public func fetch<T: Codable & Identifiable>(_ value: @autoclosure () throws(DatabaseError) -> T?) throws(DatabaseError) -> T?
+    where T.ID: Codable & Sendable {
+        observing(try read(try Relationship.Address.reported(by: value), of: T.self)).first
     }
 
-    /// A model's `note.folder` is always `nil`, since a model holds no references, only where they are.
-    @available(*, unavailable, message: "A model holds no references. Fetch note.$folder, or fetch(\\.folder, of: note).")
-    public func fetch<T: Codable & Identifiable>(_ value: T?) -> T? { value }
-}
-
-extension Database.Context {
     /// The value the `@Reference` property at `keyPath` of the value with `holderID` in `zone` points at, as this
     /// context has it now, drafts included, or `nil`, without fetching the holder:
     ///
     /// ```swift
-    /// let folder: Folder? = try context.fetch(\Note.$folder, of: noteID)
+    /// let folder: Folder? = try context.fetch(\Note.folder, of: noteID)
     /// ```
     ///
-    /// - Throws: `DatabaseError.schema` when `Holder` has no placeholder to name the property by.
+    /// - Throws: `DatabaseError.schema` when `keyPath` names no `@Reference` property.
     public func fetch<Holder: Decodable, T: Codable & Identifiable>(
-        _ keyPath: KeyPath<Holder, Reference<T>>, of holderID: some Encodable, in zone: Zone = .default
+        _ keyPath: KeyPath<Holder, T?>, of holderID: some Encodable, in zone: Zone = .default
     ) throws(DatabaseError) -> T? where T.ID: Codable & Sendable {
         observing(try read(try keyPath.address(of: holderID, in: zone), of: T.self)).first
-    }
-
-    /// The value `reference` points at, as this context has it now, drafts included, or `nil`: what a view holding it
-    /// shows.
-    ///
-    /// ```swift
-    /// let folder: Folder? = try context.fetch(note.$folder)
-    /// ```
-    ///
-    /// - Throws: `DatabaseError.schema` when `reference` belongs to no value's property, as a view's storage before it
-    ///   is handed one.
-    public func fetch<T: Codable & Identifiable>(_ reference: Reference<T>) throws(DatabaseError) -> T? where T.ID: Codable & Sendable {
-        observing(try read(reference.address, of: T.self)).first
     }
 }

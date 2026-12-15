@@ -374,8 +374,8 @@ struct NoteTags: View {
   directly, as above, when the type is `Hashable`.
 
 Removing a reference never deletes either value. A list has no `move`, since a reference's place is when it was added.
-Outside a view, `context.insert(tag, into: note.$tags)` and `context.remove(tag, from: note.$tags)` change them,
-`context.fetch(note.$tags)` reads the values, and `context.fetchCount(note.$tags)` counts them without decoding any.
+Outside a view, `context.insert(tag, into: note.tags)` and `context.remove(tag, from: note.tags)` change them,
+`context.fetch(note.tags)` reads the values, and `context.fetchCount(note.tags)` counts them without decoding any.
 
 ### Read through references
 
@@ -394,11 +394,11 @@ struct LineRow: View {
 }
 ```
 
-A step the view only reads needs no view of its own: `context.fetch(line.$track)` reads the track, drafts included, and
+A step the view only reads needs no view of its own: `context.fetch(line.track)` reads the track, drafts included, and
 refreshes the view when it changes, as every context read does.
 
 ```swift
-ForEach(lines) { line in Text((try? context.fetch(line.$track))?.name ?? "Deleted") }
+ForEach(lines) { line in Text((try? context.fetch(line.track))?.name ?? "Deleted") }
 ```
 
 ## Keep settings that sync

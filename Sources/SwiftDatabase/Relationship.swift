@@ -163,29 +163,45 @@ extension _RelationshipStorage where Description.Holder: Encodable & Identifiabl
 }
 
 extension Relationship.Address {
-    /// Where reading a `@References` or `@Reference` property reports its address while `address(at:)` reads one, as
-    /// Observation learns which properties a view reads by reading them.
+    /// Where reading a `@References` or `@Reference` property reports its address while `reported(by:)` runs a read,
+    /// as Observation learns which properties a view reads by reading them.
     @TaskLocal static var reading: Reading?
 
     /// The address a read reported.
     final class Reading: @unchecked Sendable {
-        /// Set by the property's getter, on the thread `address(at:)` reads it on.
-        var found: Relationship.Address?
-    }
-}
+        /// The property's address, with the type its getter returns, `[Target]` or `Target?`, so a read that goes on
+        /// past the property, such as `note.tags.first`, names none.
+        private(set) var found: (address: Relationship.Address, type: Any.Type)?
+        /// Whether the read reported two properties, as `a.tags.isEmpty ? a.tags : b.tags` does, so names neither.
+        private(set) var isAmbiguous: Bool = false
 
-extension Identifiable {
-    /// The address of the `@References` or `@Reference` property `keyPath` names in this value, which reading the
-    /// property reports, as `fetch(\.tags, of: note)` reads it. A key path is opaque, so it is read rather than looked
-    /// up, and the getter the macro writes reads the property's `$` handle, which knows its address.
-    ///
-    /// - Throws: `DatabaseError.schema` when `keyPath` names no such property.
-    func address(at keyPath: AnyKeyPath) throws(DatabaseError) -> Relationship.Address {
-        let reading = Relationship.Address.Reading()
-        Relationship.Address.$reading.withValue(reading) { _ = self[keyPath: keyPath] }
-        guard let found: Relationship.Address = reading.found else {
-            throw .schema("\(keyPath) is not a @Reference or @References property of \(Self.self).")
+        /// Reports the property at `address`, whose getter returns `type`, on the thread `reported(by:)` reads on.
+        func report(_ address: Relationship.Address, as type: Any.Type) {
+            if let found, found.address != address { isAmbiguous = true }
+            found = (address, type)
         }
+    }
+
+    /// The address of the `@References` or `@Reference` property `read` reads, such as `note.tags`, which a call takes
+    /// as an `@autoclosure` and runs here, or `\Note.tags` read on a placeholder. A model holds no references, so the
+    /// property is read for which one it is, not for its values: the getter the macro writes reads the property's `$`
+    /// handle, which knows its address, and reports it while `read` runs, as `withObservationTracking` learns what a
+    /// closure reads. So a property is named as it reads, and still finds its references.
+    ///
+    /// - Throws: `DatabaseError.schema` naming `Value` when `read` reads no such property, as a plain array or a copy of
+    ///   one does, or reads past one, as `note.tags.first` does, or reads two, or reads one that belongs to no value yet, as a view's storage before it is handed one.
+    static func reported<Value>(by read: () throws(DatabaseError) -> Value) throws(DatabaseError) -> Relationship.Address {
+        let reading = Reading()
+        // What `read` throws, such as a fetch of the holder written in it, passed on.
+        var failure: DatabaseError?
+        $reading.withValue(reading) {
+            do throws(DatabaseError) { _ = try read() } catch { failure = error }
+        }
+        if let failure { throw failure }
+        guard let found: Relationship.Address = reading.found?.address, reading.found?.type == Value.self, !reading.isAmbiguous else {
+            throw .schema("The \(Value.self) given is not a @References or @Reference property, such as note.tags, so it holds no references.")
+        }
+        guard found.source != nil else { throw .schema("The \(Value.self) given is a property of no value yet, as a view's storage before it is handed one.") }
         return found
     }
 }
