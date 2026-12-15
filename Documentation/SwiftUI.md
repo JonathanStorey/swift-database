@@ -212,6 +212,22 @@ from the context, drafts included, so a route that carries a note read a while a
 synced from another device shows while the view is open. The id follows the parent, so a parent handing over another
 note shows that one.
 
+A new note is made once and owned where it is made, in `@State`, as a SwiftData app owns a new model:
+
+```swift
+struct NoteList: View {
+    @State private var newNote: Note?
+
+    var body: some View {
+        Button("New Note") { newNote = Note() }
+            .sheet(item: $newNote) { NoteDetail(note: $0) }
+    }
+}
+```
+
+`NoteDetail(note: Note())` written in a body, or `@Record var note = Note()` as a default, makes a new note with a new
+id on every update, so the view moves to a new blank note while the one being typed into stays a draft no view shows.
+
 Setting `note`, or `$note`, drafts the change, as a row's binding drafts it. Reading never inserts:
 
 - **A new note**, such as `NoteDetail(note: Note())`, shows as handed though the context has none, and is inserted the

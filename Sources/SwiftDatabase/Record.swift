@@ -21,6 +21,11 @@ public import SwiftUI
 /// value as it is now. The handed value is shown only while the context has none with its id: a new value not inserted
 /// yet, or one deleted elsewhere. The id follows the parent, so a parent handing over another value shows that one.
 ///
+/// A new value belongs to the view that makes it, in `@State`, as SwiftData's new models do, and is handed down from
+/// there: `@State private var draft = Note()`, then `NoteDetail(note: draft)`. A `Note()` written in a body, or as the
+/// property's default, is made again on every update, each time with a new id, so the view would move to a new blank
+/// value while the one being typed into stays a draft no view shows.
+///
 /// Reading never inserts. Setting the value, or `$`, a `Binding` to it, drafts the change, as a row's binding drafts
 /// it, which inserts a new value, or a deleted one again, the first time it changes. Setting the value as it is shown,
 /// compared by its JSON, writes nothing, so opening an editor on a new value and leaving inserts nothing. A value with
