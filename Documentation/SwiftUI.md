@@ -374,8 +374,8 @@ struct NoteTags: View {
   directly, as above, when the type is `Hashable`.
 
 Removing a reference never deletes either value. A list has no `move`, since a reference's place is when it was added.
-Outside a view, `$tags.insert(_:using:)` and `$tags.remove(_:using:)` take a context, and `context.fetch(note.$tags)`
-reads the values.
+Outside a view, `context.insert(tag, into: note.$tags)` and `context.remove(tag, from: note.$tags)` change them,
+`context.fetch(note.$tags)` reads the values, and `context.fetchCount(note.$tags)` counts them without decoding any.
 
 ### Read through references
 

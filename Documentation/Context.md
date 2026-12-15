@@ -98,11 +98,11 @@ Views show such a context with `databaseContext(_:)`, as
 
 ## Query values
 
-`fetch(_:where:sortBy:offset:limit:)` and `count(_:where:)` take Foundation's `Predicate` and `SortDescriptor`:
+`fetch(_:where:sortBy:offset:limit:)` and `fetchCount(_:where:)` take Foundation's `Predicate` and `SortDescriptor`:
 
 ```swift
 let pinned: [Note] = try context.fetch(Note.self, where: #Predicate { $0.isPinned }, sortBy: [SortDescriptor(\.title)], limit: 20)
-let archived: Int = try context.count(Note.self, where: #Predicate { $0.isArchived })
+let archived: Int = try context.fetchCount(Note.self, where: #Predicate { $0.isArchived })
 let tagged: [Note] = try context.fetch(Note.self, where: #Predicate { note in note.$tags.contains { $0.id == tagID } })
 ```
 
@@ -147,6 +147,7 @@ A context adds and removes references from either side, keeping each relationshi
 try context.insert(note, into: folder, at: \.$notes)   // takes the note out of its old folder
 try context.insert(tag, into: note, at: \.$tags)        // a new tag is inserted with the reference
 try context.remove(tag, from: note, at: \.$tags)        // both values stay
+try context.insert(tag, into: note.$tags)               // the same, through the note's own property
 ```
 
 A reference is written in the zone its holder was fetched from, since references never cross zones. A holder made in
@@ -160,6 +161,7 @@ let folder: Folder? = try context.fetch(note.$folder)
 let tags: [Tag] = try context.fetch(note.$tags)
 let same: [Tag] = try context.fetch(\.tags, of: note)
 let notes: [Note] = try context.fetch(\Folder.$notes, of: folderID)   // without fetching the folder
+let count: Int = try context.fetchCount(note.$tags)                   // as fetch reads them, without decoding any
 ```
 
 The database reads saved references by key path the same way, as `database.fetch(\Folder.$notes, of: folderID)`.

@@ -230,7 +230,7 @@ extension Records {
     public struct Collection: RandomAccessCollection {
         /// The values loaded, as the body read them, with what each depends on.
         let observed: Observed<Value>
-        /// How many values there are, loaded or not, as `Context.count(_:where:)` counts them, so that `count` below it
+        /// How many values there are, loaded or not, as `Context.fetchCount(_:where:)` counts them, so that `count` below it
         /// means `loadMore()` shows more. Without a `batchSize`, every value is loaded, so it is `count`.
         ///
         /// ```swift

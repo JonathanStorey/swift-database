@@ -377,7 +377,7 @@ struct QueryAgreementTests {
         let predicates: [Predicate<Item>?] = [nil] + PredicateSQLTests.predicates + Self.expressions
         for predicate in predicates {
             let filtered: [Item] = try PredicateSQLTests.items.filter { try predicate?.evaluate($0) ?? true }
-            #expect(try database.count(Item.self, where: predicate) == filtered.count)
+            #expect(try database.fetchCount(Item.self, where: predicate) == filtered.count)
             for sort in Self.sorts {
                 for (offset, limit) in [(0, nil), (2, 3)] as [(Int, Int?)] {
                     let expected: [UUID] = Array(filtered.sorted(using: sort).dropFirst(offset).prefix(limit ?? .max)).map(\.id)
@@ -394,7 +394,7 @@ struct QueryAgreementTests {
         let computed = try #require(#expect(throws: DatabaseError.self) { try database.fetch(Item.self, where: #Predicate { $0.titleLength > 1 }) })
         guard case .unsupportedPredicate(let message) = computed else { Issue.record("\(computed)"); return }
         #expect(message == "A Predicate<Item> reads Int of Item, computed or recorded by its JSONDefaultable default, which SQLite cannot run.")
-        let subscripted = try #require(#expect(throws: DatabaseError.self) { try database.count(Item.self, where: #Predicate { $0.labels[0] == "A" }) })
+        let subscripted = try #require(#expect(throws: DatabaseError.self) { try database.fetchCount(Item.self, where: #Predicate { $0.labels[0] == "A" }) })
         #expect(subscripted.localizedDescription == "A Predicate<Item> uses CollectionIndexSubscript, which SQLite cannot run.")
     }
 
@@ -425,7 +425,7 @@ struct QueryAgreementTests {
         ]
         for (predicate, expected) in predicates {
             #expect(try database.fetch(Note.self, where: predicate).map(\.id) == expected, "\(predicate.expression)")
-            #expect(try database.count(Note.self, where: predicate) == expected.count, "\(predicate.expression)")
+            #expect(try database.fetchCount(Note.self, where: predicate) == expected.count, "\(predicate.expression)")
         }
         let firstTag = #Predicate<Note> { $0.$tags.first?.id == two }
         #expect(throws: DatabaseError.self, "A relationship has no order SQL reads.") { try database.fetch(Note.self, where: firstTag) }

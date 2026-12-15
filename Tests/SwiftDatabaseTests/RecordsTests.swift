@@ -113,8 +113,8 @@ struct RecordsTests {
         #expect(work.map(\.title) == ["work"])
         work.insert(Note(id: "w2", title: "more work"))
         #expect(try context.fetch(Note.self, sortBy: [SortDescriptor(\.title)], in: "work").map(\.title) == ["more work", "work"])
-        #expect(try context.count(Note.self, in: "work") == 2)
-        #expect(try context.count(Note.self) == 5, "The default zone is untouched.")
+        #expect(try context.fetchCount(Note.self, in: "work") == 2)
+        #expect(try context.fetchCount(Note.self) == 5, "The default zone is untouched.")
         #expect(records(in: context, batchSize: nil).count == 5, "No zone is the default zone.")
         #expect(records(in: context, batchSize: nil, zone: Zone.default).count == 5)
     }
@@ -134,7 +134,7 @@ struct RecordsTests {
     @Test func aPredicateSQLiteCannotRunShowsNothing() throws {
         let context = try context()
         let computed = #Predicate<Note> { $0.isShort }
-        #expect(throws: DatabaseError.self) { try context.count(Note.self, where: computed) }
+        #expect(throws: DatabaseError.self) { try context.fetchCount(Note.self, where: computed) }
         let records = records(in: context, where: computed)
         #expect(records.isEmpty, "Logged, and shown as no values.")
         #expect(records.totalCount == 0)

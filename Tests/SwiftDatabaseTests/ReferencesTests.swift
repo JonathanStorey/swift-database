@@ -197,7 +197,7 @@ struct ReferencesTests {
         let one: Int = 1
         #expect(try context.fetch(Book.self, where: #Predicate { $0.$authors.contains { $0.id == one } }).map(\.id) == ["b2"])
         #expect(try context.fetch(Book.self, where: #Predicate { $0.$authors.isEmpty }).map(\.id) == ["b1", "b3"])
-        #expect(try context.count(Book.self, where: #Predicate { $0.$authors.contains { $0.id == one } }) == 1)
+        #expect(try context.fetchCount(Book.self, where: #Predicate { $0.$authors.contains { $0.id == one } }) == 1)
         #expect(try context.fetch(Author.self, where: #Predicate { $0.$books.contains { $0.id == "b2" } }).map(\.id) == [1], "From the answering side.")
         #expect(try context.database.fetch(Book.self, where: #Predicate { $0.$authors.contains { $0.id == one } }).map(\.id) == ["b1"], "Nothing saved.")
     }
@@ -223,7 +223,7 @@ struct ReferencesTests {
         #expect(try database.fetch(Book.self, where: #Predicate { $0.$tags.allSatisfy { $0.name == "Rock" } }).map(\.id) == ["b1", "b4"],
                 "Every one of none holds, as in Swift.")
         #expect(try database.fetch(Book.self, where: #Predicate { !$0.$tags.contains { $0.name.starts(with: "J") } }).map(\.id) == ["b1", "b4"])
-        #expect(try database.count(Book.self, where: #Predicate { $0.$tags.contains { $0.name == "Jazz" || $0.name == "Rock" } }) == 3)
+        #expect(try database.fetchCount(Book.self, where: #Predicate { $0.$tags.contains { $0.name == "Jazz" || $0.name == "Rock" } }) == 3)
         #expect(try database.fetch(Tag.self, where: #Predicate { $0.$books.contains { $0.id == "b2" } }).map(\.id) == ["jazz"], "From the answering side.")
         #expect(try database.fetch(Book.self, where: #Predicate { $0.$tags.contains { $0.name == "Rock" } && $0.$tags.contains { $0.name == "Jazz" } }).map(\.id) == ["b3"])
     }
@@ -290,6 +290,35 @@ struct ReferencesTests {
         try context.insert(Book(id: "b2"), into: shelf, at: \.$books)
         try context.remove(Book(id: "b1"), from: shelf, at: \.$books)
         #expect(try context.fetch(shelf.$books).map(\.id) == ["b2"])
+    }
+
+    @Test func aContextWritesThroughTheHandle() throws {
+        let context = try context()
+        let shelf = Shelf(id: "s1"), book = Book(id: "b1")
+        try context.insert(Book(id: "b1"), into: shelf.$books)
+        try context.insert(Book(id: "b2"), into: shelf.$books)
+        try context.remove(Book(id: "b2"), from: shelf.$books)
+        #expect(try context.fetch(shelf.$books).map(\.id) == ["b1"])
+
+        try context.insert(Shelf(id: "s2"), into: book.$shelf)
+        #expect(try context.fetch(book.$shelf)?.id == "s2", "Pointing elsewhere replaces what it held.")
+        try context.remove(Shelf(id: "s2"), from: book.$shelf)
+        #expect(try context.fetch(book.$shelf) == nil)
+    }
+
+    @Test func fetchCountCountsWithoutDecodingAsFetchReads() throws {
+        let context = try context()
+        let book = Book(id: "b1")
+        for id in ["t1", "t2", "t3"] { try context.insert(Tag(id: id), into: book.$tags) }
+        try context.save()
+        #expect(try context.fetchCount(book.$tags) == 3)
+
+        try context.insert(Tag(id: "t4"), into: book.$tags)
+        #expect(try context.fetchCount(book.$tags) == 4, "A drafted reference counts.")
+        try context.delete(Tag.self, id: "t1")
+        let fetched: Int = try context.fetch(book.$tags).count
+        #expect(try context.fetchCount(book.$tags) == fetched && fetched == 3, "A deleted value is left out, as fetch leaves it out.")
+        #expect(throws: DatabaseError.self) { try context.fetchCount(References<Tag>()) }
     }
 
     @Test func aBatchWritesByKeyPathAndID() throws {

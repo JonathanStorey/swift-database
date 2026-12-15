@@ -67,7 +67,7 @@ struct DataStorageTests {
         #expect(try context.database.fetch(forKey: "draft", default: Plain(id: "1", title: "Default")).title == "Stored")
         #expect(try context.fetch(Plain.self).isEmpty, "No query reads it.")
         #expect(try context.fetch(Plain.self, id: "1") == nil, "Nor does its id name it.")
-        #expect(try context.count(Plain.self) == 0)
+        #expect(try context.fetchCount(Plain.self) == 0)
         #expect(try context.database.fetch(Plain.self, in: "Default").isEmpty)
         let rows: [[String?]] = try context.database.text(#"SELECT zone, type, id FROM "values""#)
         #expect(rows == [["Default", "DataStorage_Note", #""draft""#]])

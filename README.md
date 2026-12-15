@@ -129,7 +129,7 @@ switcher.
 | `@Attribute(.unique)` | an `id` derived from the value, or `@DataStorage` for one value per app or zone |
 | `@AppStorage("key")` beside the store | `@DataStorage("key")`, stored, synced and merged with everything else |
 | `context.fetch(FetchDescriptor(predicate:sortBy:))` | `context.fetch(Note.self, where:sortBy:offset:limit:)` |
-| `context.fetchCount(_:)` | `context.count(_:where:)` |
+| `context.fetchCount(_:)` | `context.fetchCount(_:where:)` |
 | `context.delete(model:where:)` | `context.delete(Note.self, where:)`, or `context.delete(zone:)` for a whole zone |
 | `.modelContainer(for:isUndoEnabled: true)` | `.databaseUndo()` |
 | an autosave that fails silently | `.onDatabaseError { error in … }`, for autosave, autosync and wrapper writes |

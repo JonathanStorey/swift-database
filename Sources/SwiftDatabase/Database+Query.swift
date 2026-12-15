@@ -58,12 +58,12 @@ extension Database {
     /// without decoding any.
     ///
     /// - Throws: `DatabaseError.unsupportedPredicate` when SQLite cannot run part of `predicate`.
-    public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil, in zone: Zone = .default) throws(Error) -> Int where T.ID: Codable & Sendable {
-        try count(type, where: predicate, drafts: [], in: zone)
+    public func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil, in zone: Zone = .default) throws(Error) -> Int where T.ID: Codable & Sendable {
+        try fetchCount(type, where: predicate, drafts: [], in: zone)
     }
 
     /// The count the public `count` returns as if each of `drafts` were saved, as the internal `fetch` reads them.
-    func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?, drafts: [Snapshot], in zone: Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
+    func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?, drafts: [Snapshot], in zone: Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
         var arguments: [(any Sendable)?] = []
         let condition: String = try self.condition(of: String(describing: type), where: predicate, in: zone, arguments: &arguments)
         let sql: String = #"SELECT count(*) FROM "values" WHERE \#(condition)"#
@@ -127,28 +127,32 @@ extension Database {
         var references: [Relationship.Reference] = []
         for (zone, ids) in Dictionary(grouping: ids, by: \.zone) {
             let list: String = JSONRepresentation.array(ids.map { .array([.string($0.type), .string($0.id)]) }).text
-            references += try self.references(in: zone, matching: "(%_type, %_id) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))", list, in: connection)
+            references += try self.references(in: zone, matching: "(%_type, %_id) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))", [list], in: connection)
         }
         return references
     }
 
-    /// Every saved reference in `zone` holding any of `ends`, its property included, through `connection`, in one
-    /// statement.
-    func references(at ends: [Relationship.Reference.Path], in zone: Zone, in connection: borrowing Connection) throws(Error) -> [Relationship.Reference] {
-        let list: String = JSONRepresentation.array(ends.map { .array([.string($0.type), .string($0.path ?? ""), .string($0.id)]) }).text
-        return try references(in: zone, matching: "(%_type, %_path, %_id) IN (SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?))", list, in: connection)
+    /// Every saved reference in `zone` holding `end` as its source, or else as its target, its property included,
+    /// through `connection`. A property's end is always the same one, since a reference is written from the side
+    /// without `from:`, so one index answers.
+    func references(at end: Relationship.Reference.Path, asSource: Bool, in zone: Zone, in connection: borrowing Connection) throws(Error) -> [Relationship.Reference] {
+        try references(in: zone, matching: "%_type = ? AND %_path = ? AND %_id = ?", [end.type, end.path ?? "", end.id],
+                       at: [asSource ? "source" : "target"], in: connection)
     }
 
-    /// Every saved reference in `zone` with an end that `condition` matches, with `%` standing for `source` or
-    /// `target`, given `list`, through `connection`: each end searched on its own index, and the union drops a
-    /// reference matching at both ends.
-    private func references(in zone: Zone, matching condition: String, _ list: String, in connection: borrowing Connection) throws(Error) -> [Relationship.Reference] {
+    /// Every saved reference in `zone` with an end among `ends` that `condition` matches, with `%` standing for the end,
+    /// `source` or `target`, given `arguments`, through `connection`: each end searched on its own index, and the union
+    /// drops a reference matching at both ends.
+    private func references(
+        in zone: Zone, matching condition: String, _ arguments: [(any Sendable)?], at ends: [String] = ["source", "target"],
+        in connection: borrowing Connection
+    ) throws(Error) -> [Relationship.Reference] {
         let (zoneCondition, zoneArguments) = Self.condition(for: zone)
         // Named, since without statistics the planner prefers the primary key's zone over either end.
         let select: String = #"SELECT source_type, source_path, source_id, target_type, target_path, target_id, timestamp FROM "references" INDEXED BY references_% WHERE "#
             + "\(zoneCondition) AND timestamp IS NOT NULL AND " + condition
-        let sql: String = select.replacingOccurrences(of: "%", with: "source") + " UNION " + select.replacingOccurrences(of: "%", with: "target")
-        return try connection.execute(sql, zoneArguments + [list] + zoneArguments + [list]).compactMap { columns in
+        let sql: String = ends.map { select.replacingOccurrences(of: "%", with: $0) }.joined(separator: " UNION ")
+        return try connection.execute(sql, ends.flatMap { _ in zoneArguments + arguments }).compactMap { columns in
             guard let reference = Relationship.Reference(columns: columns) else {
                 log("\(columns) unreadable reference, left out")
                 return nil

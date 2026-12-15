@@ -344,6 +344,7 @@ let folder: Folder? = try context.fetch(note.$folder)
 let tags: [Tag] = try context.fetch(note.$tags)
 let tags: [Tag] = try context.fetch(\.tags, of: note)                 // the same, by the property
 let books: [Book] = try context.fetch(\Author.$books, of: authorID)     // without fetching the author
+let count: Int = try context.fetchCount(note.$tags)                     // without decoding any tag
 ```
 
 `context.fetch(note.tags)` does not compile, with a message pointing at these, since `note.tags` is the empty array a
@@ -371,7 +372,9 @@ A context, a view's `$` twin or a batch adds and removes references, from either
 try context.insert(note, into: folder, at: \.$notes)   // or: try context.insert(folder, into: note, at: \.$folder)
 try context.insert(tag, into: note, at: \.$tags)        // inserts the tag too, if it is new
 try context.remove(tag, from: note, at: \.$tags)        // both values stay
-try note.$tags.insert(tag, using: context)             // the same, through the note's own property
+try context.insert(tag, into: note.$tags)               // the same, through the note's own property
+try context.remove(tag, from: note.$tags)
+try note.$tags.insert(tag, using: context)             // the same again, asked of the property
 ```
 
 Each change keeps the relationship's kind. Putting a note in a folder takes it out of its old one, since a note holds

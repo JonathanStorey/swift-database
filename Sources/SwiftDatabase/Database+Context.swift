@@ -430,13 +430,43 @@ extension Database {
         ///
         /// - Throws: `.schema` when `address` names no `@Reference` or `@References` property.
         func read<T: Codable & Identifiable>(_ address: Relationship.Address, of type: T.Type) throws(Error) -> Read<T> where T.ID: Codable & Sendable {
+            let (ids, zone, dependencies) = try targets(at: address, of: type)
+            return (try fetch(T.self, ids: ids, in: zone), zone, dependencies)
+        }
+
+        /// The ids of the values the property at `address` points at now, drafts included, in the order they were
+        /// added, or for a property holding one, its newest, with their zone and what they depend on, as `read(_:of:)`
+        /// reads them.
+        ///
+        /// - Throws: `.schema` when `address` names no `@Reference` or `@References` property.
+        private func targets<T: Identifiable>(at address: Relationship.Address, of type: T.Type) throws(Error) -> (ids: [T.ID], zone: Zone, dependencies: [Dependency])
+        where T.ID: Codable & Sendable {
             let holder: Snapshot.ID = try id(of: address)
             // Set by `id(of:)`, which checks it.
             let source: Relationship.Reference.Path = address.source!
             let ids: [T.ID] = address.ids(of: T.self, in: try references(of: [holder]))
             let dependencies: [Dependency] = [.references(source, holder.zone), .values(Relationship.Reference.typeName, holder.zone)]
             let isMany: Bool = database.relationships[source.name]?.isMany ?? true
-            return (try fetch(T.self, ids: isMany ? ids : Array(ids.suffix(1)), in: holder.zone), holder.zone, dependencies)
+            return (isMany ? ids : Array(ids.suffix(1)), holder.zone, dependencies)
+        }
+
+        /// How many values `references` point at, as this context has them now, drafts included, leaving out any
+        /// deleted one, as `fetch(_:)` reads them, but without decoding any, as `ModelContext.fetchCount(_:)` counts
+        /// without fetching. A view reading it refreshes when the references, or whether one of their values exists,
+        /// change.
+        ///
+        /// ```swift
+        /// Text("\(try context.fetchCount(note.$tags)) tags")
+        /// ```
+        ///
+        /// - Throws: `DatabaseError.schema` when `references` belong to no value's property, as a view's storage before
+        ///   it is handed one.
+        public func fetchCount<T: Codable & Identifiable>(_ references: References<T>) throws(Error) -> Int where T.ID: Codable & Sendable {
+            let (ids, zone, dependencies) = try targets(at: references.address, of: T.self)
+            let identifiers: [Snapshot.ID] = ids.map { Snapshot.ID(T.self, id: $0, zone: zone) }
+            for dependency in dependencies + identifiers.map(Dependency.value) { observe(dependency) }
+            let saved: [Snapshot.ID: Data] = try database.json(of: identifiers.filter { drafts[$0] == nil })
+            return identifiers.count { drafts[$0].map { $0.ours != nil } ?? (saved[$0] != nil) }
         }
 
         /// Adds `target` to the `@References` property at `keyPath` of `source`, after the others, from either side, as
@@ -491,6 +521,41 @@ extension Database {
             try remove(target, from: source[keyPath: keyPath].address)
         }
 
+        /// Adds `target` to the `@References` property `references` belong to, as `insert(_:into:at:)` does, reached
+        /// through the handle as `fetch(_:)` reads it.
+        ///
+        /// ```swift
+        /// try context.insert(tag, into: note.$tags)
+        /// ```
+        public func insert<Target: Codable & Identifiable>(_ target: Target, into references: References<Target>) throws(Error)
+        where Target.ID: Codable & Sendable {
+            try insert(target, into: references.address)
+        }
+
+        /// Removes `target` from the `@References` property `references` belong to, as `remove(_:from:at:)` does.
+        ///
+        /// ```swift
+        /// try context.remove(tag, from: note.$tags)
+        /// ```
+        public func remove<Target: Codable & Identifiable>(_ target: Target, from references: References<Target>) throws(Error)
+        where Target.ID: Codable & Sendable {
+            try remove(target, from: references.address)
+        }
+
+        /// Points the `@Reference` property `reference` belongs to at `target`, replacing what it held, as
+        /// `insert(_:into:at:)` does, such as `try context.insert(folder, into: note.$folder)`.
+        public func insert<Target: Codable & Identifiable>(_ target: Target, into reference: Reference<Target>) throws(Error)
+        where Target.ID: Codable & Sendable {
+            try insert(target, into: reference.address)
+        }
+
+        /// Removes `target` from the `@Reference` property `reference` belongs to, when it holds it, such as
+        /// `try context.remove(folder, from: note.$folder)`.
+        public func remove<Target: Codable & Identifiable>(_ target: Target, from reference: Reference<Target>) throws(Error)
+        where Target.ID: Codable & Sendable {
+            try remove(target, from: reference.address)
+        }
+
         /// The values of `type` in `zone` that `predicate` accepts, sorted by `sortBy`, past the first `offset`, and at
         /// most `limit` of them, as this context has them, as `ModelContext.fetch(_:)`, so a view shows any zone without
         /// touching the drafts this context keeps in others.
@@ -523,17 +588,17 @@ extension Database {
         /// `ModelContext.fetchCount(_:)`.
         ///
         /// ```swift
-        /// let archived: Int = try context.count(Note.self, where: #Predicate { $0.isArchived })
+        /// let archived: Int = try context.fetchCount(Note.self, where: #Predicate { $0.isArchived })
         /// ```
-        public func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil, in zone: Zone = .default) throws(Error) -> Int
+        public func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>? = nil, in zone: Zone = .default) throws(Error) -> Int
         where T.ID: Codable & Sendable {
             for dependency in dependencies(of: type, where: predicate, sortBy: [], in: zone) { observe(dependency) }
-            return try count(type, where: predicate, observing: zone)
+            return try fetchCount(type, where: predicate, observing: zone)
         }
 
-        /// How many values `count(_:where:in:)` counts, observing nothing.
-        private func count<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?, observing zone: Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
-            try database.count(type, where: predicate, drafts: changedDrafts(of: String(describing: type), in: zone), in: zone)
+        /// How many values `fetchCount(_:where:in:)` counts, observing nothing.
+        private func fetchCount<T: Codable & Identifiable>(_ type: T.Type, where predicate: Predicate<T>?, observing zone: Zone) throws(Error) -> Int where T.ID: Codable & Sendable {
+            try database.fetchCount(type, where: predicate, drafts: changedDrafts(of: String(describing: type), in: zone), in: zone)
         }
 
         /// Each draft in `zone` that a query of type `name` reads and that differs from what is saved, as the row
@@ -581,7 +646,8 @@ extension Database {
             autosaveTask?.cancel()
             let changes: [Batch.Change] = drafts.compactMap { id, draft in
                 guard draft.ours != draft.base else { return nil }
-                return .editing(Snapshot(id: id, json: draft.ours.map { Data($0.description.utf8) }, tag: nil), base: draft.base)
+                // As stored, so a new value is written as it comes.
+                return .editing(Snapshot(id: id, json: draft.ours?.storedText.map { Data($0.utf8) }, tag: nil), base: draft.base)
             }
             try database.apply(changes)
             // Every value reads as it did, now from the database, whose transaction tells each view what it saved.
@@ -934,7 +1000,7 @@ extension Database.Context: RecordsContext {
         let dependencies: [Dependency] = dependencies(of: type, where: predicate, sortBy: sortBy, in: zone)
         let values: [T] = try fetch(type, where: predicate, sortBy: sortBy, offset: 0, limit: limit, observing: zone)
         var observed: Observed<T> = observed((values, zone, dependencies))
-        if let limit, values.count == limit { observed.count = try count(type, where: predicate, observing: zone) }
+        if let limit, values.count == limit { observed.count = try fetchCount(type, where: predicate, observing: zone) }
         return observed
     }
 
