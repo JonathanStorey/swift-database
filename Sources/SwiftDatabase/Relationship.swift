@@ -253,6 +253,7 @@ extension KeyedDecodingContainer {
     /// The key is read as optional first so that recording a schema, which reports every key as present, sees the
     /// property and its annotations. Saved JSON never holds the key, so a fetch reads the property through
     /// `superDecoder(forKey:)`, whose `userInfo` names the holder.
+    @_documentation(visibility: internal)
     public func decode<Description>(_ type: _RelationshipStorage<Description>.Type, forKey key: Key) throws -> _RelationshipStorage<Description> {
         if let storage = try decodeIfPresent(type, forKey: key) { return storage }
         return try _RelationshipStorage(from: superDecoder(forKey: key))
@@ -269,6 +270,7 @@ extension CodingUserInfoKey {
 }
 
 extension KeyedEncodingContainer {
+    @_documentation(visibility: internal)
     public mutating func encode<Description>(_ value: _RelationshipStorage<Description>, forKey key: Key) throws {}
 }
 

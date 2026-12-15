@@ -184,12 +184,9 @@ public enum DatabaseError: Error {
     /// code, such as `SQLITE_CANTOPEN`.
     case table(code: Int32, message: String)
     /// A registered type cannot be stored as declared, found as the database opens, such as relationships that do not
-    /// pair or two types with one name, or a key path a context cannot reference through, such as one that is not a
-    /// `@Reference` or `@References` pointing at the target's type.
+    /// pair or two types with one name, or a reference call handed something other than a `@Reference` or
+    /// `@References` property, such as a plain array.
     case schema(String)
-    /// `Predicate.evaluate` threw while a predicate ran in Swift on a context's drafts, such as one reading past the end
-    /// of an array.
-    case predicate(any Error)
     /// SQLite cannot run part of a predicate exactly as Swift does, such as a computed property or a method, which the
     /// message names, as SwiftData's `unsupportedPredicate`. A query never decodes every value to run it in Swift:
     /// fetch with the parts SQLite runs, then filter in Swift.
@@ -215,7 +212,7 @@ extension DatabaseError: LocalizedError {
         switch self {
         case .table(let code, let message): "SQLite error \(code): \(message)"
         case .schema(let message), .unsupportedPredicate(let message): message
-        case .predicate(let error), .server(let error): error.localizedDescription
+        case .server(let error): error.localizedDescription
         case .validation(let lines): lines.joined(separator: "\n")
         case .closed: "The database was released."
         }
@@ -322,7 +319,7 @@ extension Database {
     func log(_ error: any Swift.Error, _ text: String) {
         let message: String = "\(text): \(error.localizedDescription)"
         switch error as? DatabaseError {
-        case .schema?, .predicate?, .unsupportedPredicate?: warn(message)
+        case .schema?, .unsupportedPredicate?: warn(message)
         default: log(message)
         }
     }

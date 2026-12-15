@@ -189,6 +189,7 @@ extension RelationshipHandle {
 extension References {
     /// In a model: the references of `holder`'s property, addressed by `storage`, which decoding gave the holder's
     /// zone, and stamped with the attribute's rule, so they reach that property on their own.
+    @_documentation(visibility: internal)
     public func held<Description>(by holder: Description.Holder, from storage: _RelationshipStorage<Description>) -> Self
     where Description.Holder: Encodable & Identifiable & Sendable, Description.Holder.ID: Encodable, Description.Target == Target {
         References(storage.address(of: holder), deleteRule: Description.deleteRule, inverse: Description.source)
@@ -196,6 +197,7 @@ extension References {
 
     #if canImport(SwiftUI)
     /// In a view: these references as the view was handed them.
+    @_documentation(visibility: internal)
     public func held<Description>(by holder: Description.Holder, from storage: _RelationshipStorage<Description>) -> Self
     where Description.Holder: View {
         self
@@ -371,6 +373,7 @@ extension References: Codable {
 // read from JSON or written, and a schema never sees it. Its `_relationship_` marker carries it into the schema.
 extension KeyedDecodingContainer {
     /// No references, reading nothing.
+    @_documentation(visibility: internal)
     public func decode<Target>(_ type: References<Target>.Type, forKey key: Key) throws -> References<Target> {
         References()
     }
@@ -378,6 +381,7 @@ extension KeyedDecodingContainer {
 
 extension KeyedEncodingContainer {
     /// Writes nothing.
+    @_documentation(visibility: internal)
     public mutating func encode<Target>(_ value: References<Target>, forKey key: Key) throws {}
 }
 
