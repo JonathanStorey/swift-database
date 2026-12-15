@@ -14,11 +14,13 @@ extension Database {
     ///     batch.delete(old)
     /// }
     /// ```
-    public struct Batch: Sendable {
+    ///
+    /// A batch is not `Sendable`: it belongs to the closure it is handed to.
+    public struct Batch {
         var changes: [Change] = []
 
         /// One change the app makes, applied in order.
-        enum Change: Sendable {
+        enum Change {
             /// Inserts a row with JSON, or deletes one without.
             case row(Snapshot)
             /// Deletes every value in a zone, as `row` deletes one.
@@ -35,8 +37,8 @@ extension Database {
             /// `edit` takes a value's address and its JSON, and returns its edited JSON, or
             /// `nil` when its type cannot read it or the edit changed nothing.
             case updating(
-                selecting: @Sendable (Database) throws(Error) -> (condition: String, arguments: [(any Sendable)?]),
-                edit: @Sendable (Database, Snapshot.ID, Data) -> Data?
+                selecting: (Database) throws(Error) -> (condition: String, arguments: [(any Sendable)?]),
+                edit: (Database, Snapshot.ID, Data) -> Data?
             )
         }
 
@@ -97,13 +99,11 @@ extension Database {
             _ type: T.Type, where predicate: Predicate<T>, in zone: Zone = .default, _ edit: @escaping @Sendable (inout T) -> Void
         ) where T.ID: Codable & Sendable {
             let name: String = String(describing: type)
-            // Safe for the reason `editing` gives.
-            nonisolated(unsafe) let select: (Database) throws(Error) -> (condition: String, arguments: [(any Sendable)?]) = { (database) throws(Error) in
+            changes.append(.updating(selecting: { (database) throws(Error) in
                 var arguments: [(any Sendable)?] = []
                 let condition: String = try database.condition(of: name, where: predicate, in: zone, arguments: &arguments)
                 return (condition, arguments)
-            }
-            changes.append(.updating(selecting: { (database) throws(Error) in try select(database) }, edit: Self.editing(type, keeping: { AnyHashable($0.id) }, with: edit)))
+            }, edit: Self.editing(type, keeping: { AnyHashable($0.id) }, with: edit)))
         }
 
         /// Edits the value of `type` stored under `key` in `zone` as `edit` says, as `update(_:id:in:_:)` edits a value,
@@ -119,10 +119,9 @@ extension Database {
             _ type: T.Type, forKey key: String, in zone: Zone = .default, _ edit: @escaping @Sendable (inout T) -> Void
         ) {
             let address = Snapshot.ID(type, forKey: key, zone: zone)
-            let name: String = String(describing: type)
             changes.append(.updating(selecting: { (database) throws(Error) in
                 guard database.schemas[address.type] != nil else {
-                    throw .schema("\(name) is not registered, so no value of it can be stored under \"\(key)\".")
+                    throw .schema("\(T.self) is not registered, so no value of it can be stored under \"\(key)\".")
                 }
                 return Database.condition(for: address)
             }, edit: Self.editing(type, with: edit)))
@@ -131,15 +130,11 @@ extension Database {
         /// The edit `update` applies to each value of `type` it selects: decoded as `fetch` decodes it, edited, and
         /// encoded, or `nil` when `type` cannot read it or `edit` changed nothing.
         ///
-        /// `T` may conform to `Codable` on the main actor only, as every model does in an app whose default isolation is
-        /// `MainActor`, so the compiler cannot let a `@Sendable` closure use it. It is safe here: `transaction(_:)`
-        /// applies its changes before it returns, so the edit runs where the app called it.
-        ///
         /// - Precondition: `edit` keeps what `id` reads, the value's `id`, which is part of its address.
         private static func editing<T: Codable>(
             _ type: T.Type, keeping id: ((T) -> AnyHashable)? = nil, with edit: @escaping @Sendable (inout T) -> Void
-        ) -> @Sendable (Database, Snapshot.ID, Data) -> Data? {
-            nonisolated(unsafe) let apply: (Database, Snapshot.ID, Data) -> Data? = { database, address, json in
+        ) -> (Database, Snapshot.ID, Data) -> Data? {
+            { database, address, json in
                 guard var value: T = database.decode(type, from: json, id: address) else { return nil }
                 let original: AnyHashable? = id?(value)
                 let before: Data = encoded(value)
@@ -148,7 +143,6 @@ extension Database {
                 let after: Data = encoded(value)
                 return after == before ? nil : after
             }
-            return { database, address, json in apply(database, address, json) }
         }
 
         /// `value` as canonical JSON, so two encodings of equal values are equal.
@@ -413,6 +407,9 @@ extension Database {
     /// is saved when it applies. A context's `editing` changes do neither, since the context already did.
     func apply(_ changes: [Batch.Change]) throws(Error) {
         guard !changes.isEmpty else { return }
+        // An update's closures use its type, which may conform to `Codable` on the main actor only. `write` runs them
+        // here, before it returns, and `Batch` is not `Sendable`, so they never leave the thread that made them.
+        nonisolated(unsafe) let changes: [Batch.Change] = changes
         try write(by: nil) { (connection, ids) throws(Error) in
             // Each reference removed without deleting a value, with its zone, whose `.deleteOrphans` ends are checked once
             // every change is written.
