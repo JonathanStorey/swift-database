@@ -67,7 +67,7 @@ private extension Database {
         guard let row = try stored(key) else { return nil }
         let value = row.value ?? .null
         guard let base = row.base else { return value }
-        return try #require(JSONRepresentation(text: base))
+        return JSONRepresentation(text: base)
     }
 }
 

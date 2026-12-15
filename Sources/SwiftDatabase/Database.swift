@@ -18,7 +18,7 @@ import MachO
 #if DEBUG && canImport(os) && canImport(MachO)
 /// The log Xcode shows as runtime warnings, purple in the issue navigator, when a fault reaches it from a system
 /// framework's image.
-nonisolated(unsafe) private let runtimeIssues: OSLog = OSLog(subsystem: "com.apple.runtime-issues", category: "SwiftDatabase")
+private let runtimeIssues: OSLog = OSLog(subsystem: "com.apple.runtime-issues", category: "SwiftDatabase")
 /// SwiftUI's image, which faults name as theirs so Xcode shows them, found once, or this module's when SwiftUI is not
 /// loaded, which logs them as plain faults.
 nonisolated(unsafe) private let runtimeIssueImage: UnsafeRawPointer = {
