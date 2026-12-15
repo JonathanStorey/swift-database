@@ -120,13 +120,13 @@ struct IndexTests {
         typealias Note = ReferenceTests.Note
         let database = try ReferenceReadTests().database()
         let two = 2, folder = "f1"
-        let tagged = try plan(database, #Predicate<Note> { $0.$tags.contains { $0.id == two } })
+        let tagged = try plan(database, #Predicate<Note> { $0.tags.contains { $0.id == two } })
         #expect(tagged.contains("LIST SUBQUERY 1") && tagged.contains("SEARCH l USING INDEX references_target (zone=? AND owner=? AND target_type=? AND target_id=?)"), "\(tagged)")
         #expect(!tagged.contains { $0.hasPrefix("CORRELATED") }, "\(tagged)")
-        let filed = try plan(database, #Predicate<Note> { $0.$folder.id == folder })
+        let filed = try plan(database, #Predicate<Note> { $0.folder?.id == folder })
         #expect(filed.contains("SEARCH l USING INDEX references_source (zone=? AND owner=? AND source_type=? AND source_id=?)"), "\(filed)")
         // Any other test of the references reads each value's own, at the end it holds.
-        let counted = try plan(database, #Predicate<Note> { $0.$tags.count > 1 })
+        let counted = try plan(database, #Predicate<Note> { $0.tags.count > 1 })
         #expect(counted.contains("SEARCH l USING INDEX references_source (zone=? AND owner=? AND source_type=? AND source_id=?)"), "\(counted)")
     }
 
@@ -135,16 +135,16 @@ struct IndexTests {
         typealias Tag = ReferenceTests.Tag
         let database = try LocalDatabase(for: [Note.self, Tag.self, ReferenceTests.Folder.self], file: nil)
         try database.transaction { batch in
-            batch.insert(Tag(id: 2), into: Note(id: "n1"), at: \.$tags)
+            try batch.insert(Tag(id: 2), into: Note(id: "n1").tags)
             batch.insert(Note(id: "n1"), in: "Work")
             batch.insert(Tag(id: 2), in: "Work")
         }
         let two = 2
         let predicates: [Predicate<Note>] = [
-            #Predicate { $0.$tags.contains { $0.id == two } },
-            #Predicate { $0.$tags.contains { $0.id > 1 } },
-            #Predicate { !$0.$tags.isEmpty },
-            #Predicate { $0.$tags.count == 1 },
+            #Predicate { $0.tags.contains { $0.id == two } },
+            #Predicate { $0.tags.contains { $0.id > 1 } },
+            #Predicate { !$0.tags.isEmpty },
+            #Predicate { $0.tags.count == 1 },
         ]
         for predicate in predicates {
             #expect(try database.fetch(Note.self, where: predicate).map(\.id) == ["n1"], "\(predicate.expression)")
@@ -157,17 +157,17 @@ struct IndexTests {
         let database = try LocalDatabase(for: [Contact.self], file: nil)
         let first = try make(Contact.self, 1), second = try make(Contact.self, 2), third = try make(Contact.self, 3)
         try database.transaction { batch in
-            batch.insert(second, into: first, at: \.$friends)
-            batch.insert(second, into: third, at: \.$friends)
-            batch.insert(third, into: first, at: \.$colleagues)
+            try batch.insert(second, into: first.friends)
+            try batch.insert(second, into: third.friends)
+            try batch.insert(third, into: first.colleagues)
         }
         let one = 1, two = 2, three = 3
         // 1 and 3 are friends of 2, and 1 and 3 are colleagues.
         let predicates: [(Predicate<Contact>, [Int])] = [
-            (#Predicate { $0.$friends.contains { $0.id == two } }, [1, 3]),
-            (#Predicate { $0.$friends.contains { $0.id == one } }, [2]),
-            (#Predicate { $0.$colleagues.contains { $0.id == three } }, [1]),
-            (#Predicate { !$0.$friends.contains { $0.id == three } }, [1, 3]),
+            (#Predicate { $0.friends.contains { $0.id == two } }, [1, 3]),
+            (#Predicate { $0.friends.contains { $0.id == one } }, [2]),
+            (#Predicate { $0.colleagues.contains { $0.id == three } }, [1]),
+            (#Predicate { !$0.friends.contains { $0.id == three } }, [1, 3]),
         ]
         for (predicate, expected) in predicates {
             #expect(try database.fetch(Contact.self, where: predicate).map(\.id) == expected, "\(predicate.expression)")
@@ -178,12 +178,12 @@ struct IndexTests {
         let database = try LocalDatabase(for: [Card.self, Board.self], file: nil)
         let first = try make(Board.self, 1), second = try make(Board.self, 2)
         try database.transaction { batch in
-            batch.insert(Card(id: "c1"), into: first, at: \.$pinned)
-            batch.insert(Card(id: "c1"), into: second, at: \.$archived)
+            try batch.insert(Card(id: "c1"), into: first.pinned)
+            try batch.insert(Card(id: "c1"), into: second.archived)
         }
         let card = "c1"
-        #expect(try database.fetch(Board.self, where: #Predicate { $0.$pinned.contains { $0.id == card } }).map(\.id) == [1])
-        #expect(try database.fetch(Board.self, where: #Predicate { $0.$archived.contains { $0.id == card } }).map(\.id) == [2])
+        #expect(try database.fetch(Board.self, where: #Predicate { $0.pinned.contains { $0.id == card } }).map(\.id) == [1])
+        #expect(try database.fetch(Board.self, where: #Predicate { $0.archived.contains { $0.id == card } }).map(\.id) == [2])
     }
 
     @Test func anIndexNoLongerAskedForGoesAndAChangedOneIsMadeAgain() throws {

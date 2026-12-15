@@ -98,7 +98,7 @@ public struct References<Target: Codable & Identifiable>: RandomAccessCollection
 
     /// The values, as `[Target]`, which the macro's property reads.
     public var wrappedValue: [Target] {
-        Relationship.Address.reading?.found = address
+        Relationship.Address.reading?.report(address, as: [Target].self)
         return loaded(observing: nil)
     }
 
@@ -383,25 +383,25 @@ extension KeyedEncodingContainer {
 
 extension KeyPath where Root: Decodable {
     /// The type and property name of the `@References` or `@Reference` property this key path reads, such as
-    /// `("Book", "authors")` for `\Book.$authors`, read from a placeholder value, whose `$authors` names its own
-    /// property, or `nil` when the type has no placeholder. Each key path is looked up once.
-    func relationshipEnd() -> (type: String, path: String)? where Value: RelationshipHandle {
+    /// `("Book", "authors")` for `\Book.authors`, reported by reading it on a placeholder value, or `nil` when it reads
+    /// no such property, as a stored list does, or the type has no placeholder. Each key path is looked up once.
+    func relationshipEnd() -> (type: String, path: String)? {
         let key = RelationshipKeyPath(self)
         if let cached = relationshipEnds.withLock({ $0[key] }) { return cached }
         let found: (type: String, path: String)? = (try? JSONSchema.placeholder(for: Root.self).value).flatMap { placeholder in
-            placeholder[keyPath: self].address.source.flatMap { source in source.path.map { (source.type, $0) } }
+            (try? Relationship.Address.reported { placeholder[keyPath: self] })?.source.flatMap { source in source.path.map { (source.type, $0) } }
         }
         relationshipEnds.withLock { $0[key] = found }
         return found
     }
 
-    /// The address of the property this key path reads, such as `\Book.$authors`, in the value of `Root` with `id` in
+    /// The address of the property this key path reads, such as `\Book.authors`, in the value of `Root` with `id` in
     /// `zone`, without the value itself.
     ///
-    /// - Throws: `DatabaseError.schema` when `Root` has no placeholder to name the property by.
-    func address(of id: some Encodable, in zone: Zone) throws(DatabaseError) -> Relationship.Address where Value: RelationshipHandle {
+    /// - Throws: `DatabaseError.schema` when the key path names no `@References` or `@Reference` property.
+    func address(of id: some Encodable, in zone: Zone) throws(DatabaseError) -> Relationship.Address {
         guard let end = relationshipEnd() else {
-            throw .schema("\(Root.self) cannot be decoded as a placeholder, so \(self) names no @References or @Reference property.")
+            throw .schema("\(self) names no @References or @Reference property of \(Root.self), or \(Root.self) cannot be decoded as a placeholder.")
         }
         let source = Relationship.Reference.Path(type: end.type, path: end.path, id: JSONRepresentation(identifier: id))
         return Relationship.Address(source: source, zone: zone)
@@ -421,37 +421,40 @@ struct RelationshipKeyPath: Hashable, @unchecked Sendable {
 }
 
 extension Database {
+    /// The values the `@References` property read by `values` points at, as saved, in the order they were
+    /// added, leaving out any deleted one:
+    ///
+    /// ```swift
+    /// let tags: [Tag] = try database.fetch(note.tags)
+    /// ```
+    ///
+    /// A model holds no references, so `note.tags` itself is always empty. It is read for which property it is, and
+    /// whose, as `Relationship.Address.reported(by:)` describes.
+    ///
+    /// - Throws: `DatabaseError.schema` when `values` reads no `@References` property, as a plain array does.
+    public func fetch<T: Codable & Identifiable>(_ values: @autoclosure () throws(DatabaseError) -> [T]) throws(DatabaseError) -> [T]
+    where T.ID: Codable & Sendable {
+        try fetch(T.self, at: try Relationship.Address.reported(by: values))
+    }
+
     /// The values the `@References` property at `keyPath` of the value with `holderID` in `zone` points at, in the
     /// order they were added, leaving out any deleted one, without fetching the holder:
     ///
     /// ```swift
-    /// let books: [Book] = try database.fetch(\Author.$books, of: 1)
+    /// let books: [Book] = try database.fetch(\Author.books, of: 1)
     /// ```
     ///
-    /// - Throws: `DatabaseError.schema` when `Holder` has no placeholder to name the property by.
+    /// - Throws: `DatabaseError.schema` when `keyPath` names no `@References` property.
     public func fetch<Holder: Decodable, T: Codable & Identifiable>(
-        _ keyPath: KeyPath<Holder, References<T>>, of holderID: some Encodable, in zone: Zone = .default
+        _ keyPath: KeyPath<Holder, [T]>, of holderID: some Encodable, in zone: Zone = .default
     ) throws(DatabaseError) -> [T] where T.ID: Codable & Sendable {
         try fetch(T.self, at: try keyPath.address(of: holderID, in: zone))
-    }
-
-    /// The values the `@References` property at `keyPath` of `holder` points at, as saved, in the order they were added:
-    ///
-    /// ```swift
-    /// let tags: [Tag] = try database.fetch(\.tags, of: note)
-    /// ```
-    ///
-    /// - Throws: `DatabaseError.schema` when `keyPath` names no `@References` property of `Holder`.
-    public func fetch<Holder: Encodable & Identifiable & Sendable, T: Codable & Identifiable>(
-        _ keyPath: KeyPath<Holder, [T]>, of holder: Holder
-    ) throws(DatabaseError) -> [T] where Holder.ID: Encodable, T.ID: Codable & Sendable {
-        try fetch(T.self, at: try holder.address(at: keyPath))
     }
 
     /// The saved values of `type` the property at `address` holds, in the order they were added, leaving out any deleted
     /// one, or for a property holding one, its newest, read in two statements, as a context reads them without drafts.
     func fetch<T: Codable & Identifiable>(_ type: T.Type, at address: Relationship.Address) throws(DatabaseError) -> [T] where T.ID: Codable & Sendable {
-        // Set by `address(of:in:)` and `address(at:)`, which name the holder.
+        // Set by `address(of:in:)` and `reported(by:)`, which name the holder.
         let source: Relationship.Reference.Path = address.source!
         let zone: Zone = address.zone ?? .default
         let ids: [T.ID] = address.ids(of: type, in: try references(of: [Snapshot.ID(type: source.type, stored: source.id, zone: zone)]))
@@ -461,48 +464,33 @@ extension Database {
 }
 
 extension Database.Context {
+    /// The values the `@References` property read by `values` points at, as this context has them now, drafts
+    /// included, in the order they were added, leaving out any deleted one: what a view holding them shows.
+    ///
+    /// ```swift
+    /// let tags: [Tag] = try context.fetch(note.tags)
+    /// ```
+    ///
+    /// A model holds no references, so `note.tags` itself is always empty. It is read for which property it is, and
+    /// whose, as `Relationship.Address.reported(by:)` describes.
+    ///
+    /// - Throws: `DatabaseError.schema` when `values` reads no `@References` property, as a plain array does.
+    public func fetch<T: Codable & Identifiable>(_ values: @autoclosure () throws(DatabaseError) -> [T]) throws(DatabaseError) -> [T]
+    where T.ID: Codable & Sendable {
+        observing(try read(try Relationship.Address.reported(by: values), of: T.self))
+    }
+
     /// The values the `@References` property at `keyPath` of the value with `holderID` in `zone` points at, as this
     /// context has them now, drafts included, in the order they were added, without fetching the holder:
     ///
     /// ```swift
-    /// let books: [Book] = try context.fetch(\Author.$books, of: 1)
+    /// let books: [Book] = try context.fetch(\Author.books, of: 1)
     /// ```
     ///
-    /// - Throws: `DatabaseError.schema` when `Holder` has no placeholder to name the property by.
+    /// - Throws: `DatabaseError.schema` when `keyPath` names no `@References` property.
     public func fetch<Holder: Decodable, T: Codable & Identifiable>(
-        _ keyPath: KeyPath<Holder, References<T>>, of holderID: some Encodable, in zone: Zone = .default
+        _ keyPath: KeyPath<Holder, [T]>, of holderID: some Encodable, in zone: Zone = .default
     ) throws(DatabaseError) -> [T] where T.ID: Codable & Sendable {
         observing(try read(try keyPath.address(of: holderID, in: zone), of: T.self))
-    }
-
-    /// The values the `@References` property at `keyPath` of `holder` points at, as this context has them now, drafts
-    /// included, in the order they were added, as `fetch(holder.$tags)` reads them:
-    ///
-    /// ```swift
-    /// let tags: [Tag] = try context.fetch(\.tags, of: note)
-    /// ```
-    ///
-    /// - Throws: `DatabaseError.schema` when `keyPath` names no `@References` property of `Holder`.
-    public func fetch<Holder: Encodable & Identifiable & Sendable, T: Codable & Identifiable>(
-        _ keyPath: KeyPath<Holder, [T]>, of holder: Holder
-    ) throws(DatabaseError) -> [T] where Holder.ID: Encodable, T.ID: Codable & Sendable {
-        observing(try read(try holder.address(at: keyPath), of: T.self))
-    }
-
-    /// A model's `note.tags` is always empty, since a model holds no references, only where they are.
-    @available(*, unavailable, message: "A model holds no references. Fetch note.$tags, or fetch(\\.tags, of: note).")
-    public func fetch<T: Identifiable>(_ values: [T]) -> [T] { values }
-
-    /// The values `references` point at, as this context has them now, drafts included, in the order they were added,
-    /// leaving out any deleted one: what a view holding them shows.
-    ///
-    /// ```swift
-    /// let notes: [Note] = try context.fetch(folder.$notes)
-    /// ```
-    ///
-    /// - Throws: `DatabaseError.schema` when `references` belong to no value's property, as a view's storage before it
-    ///   is handed one.
-    public func fetch<T: Codable & Identifiable>(_ references: References<T>) throws(DatabaseError) -> [T] where T.ID: Codable & Sendable {
-        observing(try read(references.address, of: T.self))
     }
 }

@@ -135,9 +135,9 @@ switcher.
 | an autosave that fails silently | `.onDatabaseError { error in … }`, for autosave, autosync and wrapper writes |
 | `isAutosaveEnabled` | `context.autosave`: `.whenInactive` for `mainContext`, `nil` for a context you make, or `.whenIdle(for:)` |
 | `@Relationship(deleteRule:inverse:)` | `@Reference` or `@References(deleteRule:)`, answered with `from:` |
-| `.deny` | check `context.fetch(folder.$notes).isEmpty` before deleting, or `.deleteOrphans` for targets others may share |
-| `note.folder = folder` | `try context.insert(note, into: folder, at: \.$notes)` |
-| `note.folder?.name` | `try context.fetch(note.$folder)?.name` |
+| `.deny` | check `context.fetchCount(folder.notes) == 0` before deleting, or `.deleteOrphans` for targets others may share |
+| `note.folder = folder` | `try context.insert(folder, into: note.folder)` |
+| `note.folder?.name` | `try context.fetch(note.folder)?.name`, or `$0.folder?.name` in a predicate |
 | `ForEach(note.tags)` in a view | `@References var tags: [Tag]`, set to `note.$tags` |
 | `@Attribute(.externalStorage)` | `@Asset` |
 | `@Transient var cache` | a computed property, or `@State` in the view |

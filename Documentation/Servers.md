@@ -24,7 +24,7 @@ struct Note: Codable, Identifiable {
     @References var tags: [Tag]
 }
 
-try context.insert(tag, into: note, at: \.$tags)
+try context.insert(tag, into: note.tags)
 ```
 
 A server never sees those models. It sees **snapshots**, each one stored value as JSON with its address, in two

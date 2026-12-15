@@ -15,8 +15,12 @@ struct ReferencesTests {
     // author's books.
     struct Shelf: Codable, Hashable, Identifiable {
         var id: String
+        var name: String = ""
         @References(deleteRule: .cascade) var books: [Book]
-        init(id: String) { self.id = id }
+        init(id: String, name: String = "") {
+            self.id = id
+            self.name = name
+        }
     }
 
     struct Book: Codable, Hashable, Identifiable {
@@ -68,8 +72,8 @@ struct ReferencesTests {
     @Test func theJSONLeavesItOut() throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        #expect(String(decoding: try encoder.encode(Shelf(id: "s1")), as: UTF8.self) == #"{"id":"s1"}"#)
-        let decoded: Shelf = try JSONDecoder().decode(Shelf.self, from: Data(#"{"id":"s1"}"#.utf8))
+        #expect(String(decoding: try encoder.encode(Shelf(id: "s1")), as: UTF8.self) == #"{"id":"s1","name":""}"#)
+        let decoded: Shelf = try JSONDecoder().decode(Shelf.self, from: Data(#"{"id":"s1","name":""}"#.utf8))
         #expect(decoded.$books.deleteRule == .cascade, "The rule is the type's, so decoding keeps it.")
         #expect(decoded == Shelf(id: "s1"))
     }
@@ -93,15 +97,15 @@ struct ReferencesTests {
         #expect(try shelf.$books.insert(Book(id: "b1"), using: context))
         #expect(try shelf.$books.insert(Book(id: "b2"), using: context))
         #expect(try !shelf.$books.insert(Book(id: "b1"), using: context), "A book already here keeps its place.")
-        #expect(try context.fetch(shelf.$books).map(\.id) == ["b1", "b2"])
+        #expect(try context.fetch(shelf.books).map(\.id) == ["b1", "b2"])
         #expect(try context.fetch(Shelf.self, id: "s1") != nil, "The shelf is inserted with its first book.")
         let fetched: Book = try #require(try context.fetch(Book.self, id: "b2"))
-        #expect(try context.fetch(fetched.$shelf)?.id == "s1", "The other side reads it.")
+        #expect(try context.fetch(fetched.shelf)?.id == "s1", "The other side reads it.")
         #expect(fetched.$shelf.id == nil, "A model holds no id.")
 
         #expect(try shelf.$books.remove(Book(id: "b1"), using: context))
         #expect(try !shelf.$books.remove(Book(id: "b1"), using: context))
-        #expect(try context.fetch(shelf.$books).map(\.id) == ["b2"])
+        #expect(try context.fetch(shelf.books).map(\.id) == ["b2"])
         #expect(try context.fetch(Book.self, id: "b1") != nil, "Both values stay.")
     }
 
@@ -115,7 +119,7 @@ struct ReferencesTests {
         #expect(fetched.$books == again.$books, "Equal by address: the same shelf's books in the same zone.")
         #expect(fetched.$books != Shelf(id: "s1").$books, "One made in code has no zone yet.")
         #expect(fetched.$books.deleteRule == .cascade)
-        #expect(try context.fetch(fetched.$books).map(\.id) == ["b1"], "The context reads them.")
+        #expect(try context.fetch(fetched.books).map(\.id) == ["b1"], "The context reads them.")
         let inContext: Shelf = try #require(try context.fetch(Shelf.self, id: "s1"))
         #expect(inContext.$books == fetched.$books, "A context's fetch carries the same address.")
     }
@@ -124,13 +128,13 @@ struct ReferencesTests {
         let context = try context()
         let shelf = Shelf(id: "s1"), book = Book(id: "b1")
         try shelf.$books.insert(book, using: context)
-        #expect(try context.fetch(\.books, of: shelf).map(\.id) == ["b1"], "As fetch(shelf.$books) reads it.")
-        #expect(try context.fetch(\.shelf, of: book)?.id == "s1")
-        #expect(try context.fetch(\.authors, of: book).isEmpty)
+        #expect(try context.fetch(shelf.books).map(\.id) == ["b1"], "As fetch(shelf.books) reads it.")
+        #expect(try context.fetch(book.shelf)?.id == "s1")
+        #expect(try context.fetch(book.authors).isEmpty)
         try context.save()
         let saved: Shelf = try #require(try context.database.fetch(Shelf.self, id: "s1"))
-        #expect(try context.database.fetch(\.books, of: saved).map(\.id) == ["b1"])
-        #expect(try context.database.fetch(\.shelf, of: book)?.id == "s1", "A value made in code is in the default zone.")
+        #expect(try context.database.fetch(saved.books).map(\.id) == ["b1"])
+        #expect(try context.database.fetch(book.shelf)?.id == "s1", "A value made in code is in the default zone.")
     }
 
     @Test func manyToManyReadsFromEitherSide() throws {
@@ -138,9 +142,9 @@ struct ReferencesTests {
         try Book(id: "b1").$authors.insert(Author(id: 1), using: context)
         try Author(id: 2).$books.insert(Book(id: "b1"), using: context)
         let book: Book = try #require(try context.fetch(Book.self, id: "b1"))
-        #expect(try context.fetch(book.$authors).map(\.id) == [1, 2])
+        #expect(try context.fetch(book.authors).map(\.id) == [1, 2])
         let author: Author = try #require(try context.fetch(Author.self, id: 1))
-        #expect(try context.fetch(author.$books).map(\.id) == ["b1"])
+        #expect(try context.fetch(author.books).map(\.id) == ["b1"])
     }
 
     @Test func deletingTheHolderCascades() throws {
@@ -153,19 +157,19 @@ struct ReferencesTests {
     }
 
     @Test func aKeyPathNamesItsProperty() {
-        #expect((\Shelf.$books).relationshipEnd().map { [$0.type, $0.path] } == ["Shelf", "books"])
-        #expect((\Author.$books).relationshipEnd().map { [$0.type, $0.path] } == ["Author", "books"])
+        #expect((\Shelf.books).relationshipEnd().map { [$0.type, $0.path] } == ["Shelf", "books"])
+        #expect((\Author.books).relationshipEnd().map { [$0.type, $0.path] } == ["Author", "books"])
     }
 
     @Test func aHoldersRelationshipsReadByIDAlone() throws {
         let context = try context()
         try Book(id: "b1").$authors.insert(Author(id: 1), using: context)
         try Book(id: "b2").$authors.insert(Author(id: 1), using: context)
-        #expect(try context.fetch(\Author.$books, of: 1).map(\.id) == ["b1", "b2"], "Drafts included.")
-        #expect(try context.fetch(\Book.$authors, of: "b1").map(\.id) == [1])
+        #expect(try context.fetch(\Author.books, of: 1).map(\.id) == ["b1", "b2"], "Drafts included.")
+        #expect(try context.fetch(\Book.authors, of: "b1").map(\.id) == [1])
         try context.save()
-        #expect(try context.database.fetch(\Author.$books, of: 1).map(\.id) == ["b1", "b2"])
-        #expect(try context.database.fetch(\Author.$books, of: 9).isEmpty)
+        #expect(try context.database.fetch(\Author.books, of: 1).map(\.id) == ["b1", "b2"])
+        #expect(try context.database.fetch(\Author.books, of: 9).isEmpty)
     }
 
     @Test func aPredicateReadsTheReferences() throws {
@@ -177,13 +181,13 @@ struct ReferencesTests {
         try context.save()
         let database: LocalDatabase = context.database
         let one: Int = 1, author = Author(id: 1)
-        #expect(try database.fetch(Book.self, where: #Predicate { $0.$authors.contains { $0.id == one } }).map(\.id) == ["b1"])
-        #expect(try database.fetch(Book.self, where: #Predicate { $0.$authors.contains(author) }).map(\.id) == ["b1"])
-        #expect(try database.fetch(Book.self, where: #Predicate { $0.$authors.isEmpty }).map(\.id) == ["b3"])
-        #expect(try database.fetch(Book.self, where: #Predicate { $0.$authors.count > 1 }).map(\.id) == ["b2"])
-        #expect(try database.fetch(Book.self, where: #Predicate { $0.$authors.count == 1 }).map(\.id) == ["b1"])
-        #expect(try database.fetch(Author.self, where: #Predicate { $0.$books.contains { $0.id == "b2" } }).map(\.id) == [2, 3], "From the answering side.")
-        #expect(try context.fetch(Book.self, where: #Predicate { !$0.$authors.contains { $0.id == one } }).map(\.id).sorted() == ["b2", "b3"])
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.authors.contains { $0.id == one } }).map(\.id) == ["b1"])
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.authors.contains(author) }).map(\.id) == ["b1"])
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.authors.isEmpty }).map(\.id) == ["b3"])
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.authors.count > 1 }).map(\.id) == ["b2"])
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.authors.count == 1 }).map(\.id) == ["b1"])
+        #expect(try database.fetch(Author.self, where: #Predicate { $0.books.contains { $0.id == "b2" } }).map(\.id) == [2, 3], "From the answering side.")
+        #expect(try context.fetch(Book.self, where: #Predicate { !$0.authors.contains { $0.id == one } }).map(\.id).sorted() == ["b2", "b3"])
     }
 
     @Test func aPredicateReadsDraftedReferences() throws {
@@ -195,11 +199,11 @@ struct ReferencesTests {
         try Book(id: "b1").$authors.remove(Author(id: 1), using: context)
         context.insert(Book(id: "b3"))
         let one: Int = 1
-        #expect(try context.fetch(Book.self, where: #Predicate { $0.$authors.contains { $0.id == one } }).map(\.id) == ["b2"])
-        #expect(try context.fetch(Book.self, where: #Predicate { $0.$authors.isEmpty }).map(\.id) == ["b1", "b3"])
-        #expect(try context.fetchCount(Book.self, where: #Predicate { $0.$authors.contains { $0.id == one } }) == 1)
-        #expect(try context.fetch(Author.self, where: #Predicate { $0.$books.contains { $0.id == "b2" } }).map(\.id) == [1], "From the answering side.")
-        #expect(try context.database.fetch(Book.self, where: #Predicate { $0.$authors.contains { $0.id == one } }).map(\.id) == ["b1"], "Nothing saved.")
+        #expect(try context.fetch(Book.self, where: #Predicate { $0.authors.contains { $0.id == one } }).map(\.id) == ["b2"])
+        #expect(try context.fetch(Book.self, where: #Predicate { $0.authors.isEmpty }).map(\.id) == ["b1", "b3"])
+        #expect(try context.fetchCount(Book.self, where: #Predicate { $0.authors.contains { $0.id == one } }) == 1)
+        #expect(try context.fetch(Author.self, where: #Predicate { $0.books.contains { $0.id == "b2" } }).map(\.id) == [1], "From the answering side.")
+        #expect(try context.database.fetch(Book.self, where: #Predicate { $0.authors.contains { $0.id == one } }).map(\.id) == ["b1"], "Nothing saved.")
     }
 
     /// Books b1 tagged Rock, b2 tagged Jazz, b3 tagged both, and b4 untagged, saved.
@@ -219,35 +223,62 @@ struct ReferencesTests {
     @Test func aPredicateTestsTheRelatedValues() throws {
         let context = try taggedBooks()
         let database: LocalDatabase = context.database
-        #expect(try database.fetch(Book.self, where: #Predicate { $0.$tags.contains { $0.name == "Rock" } }).map(\.id) == ["b1", "b3"])
-        #expect(try database.fetch(Book.self, where: #Predicate { $0.$tags.allSatisfy { $0.name == "Rock" } }).map(\.id) == ["b1", "b4"],
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.tags.contains { $0.name == "Rock" } }).map(\.id) == ["b1", "b3"])
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.tags.allSatisfy { $0.name == "Rock" } }).map(\.id) == ["b1", "b4"],
                 "Every one of none holds, as in Swift.")
-        #expect(try database.fetch(Book.self, where: #Predicate { !$0.$tags.contains { $0.name.starts(with: "J") } }).map(\.id) == ["b1", "b4"])
-        #expect(try database.fetchCount(Book.self, where: #Predicate { $0.$tags.contains { $0.name == "Jazz" || $0.name == "Rock" } }) == 3)
-        #expect(try database.fetch(Tag.self, where: #Predicate { $0.$books.contains { $0.id == "b2" } }).map(\.id) == ["jazz"], "From the answering side.")
-        #expect(try database.fetch(Book.self, where: #Predicate { $0.$tags.contains { $0.name == "Rock" } && $0.$tags.contains { $0.name == "Jazz" } }).map(\.id) == ["b3"])
+        #expect(try database.fetch(Book.self, where: #Predicate { !$0.tags.contains { $0.name.starts(with: "J") } }).map(\.id) == ["b1", "b4"])
+        #expect(try database.fetchCount(Book.self, where: #Predicate { $0.tags.contains { $0.name == "Jazz" || $0.name == "Rock" } }) == 3)
+        #expect(try database.fetch(Tag.self, where: #Predicate { $0.books.contains { $0.id == "b2" } }).map(\.id) == ["jazz"], "From the answering side.")
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.tags.contains { $0.name == "Rock" } && $0.tags.contains { $0.name == "Jazz" } }).map(\.id) == ["b3"])
     }
 
     @Test func aPredicateFindsARelatedValueByItsID() throws {
         let context = try taggedBooks()
         // Renamed in code only: still the same tag to the database.
         let rock = Tag(id: "rock", name: "Renamed")
-        #expect(try context.database.fetch(Book.self, where: #Predicate { $0.$tags.contains(rock) }).map(\.id) == ["b1", "b3"])
-        #expect(try context.database.fetch(Book.self, where: #Predicate { !$0.$tags.contains(rock) }).map(\.id) == ["b2", "b4"])
+        #expect(try context.database.fetch(Book.self, where: #Predicate { $0.tags.contains(rock) }).map(\.id) == ["b1", "b3"])
+        #expect(try context.database.fetch(Book.self, where: #Predicate { !$0.tags.contains(rock) }).map(\.id) == ["b2", "b4"])
+    }
+
+    @Test func aPredicateComparesASingleValue() throws {
+        let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self, Tag.self, Cover.self], file: nil)
+        try database.transaction { batch in
+            try batch.insert(Shelf(id: "s1", name: "Jazz"), into: Book(id: "b1").shelf)
+            try batch.insert(Shelf(id: "s2", name: "Rock"), into: Book(id: "b2").shelf)
+            batch.insert(Book(id: "b3"))
+        }
+        let jazz = Shelf(id: "s1")
+        let predicates: [(Predicate<Book>, [String])] = [
+            (#Predicate { $0.shelf == nil }, ["b3"]),
+            (#Predicate { $0.shelf != nil }, ["b1", "b2"]),
+            (#Predicate { $0.shelf == jazz }, ["b1"]),
+            (#Predicate { $0.shelf != jazz }, ["b2", "b3"]),
+            (#Predicate { $0.shelf?.id == "s2" }, ["b2"]),
+            (#Predicate { $0.shelf?.name == "Jazz" }, ["b1"]),
+            (#Predicate { $0.shelf?.name != "Jazz" }, ["b2", "b3"]),
+            (#Predicate { $0.shelf?.name == nil }, ["b3"]),
+            (#Predicate { $0.shelf?.name == "Rock" || $0.shelf == nil }, ["b2", "b3"]),
+        ]
+        for (predicate, expected) in predicates {
+            #expect(try database.fetch(Book.self, where: predicate).map(\.id) == expected, "\(predicate.expression)")
+            #expect(try database.fetchCount(Book.self, where: predicate) == expected.count, "\(predicate.expression)")
+        }
+        try database.transaction { $0.insert(Shelf(id: "s1", name: "Blues")) }
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.shelf?.name == "Blues" }).map(\.id) == ["b1"], "Reads the shelf as saved.")
     }
 
     @Test func aPredicateTestsDraftedRelatedValues() throws {
         let context = try taggedBooks()
         context.insert(Tag(id: "jazz", name: "Rock"))
         try Book(id: "b4").$tags.insert(Tag(id: "punk", name: "Rock"), using: context)
-        #expect(try context.fetch(Book.self, where: #Predicate { $0.$tags.contains { $0.name == "Rock" } }).map(\.id) == ["b1", "b2", "b3", "b4"])
-        #expect(try context.database.fetch(Book.self, where: #Predicate { $0.$tags.contains { $0.name == "Rock" } }).map(\.id) == ["b1", "b3"], "Nothing saved.")
+        #expect(try context.fetch(Book.self, where: #Predicate { $0.tags.contains { $0.name == "Rock" } }).map(\.id) == ["b1", "b2", "b3", "b4"])
+        #expect(try context.database.fetch(Book.self, where: #Predicate { $0.tags.contains { $0.name == "Rock" } }).map(\.id) == ["b1", "b3"], "Nothing saved.")
     }
 
     @Test func aRelatedValuesRelationshipCannotBeTested() throws {
         let context = try taggedBooks()
         #expect(throws: DatabaseError.self) {
-            try context.database.fetch(Book.self, where: #Predicate { $0.$tags.contains { $0.$books.isEmpty } })
+            try context.database.fetch(Book.self, where: #Predicate { $0.tags.contains { $0.books.isEmpty } })
         }
     }
 
@@ -255,7 +286,7 @@ struct ReferencesTests {
         let context = try taggedBooks()
         let changed = Mutex(false)
         withObservationTracking {
-            _ = try? context.fetch(Book.self, where: #Predicate { $0.$tags.contains { $0.name == "Rock" } })
+            _ = try? context.fetch(Book.self, where: #Predicate { $0.tags.contains { $0.name == "Rock" } })
         } onChange: {
             changed.withLock { $0 = true }
         }
@@ -279,63 +310,68 @@ struct ReferencesTests {
         }
         #expect(!followsATag(nil), "A book carries no references, so a plain query does not hear of one.")
         #expect(!followsATag(#Predicate { $0.title == "" }))
-        #expect(followsATag(#Predicate { $0.$tags.isEmpty }))
-        #expect(followsATag(#Predicate { $0.$tags.contains { $0.id == "punk" } }))
+        #expect(followsATag(#Predicate { $0.tags.isEmpty }))
+        #expect(followsATag(#Predicate { $0.tags.contains { $0.id == "punk" } }))
     }
 
-    @Test func aContextWritesByKeyPath() throws {
-        let context = try context()
-        let shelf = Shelf(id: "s1")
-        try context.insert(Book(id: "b1"), into: shelf, at: \.$books)
-        try context.insert(Book(id: "b2"), into: shelf, at: \.$books)
-        try context.remove(Book(id: "b1"), from: shelf, at: \.$books)
-        #expect(try context.fetch(shelf.$books).map(\.id) == ["b2"])
-    }
-
-    @Test func aContextWritesThroughTheHandle() throws {
+    @Test func aContextWritesThroughTheProperty() throws {
         let context = try context()
         let shelf = Shelf(id: "s1"), book = Book(id: "b1")
-        try context.insert(Book(id: "b1"), into: shelf.$books)
-        try context.insert(Book(id: "b2"), into: shelf.$books)
-        try context.remove(Book(id: "b2"), from: shelf.$books)
-        #expect(try context.fetch(shelf.$books).map(\.id) == ["b1"])
+        try context.insert(Book(id: "b1"), into: shelf.books)
+        try context.insert(Book(id: "b2"), into: shelf.books)
+        try context.remove(Book(id: "b2"), from: shelf.books)
+        #expect(try context.fetch(shelf.books).map(\.id) == ["b1"])
 
-        try context.insert(Shelf(id: "s2"), into: book.$shelf)
-        #expect(try context.fetch(book.$shelf)?.id == "s2", "Pointing elsewhere replaces what it held.")
-        try context.remove(Shelf(id: "s2"), from: book.$shelf)
-        #expect(try context.fetch(book.$shelf) == nil)
+        try context.insert(Shelf(id: "s2"), into: book.shelf)
+        #expect(try context.fetch(book.shelf)?.id == "s2", "Pointing elsewhere replaces what it held.")
+        try context.remove(Shelf(id: "s2"), from: book.shelf)
+        #expect(try context.fetch(book.shelf) == nil)
+    }
+
+    @Test func aReadOfNoPropertyThrows() throws {
+        let context = try context()
+        let shelf = Shelf(id: "s1"), book = Book(id: "b1")
+        let books: [Book] = shelf.books
+        #expect(throws: DatabaseError.self, "A copy is a plain array.") { try context.fetch(books) }
+        #expect(throws: DatabaseError.self) { try context.insert(Book(id: "b2"), into: books) }
+        #expect(throws: DatabaseError.self, "Past the property.") { try context.fetch(shelf.books.first) }
+        #expect(throws: DatabaseError.self, "Two holders, as each property reads.") {
+            try context.fetch(book.tags.isEmpty ? shelf.books : book.shelf.map { _ in [] } ?? [])
+        }
+        try context.insert(Shelf(id: "s1"), into: book.shelf)
+        #expect(try context.fetch(context.fetch(book.shelf)!.books).map(\.id) == ["b1"], "A holder fetched inside, which throws there.")
     }
 
     @Test func fetchCountCountsWithoutDecodingAsFetchReads() throws {
         let context = try context()
         let book = Book(id: "b1")
-        for id in ["t1", "t2", "t3"] { try context.insert(Tag(id: id), into: book.$tags) }
+        for id in ["t1", "t2", "t3"] { try context.insert(Tag(id: id), into: book.tags) }
         try context.save()
-        #expect(try context.fetchCount(book.$tags) == 3)
+        #expect(try context.fetchCount(book.tags) == 3)
 
-        try context.insert(Tag(id: "t4"), into: book.$tags)
-        #expect(try context.fetchCount(book.$tags) == 4, "A drafted reference counts.")
+        try context.insert(Tag(id: "t4"), into: book.tags)
+        #expect(try context.fetchCount(book.tags) == 4, "A drafted reference counts.")
         try context.delete(Tag.self, id: "t1")
-        let fetched: Int = try context.fetch(book.$tags).count
-        #expect(try context.fetchCount(book.$tags) == fetched && fetched == 3, "A deleted value is left out, as fetch leaves it out.")
-        #expect(throws: DatabaseError.self) { try context.fetchCount(References<Tag>()) }
+        let fetched: Int = try context.fetch(book.tags).count
+        #expect(try context.fetchCount(book.tags) == fetched && fetched == 3, "A deleted value is left out, as fetch leaves it out.")
+        #expect(throws: DatabaseError.self) { try context.fetchCount([Tag]()) }
     }
 
     @Test func aBatchWritesByKeyPathAndID() throws {
         let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self, Tag.self, Cover.self], file: nil)
         let shelf = Shelf(id: "s1")
         try database.transaction { batch in
-            batch.insert(Book(id: "b1"), into: shelf, at: \.$books)
+            try batch.insert(Book(id: "b1"), into: shelf.books)
             batch.insert(Book(id: "b2"))
-            batch.insert(id: "b2", into: "s1", at: \Shelf.$books)
-            batch.insert(Book(id: "b3"), into: shelf, at: \.$books)
+            batch.insert(id: "b2", into: "s1", at: \Shelf.books)
+            try batch.insert(Book(id: "b3"), into: shelf.books)
         }
-        #expect(try database.fetch(\Shelf.$books, of: "s1").map(\.id) == ["b1", "b2", "b3"])
+        #expect(try database.fetch(\Shelf.books, of: "s1").map(\.id) == ["b1", "b2", "b3"])
         try database.transaction { batch in
-            batch.remove(Book(id: "b1"), from: shelf, at: \.$books)
-            batch.remove(id: "b3", from: "s1", at: \Shelf.$books)
+            try batch.remove(Book(id: "b1"), from: shelf.books)
+            batch.remove(id: "b3", from: "s1", at: \Shelf.books)
         }
-        #expect(try database.fetch(\Shelf.$books, of: "s1").map(\.id) == ["b2"])
+        #expect(try database.fetch(\Shelf.books, of: "s1").map(\.id) == ["b2"])
         #expect(try database.fetch(Book.self, id: "b1") != nil, "Both values stay.")
     }
 
@@ -366,7 +402,7 @@ struct ReferencesTests {
         try two.$tags.insert(Tag(id: "t"), using: context)
         try context.save()
         #expect(try context.fetch(Tag.self, id: "t") != nil)
-        #expect(try context.fetch(\Book.$tags, of: "b2").map(\.id) == ["t"])
+        #expect(try context.fetch(\Book.tags, of: "b2").map(\.id) == ["t"])
     }
 
     @Test func removingFromOtherRulesKeepsBothValues() throws {
@@ -385,14 +421,14 @@ struct ReferencesTests {
     @Test func aBatchRemoveDeletesOrphansAtTheEndOfItsTransaction() throws {
         let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self, Tag.self, Cover.self], file: nil)
         try database.transaction { batch in
-            batch.insert(Tag(id: "t"), into: Book(id: "b1"), at: \.$tags)
-            batch.insert(Tag(id: "u"), into: Book(id: "b1"), at: \.$tags)
+            try batch.insert(Tag(id: "t"), into: Book(id: "b1").tags)
+            try batch.insert(Tag(id: "u"), into: Book(id: "b1").tags)
             batch.insert(Book(id: "b2"))
         }
         try database.transaction { batch in
-            batch.remove(id: "t", from: "b1", at: \Book.$tags)
-            batch.remove(id: "u", from: "b1", at: \Book.$tags)
-            batch.insert(id: "u", into: "b2", at: \Book.$tags)
+            batch.remove(id: "t", from: "b1", at: \Book.tags)
+            batch.remove(id: "u", from: "b1", at: \Book.tags)
+            batch.insert(id: "u", into: "b2", at: \Book.tags)
         }
         #expect(try database.fetch(Tag.self, id: "t") == nil)
         #expect(try database.fetch(Tag.self, id: "u") != nil, "Moved in the same transaction.")
@@ -417,51 +453,51 @@ struct ReferencesTests {
         let book = Book(id: "b1")
         #expect(try book.$shelf.insert(Shelf(id: "s1"), using: context))
         #expect(try !book.$shelf.insert(Shelf(id: "s1"), using: context), "Held already.")
-        #expect(try context.fetch(book.$shelf)?.id == "s1")
-        #expect(try context.fetch(Shelf(id: "s1").$books).map(\.id) == ["b1"], "The other side reads it.")
+        #expect(try context.fetch(book.shelf)?.id == "s1")
+        #expect(try context.fetch(Shelf(id: "s1").books).map(\.id) == ["b1"], "The other side reads it.")
 
         #expect(try book.$shelf.insert(Shelf(id: "s2"), using: context))
-        #expect(try context.fetch(book.$shelf)?.id == "s2", "Setting another replaces it.")
-        #expect(try context.fetch(Shelf(id: "s1").$books).isEmpty)
+        #expect(try context.fetch(book.shelf)?.id == "s2", "Setting another replaces it.")
+        #expect(try context.fetch(Shelf(id: "s1").books).isEmpty)
 
         #expect(try !book.$shelf.remove(Shelf(id: "s1"), using: context), "Not the shelf it holds.")
-        #expect(try context.fetch(book.$shelf)?.id == "s2")
+        #expect(try context.fetch(book.shelf)?.id == "s2")
         #expect(try book.$shelf.remove(Shelf(id: "s2"), using: context))
         #expect(try !book.$shelf.remove(using: context))
         try book.$shelf.insert(Shelf(id: "s2"), using: context)
         #expect(try book.$shelf.remove(using: context))
-        #expect(try context.fetch(book.$shelf) == nil)
+        #expect(try context.fetch(book.shelf) == nil)
         #expect(try context.fetch(Shelf.self, id: "s2") != nil, ".nullify keeps it.")
     }
 
     @Test func aSingleValueByKeyPathPredicateAndBatch() throws {
         let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self, Tag.self, Cover.self], file: nil)
         try database.transaction { batch in
-            batch.insert(Shelf(id: "s1"), into: Book(id: "b1"), at: \.$shelf)
+            try batch.insert(Shelf(id: "s1"), into: Book(id: "b1").shelf)
             batch.insert(Book(id: "b2"))
             batch.insert(Shelf(id: "s2"))
-            batch.insert(id: "s2", into: "b2", at: \Book.$shelf)
+            batch.insert(id: "s2", into: "b2", at: \Book.shelf)
             batch.insert(Book(id: "b3"))
         }
-        #expect(try database.fetch(\Book.$shelf, of: "b1")?.id == "s1")
-        #expect(try database.fetch(\Book.$shelf, of: "b3") == nil)
+        #expect(try database.fetch(\Book.shelf, of: "b1")?.id == "s1")
+        #expect(try database.fetch(\Book.shelf, of: "b3") == nil)
         #expect(try database.fetch(Book.self, id: "b2")?.$shelf.id == nil, "A model holds no id.")
-        #expect(try database.fetch(Book.self, where: #Predicate { $0.$shelf.id == "s1" }).map(\.id) == ["b1"])
-        #expect(try database.fetch(Book.self, where: #Predicate { $0.$shelf.id == nil }).map(\.id) == ["b3"])
-        #expect(try database.fetch(Book.self, where: #Predicate { $0.$shelf.id != "s1" }).map(\.id) == ["b2", "b3"])
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.shelf?.id == "s1" }).map(\.id) == ["b1"])
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.shelf?.id == nil }).map(\.id) == ["b3"])
+        #expect(try database.fetch(Book.self, where: #Predicate { $0.shelf?.id != "s1" }).map(\.id) == ["b2", "b3"])
 
         try database.transaction { batch in
-            batch.remove(Shelf(id: "s1"), from: Book(id: "b1"), at: \.$shelf)
-            batch.remove(id: "s2", from: "b2", at: \Book.$shelf)
+            try batch.remove(Shelf(id: "s1"), from: Book(id: "b1").shelf)
+            batch.remove(id: "s2", from: "b2", at: \Book.shelf)
         }
-        #expect(try database.fetch(\Book.$shelf, of: "b1") == nil)
-        #expect(try database.fetch(\Book.$shelf, of: "b2") == nil)
+        #expect(try database.fetch(\Book.shelf, of: "b1") == nil)
+        #expect(try database.fetch(\Book.shelf, of: "b2") == nil)
 
         let context = LocalDatabase.Context(database)
-        try context.insert(Shelf(id: "s1"), into: Book(id: "b1"), at: \.$shelf)
-        #expect(try context.fetch(\Book.$shelf, of: "b1")?.id == "s1")
-        try context.remove(Shelf(id: "s1"), from: Book(id: "b1"), at: \.$shelf)
-        #expect(try context.fetch(\Book.$shelf, of: "b1") == nil)
+        try context.insert(Shelf(id: "s1"), into: Book(id: "b1").shelf)
+        #expect(try context.fetch(\Book.shelf, of: "b1")?.id == "s1")
+        try context.remove(Shelf(id: "s1"), from: Book(id: "b1").shelf)
+        #expect(try context.fetch(\Book.shelf, of: "b1") == nil)
     }
 
     @Test func pointingADeleteOrphansValueElsewhereLetsGoOfTheOldOne() throws {
@@ -472,7 +508,7 @@ struct ReferencesTests {
         try book.$cover.insert(Cover(id: "c2"), using: context)
         try context.save()
         #expect(try context.fetch(Cover.self, id: "c1") == nil, "Nothing holds it.")
-        #expect(try context.fetch(\Book.$cover, of: "b1")?.id == "c2")
+        #expect(try context.fetch(\Book.cover, of: "b1")?.id == "c2")
         try book.$cover.remove(using: context)
         try context.save()
         #expect(try context.fetch(Cover.self, id: "c2") == nil)
@@ -556,9 +592,9 @@ struct ReferencesTests {
         #expect(binding.wrappedValue?.id == "s1")
 
         binding.wrappedValue = Shelf(id: "s2")
-        #expect(try context.fetch(book.$shelf)?.id == "s2", "Another id points the book at it.")
+        #expect(try context.fetch(book.shelf)?.id == "s2", "Another id points the book at it.")
         binding.wrappedValue = nil
-        #expect(try context.fetch(book.$shelf) == nil, "nil removes the reference.")
+        #expect(try context.fetch(book.shelf) == nil, "nil removes the reference.")
         #expect(try context.fetch(Shelf.self, id: "s2") != nil, "and keeps the shelf.")
 
         let none = Seen()

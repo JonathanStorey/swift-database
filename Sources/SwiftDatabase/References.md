@@ -55,19 +55,27 @@ is also the type of its storage `_books`, so a view is handed the model's `$book
 - Writes go through a context: `try shelf.$books.insert(book, using: context)` and
   `try shelf.$books.remove(book, using: context)`. Each returns whether it changed anything. A book the context has
   none of is inserted with its reference, and so is the shelf.
-- Reads go through a context too: `try context.fetch(shelf.$books)` gives `[Book]`, drafts included.
+- Reads and writes outside a view name the property itself, as the table below shows.
 
-### Without the holder: key paths and ids
+### Named by the property
+
+A call takes the property as it reads, `shelf.books`, through an `@autoclosure`. It runs the closure once, while the
+getter the macro writes reports the property's address, as Observation learns what a view reads, and never uses the
+empty array it returns. So `shelf.books` is type checked, autocompletes, and names the property, with no `$`.
 
 | Call | What it does |
 | --- | --- |
-| `try context.fetch(\.books, of: shelf)` | The shelf's books, as `fetch(shelf.$books)` reads them. The fetch reads `shelf.books` once, whose getter reads `shelf.$books` and reports its address, as Observation learns what a view reads. `Database` has the same. `fetch(shelf.books)` is unavailable, with a message naming both. |
-| `try context.fetch(\Author.$books, of: 1)` | The author's books, drafts included, without fetching the author. `Database` has the same. |
-| `try context.insert(book, into: shelf, at: \.$books)` | Adds a reference, as `insert(_:using:)` does. |
-| `try context.remove(book, from: shelf, at: \.$books)` | Removes a reference, as `remove(_:using:)` does. |
-| `batch.insert(book, into: shelf, at: \.$books)` | Adds a reference in a transaction, inserting either value the database has none of. |
-| `batch.insert(id: "b1", into: "s1", at: \Shelf.$books)` | Adds a reference by ids alone, inserting no value, for an import or a seed. |
-| `batch.remove(book, from: shelf, at: \.$books)`, `batch.remove(id:from:at:)` | Remove a reference, as `remove(_:using:)` does, checking `.deleteOrphans` when the transaction ends. |
+| `try context.fetch(shelf.books)` | The shelf's books, drafts included. `Database` has the same, saved values only. |
+| `try context.fetchCount(shelf.books)` | How many, without decoding any. |
+| `try context.insert(book, into: shelf.books)` | Adds a reference, as `$books.insert(_:using:)` does, inserting either value the context has none of. |
+| `try context.remove(book, from: shelf.books)` | Removes a reference, as `$books.remove(_:using:)` does. |
+| `try batch.insert(book, into: shelf.books)`, `try batch.remove(book, from: shelf.books)` | The same in a transaction, checking `.deleteOrphans` when it ends. Each takes `in:` for the zone. |
+| `try context.fetch(\Author.books, of: 1)` | The author's books by its id alone, drafts included, without fetching the author. `Database` has the same. |
+| `batch.insert(id: "b1", into: "s1", at: \Shelf.books)`, `batch.remove(id:from:at:)` | Adds or removes a reference by ids alone, inserting no value, for an import or a seed. |
+
+Each throws `DatabaseError.schema` when the closure reads no such property, as a plain array or a copy of one does,
+when it reads past one, as `shelf.books.first` does, or when it reads two. A holder written inside the closure,
+`context.fetch(context.fetch(book.shelf)!.books)`, is read there, and what it throws is passed on.
 
 ### Removing and the delete rule
 
@@ -84,9 +92,9 @@ since every move would otherwise delete the value partway through, as JPA keeps 
 A predicate reads a property's references as the values they point at:
 
 ```swift
-#Predicate<Book> { $0.$authors.contains { $0.id == authorID } }
-#Predicate<Book> { $0.$authors.isEmpty }
-#Predicate<Book> { $0.$authors.count > 2 }
+#Predicate<Book> { $0.authors.contains { $0.id == authorID } }
+#Predicate<Book> { $0.authors.isEmpty }
+#Predicate<Book> { $0.authors.count > 2 }
 ```
 
 Each runs in SQLite as an indexed subquery on the references table, so it combines with the rest of a predicate and works in `@Records(where:)`. A test of the id alone reads only the
@@ -96,9 +104,9 @@ still counts, where a view's `count` leaves it out.
 A predicate also tests the related values themselves, read from their own rows:
 
 ```swift
-#Predicate<Book> { $0.$tags.contains { $0.name == "Rock" } }
-#Predicate<Book> { $0.$tags.allSatisfy { $0.name == "Rock" } }   // true for a book with no tags, as in Swift
-#Predicate<Book> { $0.$tags.contains(rock) }                      // by id, for an Equatable Tag
+#Predicate<Book> { $0.tags.contains { $0.name == "Rock" } }
+#Predicate<Book> { $0.tags.allSatisfy { $0.name == "Rock" } }   // true for a book with no tags, as in Swift
+#Predicate<Book> { $0.tags.contains(rock) }                      // by id, for an Equatable Tag
 ```
 
 The test reads any stored property of the value, but not its own relationships, which throws
@@ -198,16 +206,24 @@ only the views that read that book.
 
 ### Key paths and predicates
 
-A `$books` key path cannot be found in the JSON, since `$books` is computed. Instead, `relationshipEnd()` reads it on
-Versioning's placeholder value, whose `$books` names its own type and property, and keeps the answer per key path. The
+The getter the macro writes, `get { $books.wrappedValue }`, reports `$books`'s address to a task-local
+`Relationship.Address.Reading` while one is set, with the type it returns, `[Book]` or `Shelf?`.
+`Relationship.Address.reported(by:)` sets one, runs the read, and checks that exactly one property reported, of the
+type the read returns. A `\Book.authors` key path cannot be found in the JSON, which never holds the property, so
+`relationshipEnd()` reads it the same way on Versioning's placeholder value and keeps the answer per key path. The
 id-only reads and writes combine that with the id to make a `Relationship.Reference.Path`, the address each end of a
 reference row has: one indexed read of the holder's references, then its targets.
 
-In a predicate, `\Book.$authors` is found by `relationshipEnd()` too, since the handle encodes nothing for Versioning
-to find in the JSON. The type and name it gives are checked against the pairings: `isEmpty`, `count`, `contains(author)` and
-`contains { $0.id == x }` read the references table alone. `$0.$shelf.id` reads the `@Reference` itself the same way.
+In a predicate, `$0.authors` is found by `relationshipEnd()` too: a key path whose value is an array or optional of
+`Identifiable` values is read on the placeholder, and a stored one reports nothing, so it is read as stored. The type
+and name it gives are checked against the pairings: `isEmpty`, `count`, `contains(author)` and
+`contains { $0.id == x }` read the references table alone. `$0.shelf?.id == x`, `$0.shelf == shelf` and
+`$0.shelf == nil` read the `@Reference`'s references the same way.
 
-Any other test on the values, `$0.$tags.contains { … }`, reads their rows. The values meeting the test are
+`$0.shelf?.name` reads the value the book holds, as a correlated subquery: the newest live reference from the book at
+`shelf`, joined to the shelf's row, `NULL` when there is none, as optional chaining gives `nil`.
+
+Any other test on the values, `$0.tags.contains { … }`, reads their rows. The values meeting the test are
 selected from their own rows first, `SELECT t0.id FROM "values" AS t0 WHERE t0.type = 'Tag' AND …`, then the holders
 of references to them, from the far end's index, so every book is found at once rather than tested one by one.
 `allSatisfy` is the books holding no tag that fails the test. A context writes the drafts of each type a type's
@@ -264,14 +280,14 @@ struct BookShelf: View {
   `remove(using:)` and `remove(_:using:)` take a context and work anywhere. The shelf let go of follows the rule, as for the plural.
 - `$shelf.binding` is a `Binding<Shelf?>` for a `Picker` or a detail view. Setting a value with the same id drafts an
   edit of the shelf itself, another id points the book at it, and `nil` removes the reference. It never deletes.
-- Reads without the holder: `context.fetch(book.$shelf)` and `context.fetch(\Book.$shelf, of: "b1")`, and the same on
-  `Database`, each give `Shelf?`.
-- Writes by key path: `context.insert(shelf, into: book, at: \.$shelf)`, `context.remove(_:from:at:)`, and the batch
-  `insert`/`remove` forms by value and by id, as for the plural.
-- Predicates: `#Predicate<Book> { $0.$shelf.id == shelfID }`, `$0.$shelf.id == nil` and `!=`.
+- Reads and writes name the property, as for the plural: `context.fetch(book.shelf)` gives `Shelf?`, and
+  `context.insert(shelf, into: book.shelf)` points the book at another shelf, replacing the reference.
+  `context.remove(shelf, from: book.shelf)`, the batch forms, and the id forms `context.fetch(\Book.shelf, of: "b1")`
+  and `batch.insert(id:into:at: \Book.shelf)` work the same way.
+- Predicates: `$0.shelf == nil`, `$0.shelf == shelf` (by id), `$0.shelf?.id == shelfID`, and the shelf's own stored
+  properties, `$0.shelf?.name == "Jazz"`.
 - The macro writes what `@References` writes, with `Reference<Shelf>` as the storage and `isMany` `false`.
 
 ## Not yet
 
-- **Predicates through a related value's relationships**, such as `$0.$tags.contains { $0.$books.isEmpty }`.
-- **Predicates on a `@Reference`'s value**, such as the shelf's name. `$0.$shelf.id` works.
+- **Predicates through a related value's relationships**, such as `$0.tags.contains { $0.books.isEmpty }`.

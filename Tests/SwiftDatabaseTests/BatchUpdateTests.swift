@@ -147,11 +147,11 @@ struct BatchUpdateTests {
         // A newer version added `color`.
         try database.save(server: [serverRow("home", type: "Label", json: Data(#"{"color":"red","id":"home","name":"Home"}"#.utf8), tag: "01")])
         let home: Label = try #require(try database.fetch(Label.self, id: "home"))
-        try database.transaction { $0.insert(Job(id: "1", title: "A"), into: home, at: \.$tasks) }
+        try database.transaction { try $0.insert(Job(id: "1", title: "A"), into: home.tasks) }
 
         try database.transaction { $0.update(Label.self, id: "home") { $0.name = "House" } }
         #expect(try database.fetch(Label.self, id: "home")?.name == "House")
-        #expect(try database.fetch(\Label.$tasks, of: "home").map(\.id) == ["1"], "The edit leaves the references alone.")
+        #expect(try database.fetch(\Label.tasks, of: "home").map(\.id) == ["1"], "The edit leaves the references alone.")
         #expect(try database.row("home").value?["color"] == .string("red"))
     }
 
