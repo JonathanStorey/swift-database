@@ -143,13 +143,11 @@ extension Database {
             }
         }
 
-        /// `value` as JSON with sorted keys, so two encodings of equal values are equal.
+        /// `value` as canonical JSON, so two encodings of equal values are equal.
         ///
         /// - Precondition: `value` encodes as JSON.
         private static func encoded(_ value: some Encodable) -> Data {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = .sortedKeys
-            do { return try encoder.encode(value) } catch { preconditionFailure("Cannot encode \(type(of: value)): \(error)") }
+            do { return try JSONEncoder.canonical.encode(value) } catch { preconditionFailure("Cannot encode \(type(of: value)): \(error)") }
         }
 
         /// Inserts each of `values` in `zone`.
@@ -448,7 +446,7 @@ extension Database {
                     guard try !connection.holds(referenceID.key) else { continue }
                     // Each side holding one value lets go of the one it held, such as the note's old folder.
                     for end in found.replacing {
-                        for old in try references(at: [end.path], in: source.id.zone, in: connection) {
+                        for old in try references(at: end.path, asSource: end.path == found.reference.source, in: source.id.zone, in: connection) {
                             let oldID = Snapshot.ID(Relationship.Reference.self, id: old.id, zone: source.id.zone)
                             try remove(oldID, in: connection, changing: &ids)
                             released.append((old, source.id.zone))
@@ -459,8 +457,8 @@ extension Database {
                 case .editing(let row, let base):
                     var json: Data? = row.json
                     // Merged under the lock, so nothing saved between the read and this write is lost.
-                    if let data = row.json, let ours = JSONRepresentation(object: data),
-                       let current = try connection.stored(row.id.key)?.current, current != .null, current != base,
+                    if let data = row.json, let current = try connection.stored(row.id.key)?.current, current != .null, current != base,
+                       let ours = JSONRepresentation(object: data),
                        let text = merging(ours, from: base, onto: current, type: row.id.type)?.storedText {
                         json = Data(text.utf8)
                     }
@@ -687,14 +685,21 @@ extension Database {
     ///
     /// Each key of the synced value that this app cannot read, such as another version's change of type or a case this
     /// app does not know, stays as it is, so this app never writes its own shape over it.
+    ///
+    /// A value new to this file, of a type without assets, has nothing to keep, merge or adopt, so its JSON is stored as
+    /// it came: `Snapshot(_:zone:)` and a context's save write the text `storedText` would, and building a tree only to
+    /// write that text again made storing new values more than twice as slow.
     private func store(_ row: Snapshot, json: Data, in connection: borrowing Connection) throws(Error) {
+        let key: Key = row.id.key
+        let stored = try connection.stored(key)
+        if stored == nil, assetKeys[row.id.type] == nil, json.first == UInt8(ascii: "{") {
+            return try connection.update(key, value: String(decoding: json, as: UTF8.self), base: JSONRepresentation.null.baseText, modified: .now)
+        }
         guard var value = JSONRepresentation(object: json) else {
             preconditionFailure("\(row.id.type) does not encode as a JSON object, so no value of it can be stored.")
         }
         value = adoptingAssets(in: value, type: row.id.type)
-        let key: Key = row.id.key
         var synced = JSONRepresentation.null
-        let stored = try connection.stored(key)
         if let stored {
             if let base = stored.synced, let keys = olderSchemas[row.id.type]?.incompatibleKeys(in: base), !keys.isEmpty {
                 warn("\(row.id.text) kept \(keys.sorted()) as synced, since \(row.id.type) here cannot read what another version wrote there")
@@ -748,7 +753,7 @@ extension Database.Snapshot {
     /// - Precondition: `value` encodes as JSON.
     init<T: Codable & Identifiable>(_ value: T, zone: Zone) where T.ID: Codable & Sendable {
         let json: Data
-        do { json = try JSONEncoder().encode(value) } catch { preconditionFailure("Cannot encode \(T.self): \(error)") }
+        do { json = try JSONEncoder.canonical.encode(value) } catch { preconditionFailure("Cannot encode \(T.self): \(error)") }
         self.init(id: ID(T.self, id: value.id, zone: zone), json: json, tag: nil)
     }
 
@@ -775,7 +780,7 @@ extension Database.Snapshot {
     /// - Precondition: `value` encodes as JSON.
     init<T: Codable>(_ value: T, forKey key: String, zone: Zone) {
         let json: Data
-        do { json = try JSONEncoder().encode(value) } catch { preconditionFailure("Cannot encode \(T.self): \(error)") }
+        do { json = try JSONEncoder.canonical.encode(value) } catch { preconditionFailure("Cannot encode \(T.self): \(error)") }
         self.init(id: ID(T.self, forKey: key, zone: zone), json: json, tag: nil)
     }
 

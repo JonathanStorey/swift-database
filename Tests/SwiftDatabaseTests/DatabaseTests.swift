@@ -18,6 +18,28 @@ struct DatabaseTests {
         #expect(try database.text("SELECT name FROM item") == [["first"]])
     }
 
+    /// A value new to the file is stored as `JSONEncoder.canonical` writes it, so that text must be the text its tree
+    /// writes, with this platform's encoder.
+    @Test func aNewValueStoresTheTextItsTreeWrites() throws {
+        struct Odd: Codable, Identifiable {
+            var id: String = "o1"
+            var b: Int = 1, B: Int = 2, a10: Int = 3, a2: Int = 4, _x: Int = 5
+            var é: String = "x/y\u{1}\t\"\\é😀"
+            var Z: Double = 0.1, big: Double = 1e300, f: Float = 0.1
+            var d: Decimal = Decimal(string: "0.99")!
+            var date: Date = Date(timeIntervalSinceReferenceDate: 12345.678)
+            var nested: [String: Int] = ["k10": 1, "k2": 2, "K": 3]
+            var list: [[String: Int]] = [["z": 1, "a": 2]]
+            var missing: Int? = nil
+        }
+        let encoded: String = String(decoding: try JSONEncoder.canonical.encode(Odd()), as: UTF8.self)
+        #expect(JSONRepresentation(text: encoded)?.storedText == encoded)
+
+        let database = try LocalDatabase(for: [Odd.self], file: nil)
+        try database.transaction { $0.insert(Odd()) }
+        #expect(try database.text(#"SELECT value FROM "values" WHERE type = 'Odd'"#) == [[encoded]])
+    }
+
     @Test func reportsSQLErrors() throws {
         let database = try LocalDatabase(for: [], file: nil)
         let error = #expect(throws: DatabaseError.self) {

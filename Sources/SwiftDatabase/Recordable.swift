@@ -96,8 +96,7 @@ public struct Recordable<Value: Codable & Identifiable>: DynamicProperty where V
         }
         if let target, let copy, target.id == copy.id {
             // Compared by JSON, which any `Codable` value has, sorted so the order of a dictionary's keys never counts.
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = .sortedKeys
+            let encoder: JSONEncoder = .canonical
             if let before: Data = try? encoder.encode(copy), let after: Data = try? encoder.encode(target), before == after { return }
         }
         let current: Value? = current ?? copy

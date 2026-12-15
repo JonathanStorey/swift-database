@@ -509,6 +509,16 @@ extension JSONRepresentation {
     }
 }
 
+extension JSONEncoder {
+    /// An encoder writing the text `storedText` writes for the same value: keys sorted at every depth and `/`
+    /// unescaped, so equal values encode as equal bytes, and a new value is stored as it encodes.
+    static var canonical: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return encoder
+    }
+}
+
 extension Date {
     /// The date a `modified` column holds, as seconds since 1970, or `nil` for `NULL`.
     init?(stored column: (any Sendable)?) {

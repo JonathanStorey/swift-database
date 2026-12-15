@@ -284,7 +284,7 @@ touches the app's file:
 @Test func archivingHidesANote() throws {
     let database = try LocalDatabase(for: Note.self, file: nil)
     try database.transaction { $0.insert(Note(title: "Groceries", isArchived: true)) }
-    #expect(try database.count(Note.self, where: #Predicate { !$0.isArchived }) == 0)
+    #expect(try database.fetchCount(Note.self, where: #Predicate { !$0.isArchived }) == 0)
 }
 ```
 

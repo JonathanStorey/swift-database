@@ -106,9 +106,7 @@ extension JSONRepresentation {
     /// This value as canonical JSON text: object keys sorted, `null` object fields left out, and `/` unescaped, so
     /// equal values always have equal text.
     var text: String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        guard let data = try? encoder.encode(withoutNulls) else { preconditionFailure("Cannot encode \(self)") }
+        guard let data = try? JSONEncoder.canonical.encode(withoutNulls) else { preconditionFailure("Cannot encode \(self)") }
         return String(decoding: data, as: UTF8.self)
     }
 

@@ -96,8 +96,8 @@ struct ContextTests {
         #expect(try context.fetch(Note.self, id: "1") == nil, "Not in the default zone.")
         #expect(try context.fetch(Note.self, id: "1", in: "work")?.title == "Work")
         #expect(try context.refresh(Note(id: "1", title: "Old"), in: "work")?.title == "Work")
-        #expect(try context.count(Note.self, in: "work") == 1)
-        #expect(try context.count(Note.self) == 0)
+        #expect(try context.fetchCount(Note.self, in: "work") == 1)
+        #expect(try context.fetchCount(Note.self) == 0)
         try context.save()
         #expect(try context.database.fetch(Note.self, id: "1", in: "work")?.title == "Work")
         #expect(try context.database.fetch(Note.self, id: "1") == nil)
@@ -600,7 +600,7 @@ struct ContextDeleteRuleTests {
         #expect(deleted.map(\.id) == ["f1", "f3", "f4"], "A value drafted here is deleted too.")
         #expect(try context.fetch(Folder.self).map(\.id) == ["f2"])
         #expect(try context.fetch(Note.self).map(\.id) == ["n2"], "Each folder's notes cascade.")
-        #expect(try context.database.count(Folder.self) == 3, "Nothing is written before save.")
+        #expect(try context.database.fetchCount(Folder.self) == 3, "Nothing is written before save.")
         try context.save()
         #expect(try context.database.fetch(Folder.self).map(\.id) == ["f2"])
         #expect(try references.savedReferences(in: context) == 1)
@@ -612,7 +612,7 @@ struct ContextDeleteRuleTests {
         try context.insert(Tag(id: 2), into: Note(id: "n1"), at: \.$tags)
         try context.save()
         #expect(try context.delete(Tag.self).map(\.id) == [1, 2])
-        #expect(try context.count(Tag.self) == 0)
+        #expect(try context.fetchCount(Tag.self) == 0)
         #expect(try context.fetch(\Note.$tags, of: "n1").isEmpty == true, "Their references go with them.")
         context.rollback()
         #expect(try context.fetch(\Note.$tags, of: "n1").map(\.id) == [1, 2])
@@ -863,7 +863,7 @@ struct ContextObservationTests {
 
     @Test func aCountHearsWhatItsListWould() throws {
         let context = try cards()
-        let count: () -> Void = { _ = try? context.count(Card.self, where: #Predicate { $0.title == "A" }) }
+        let count: () -> Void = { _ = try? context.fetchCount(Card.self, where: #Predicate { $0.title == "A" }) }
         #expect(!tells(reading: count) { context.insert(Card(id: "c2", title: "B", body: "edited")) })
         #expect(tells(reading: count) { context.insert(Card(id: "c2", title: "A", body: "edited")) })
     }
@@ -952,9 +952,9 @@ struct ContextQueryTests {
         let sort = [SortDescriptor(\Note.title, comparator: .lexical)]
         #expect(try context.fetch(Note.self, sortBy: sort).map(\.title) == ["bb", "c", "d", "e", "f", "g", "h", "i", "z"])
         #expect(try context.fetch(Note.self, where: #Predicate { $0.title < "d" }, sortBy: sort).map(\.title) == ["bb", "c"])
-        #expect(try context.count(Note.self) == 9)
-        #expect(try context.count(Note.self, where: #Predicate { $0.title > "g" }) == 3)
-        #expect(try context.database.count(Note.self) == 9, "The database itself is unchanged.")
+        #expect(try context.fetchCount(Note.self) == 9)
+        #expect(try context.fetchCount(Note.self, where: #Predicate { $0.title > "g" }) == 3)
+        #expect(try context.database.fetchCount(Note.self) == 9, "The database itself is unchanged.")
     }
 
     @Test func pagingMatchesSwiftOverTheDraftedValues() throws {
@@ -982,14 +982,14 @@ struct ContextQueryTests {
         try context.delete(Note.self, id: "3")
         let changes: Int = context.database.changes
         #expect(try context.fetch(Note.self, sortBy: [SortDescriptor(\Note.title)], limit: 2).map(\.title) == ["a", "b"])
-        #expect(try context.count(Note.self) == 9)
+        #expect(try context.fetchCount(Note.self) == 9)
         #expect(context.database.changes == changes, "Drafts written in for a query are not counted as writes.")
         #expect(try context.database.text(#"SELECT count(*) FROM "values" WHERE value IS NOT NULL"#) == [["9"]], "Every draft was taken out again.")
         #expect(try context.database.fetch(Note.self, id: "20") == nil && context.database.fetch(Note.self, id: "3") != nil)
         context.database.waitForObservers()
         #expect(transactions.withLock { $0 } == 0, "No observer hears of a query.")
         try context.save()
-        #expect(try context.database.count(Note.self) == 9)
+        #expect(try context.database.fetchCount(Note.self) == 9)
     }
 
     @Test func aDraftedReferenceChangesARelationshipQuery() throws {
