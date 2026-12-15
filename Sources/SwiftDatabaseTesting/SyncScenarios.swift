@@ -88,6 +88,13 @@ public struct SyncScenarios<Harness: SyncHarness>: Sendable {
         func note(_ id: String, on device: Device) throws -> Note? {
             try device.fetch(Note.self, id: id, in: zone)
         }
+        /// Edits note `id` on `device` as `body` says, by fetching it and inserting the edited copy, or does nothing
+        /// when `device` has none.
+        func edit(_ device: Device, note id: String, _ body: (inout Note) -> Void) throws {
+            guard var value: Note = try note(id, on: device) else { return }
+            body(&value)
+            try change(device) { $0.insert(value, in: zone) }
+        }
 
         // MARK: Checks
 
@@ -130,7 +137,7 @@ public struct SyncScenarios<Harness: SyncHarness>: Sendable {
         case .edit:
             let (a, b) = (try device(), try device())
             try await share(Note(id: "1", title: "Hello"), from: a, to: b)
-            try change(a) { $0.update(Note.self, id: "1", in: zone) { $0.title = "Edited" } }
+            try edit(a, note: "1") { $0.title = "Edited" }
             try await sync(a, "A")
             try await sync(b, "B")
             try expect("B", b, note: "1", title: "Edited")
@@ -139,8 +146,8 @@ public struct SyncScenarios<Harness: SyncHarness>: Sendable {
         case .editsToDifferentKeys:
             let (a, b) = (try device(), try device())
             try await share(Note(id: "1", title: "Title", body: "Body"), from: a, to: b)
-            try change(a) { $0.update(Note.self, id: "1", in: zone) { $0.title = "A's title" } }
-            try change(b) { $0.update(Note.self, id: "1", in: zone) { $0.body = "B's body" } }
+            try edit(a, note: "1") { $0.title = "A's title" }
+            try edit(b, note: "1") { $0.body = "B's body" }
             try await sync(a, "A")
             try await sync(b, "B")
             try await sync(a, "A")
@@ -153,9 +160,9 @@ public struct SyncScenarios<Harness: SyncHarness>: Sendable {
             let (a, b) = (try device(), try device())
             try await share(Note(id: "1", title: "Title"), from: a, to: b)
             // A edits first and syncs first, then B's later edit wins on both.
-            try change(a) { $0.update(Note.self, id: "1", in: zone) { $0.title = "A, earlier" } }
+            try edit(a, note: "1") { $0.title = "A, earlier" }
             try await Task.sleep(for: .milliseconds(20))
-            try change(b) { $0.update(Note.self, id: "1", in: zone) { $0.title = "B, later" } }
+            try edit(b, note: "1") { $0.title = "B, later" }
             try await sync(a, "A")
             try await sync(b, "B")
             try await sync(a, "A")
@@ -163,9 +170,9 @@ public struct SyncScenarios<Harness: SyncHarness>: Sendable {
                 try expect(name, device, note: "1", title: "B, later")
             }
             // A edits first again, but B syncs first, and B's later edit still wins on both.
-            try change(a) { $0.update(Note.self, id: "1", in: zone) { $0.title = "A, earlier again" } }
+            try edit(a, note: "1") { $0.title = "A, earlier again" }
             try await Task.sleep(for: .milliseconds(20))
-            try change(b) { $0.update(Note.self, id: "1", in: zone) { $0.title = "B, later again" } }
+            try edit(b, note: "1") { $0.title = "B, later again" }
             try await sync(b, "B")
             try await sync(a, "A")
             try await sync(b, "B")
@@ -187,7 +194,7 @@ public struct SyncScenarios<Harness: SyncHarness>: Sendable {
             let (a, b) = (try device(), try device())
             try await share(Note(id: "1", title: "Title"), from: a, to: b)
             try change(a) { $0.delete(Note.self, id: "1", in: zone) }
-            try change(b) { $0.update(Note.self, id: "1", in: zone) { $0.title = "Edited" } }
+            try edit(b, note: "1") { $0.title = "Edited" }
             try await sync(a, "A")
             try await sync(b, "B")
             try await sync(a, "A")
@@ -273,7 +280,7 @@ public struct SyncScenarios<Harness: SyncHarness>: Sendable {
             }
             try expectSettled([("A", a), ("B", b)])
             // The token still works after the redelivery.
-            try change(a) { $0.update(Note.self, id: "1", in: zone) { $0.title = "Twice" } }
+            try edit(a, note: "1") { $0.title = "Twice" }
             try await sync(a, "A")
             try await sync(b, "B")
             try expect("B", b, note: "1", title: "Twice")
@@ -282,7 +289,7 @@ public struct SyncScenarios<Harness: SyncHarness>: Sendable {
             let (a, b) = (try device(), try device())
             try await share(Note(id: "1", title: "Online"), from: a, to: b)
             try await apply(.offline(true), to: a)
-            try change(a) { $0.update(Note.self, id: "1", in: zone) { $0.title = "Offline" } }
+            try edit(a, note: "1") { $0.title = "Offline" }
             try change(a) { $0.insert(Note(id: "2", title: "Made offline"), in: zone) }
             let threw: Bool = (try? await a.sync()) == nil
             expect(threw, "A's sync did not throw while offline")
@@ -367,7 +374,7 @@ public struct SyncScenarios<Harness: SyncHarness>: Sendable {
             try await sync(a, "A")
             try await sync(b, "B")
             try expect("B", b, note: "1", title: nil)
-            try change(a) { $0.update(Note.self, id: "1", in: zone) { $0.title = "Fixed" } }
+            try edit(a, note: "1") { $0.title = "Fixed" }
             try await sync(a, "A")
             try await sync(b, "B")
             expect(try a.fetch(id: id)?.failure == nil, "A's Note \"1\" kept its failure after it was edited and sent")
