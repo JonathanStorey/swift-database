@@ -395,7 +395,7 @@ struct ReferencesTests {
         let context = try context()
         let (one, two) = (Book(id: "b1"), Book(id: "b2"))
         try one.$tags.insert(Tag(id: "t"), using: context)
-        try context.insert(two)
+        context.insert(two)
         try context.save()
 
         try one.$tags.remove(Tag(id: "t"), using: context)

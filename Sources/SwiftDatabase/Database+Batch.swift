@@ -74,7 +74,7 @@ extension Database {
         /// `edit` runs inside the transaction, while the database is held, so it must not use the database.
         ///
         /// - Precondition: `edit` keeps the value's `id`.
-        public mutating func update<T: Codable & Identifiable>(
+        public mutating func update<T: Codable & Identifiable & SendableMetatype>(
             _ type: T.Type, id: T.ID, in zone: Zone = .default, _ edit: @escaping @Sendable (inout T) -> Void
         ) where T.ID: Codable & Sendable {
             let address = Snapshot.ID(type, id: id, zone: zone)
@@ -93,7 +93,7 @@ extension Database {
         /// The predicate selects among the values saved when the transaction writes, earlier changes in it included.
         /// The transaction throws `DatabaseError.unsupportedPredicate`, saving nothing, when SQLite cannot run part of
         /// `predicate`, as `fetch(_:where:sortBy:offset:limit:in:)` does.
-        public mutating func update<T: Codable & Identifiable>(
+        public mutating func update<T: Codable & Identifiable & SendableMetatype>(
             _ type: T.Type, where predicate: Predicate<T>, in zone: Zone = .default, _ edit: @escaping @Sendable (inout T) -> Void
         ) where T.ID: Codable & Sendable {
             let name: String = String(describing: type)
@@ -113,7 +113,7 @@ extension Database {
         ///
         /// Nothing stored under `key` is left as nothing: insert a first value with `insert(_:forKey:in:)`. The
         /// transaction throws `DatabaseError.schema` when `T` is not registered.
-        public mutating func update<T: Codable>(
+        public mutating func update<T: Codable & SendableMetatype>(
             _ type: T.Type, forKey key: String, in zone: Zone = .default, _ edit: @escaping @Sendable (inout T) -> Void
         ) {
             let address = Snapshot.ID(type, forKey: key, zone: zone)
@@ -129,7 +129,7 @@ extension Database {
         /// encoded, or `nil` when `type` cannot read it or `edit` changed nothing.
         ///
         /// - Precondition: `edit` keeps what `id` reads, the value's `id`, which is part of its address.
-        private static func editing<T: Codable>(
+        private static func editing<T: Codable & SendableMetatype>(
             _ type: T.Type, keeping id: (@Sendable (T) -> AnyHashable)? = nil, with edit: @escaping @Sendable (inout T) -> Void
         ) -> @Sendable (Database, Snapshot.ID, Data) -> Data? {
             { database, address, json in
