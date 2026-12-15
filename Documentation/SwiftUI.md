@@ -210,10 +210,7 @@ struct NoteDetail: View {
 The note handed over says only which note to show. Each time the view updates, `@Record` reads the note with that id
 from the context, drafts included, so a route that carries a note read a while ago shows it as it is now, and a change
 synced from another device shows while the view is open. The id follows the parent, so a parent handing over another
-note the context has shows that one. A new note is kept as `@State(initialValue:)` keeps its first value: a parent
-handing over a new note the context has none of, with another id, keeps showing the first, so
-`@Record var note = Note()` stays on one note though `Note()` makes a new id on every update. To start over on a new
-note, give the view a new identity with `.id(note.id)`.
+note shows that one.
 
 Setting `note`, or `$note`, drafts the change, as a row's binding drafts it. Reading never inserts:
 

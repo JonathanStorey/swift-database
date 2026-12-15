@@ -19,11 +19,7 @@ public import SwiftUI
 /// The value handed over says only which value to show. Each time the view updates, the property reads the value with
 /// that id from the context, so a parent handing over a copy it read a while ago, such as a navigation route, shows the
 /// value as it is now. The handed value is shown only while the context has none with its id: a new value not inserted
-/// yet, or one deleted elsewhere. The id follows the parent, so a parent handing over another value the context has
-/// shows that one. A parent handing over a value the context has none of, with another id than the first it handed,
-/// keeps showing the first, as `@State(initialValue:)` does, so `@Record var note = Note()` stays on one new note
-/// though the parent makes a new `Note()` on every update. To start over on a new value, give the view a new
-/// identity, as `.id(note.id)` does.
+/// yet, or one deleted elsewhere. The id follows the parent, so a parent handing over another value shows that one.
 ///
 /// Reading never inserts. Setting the value, or `$`, a `Binding` to it, drafts the change, as a row's binding drafts
 /// it, which inserts a new value, or a deleted one again, the first time it changes. Setting the value as it is shown,
@@ -41,9 +37,6 @@ public struct Record<Value: Codable & Identifiable>: DynamicProperty where Value
     @State private var last = LastRead<Value>()
     /// The value the parent handed over last: its id names the value shown, and it is shown while the context has none.
     private let handed: Value
-    /// The value first handed over, kept as long as the view, as `@State(initialValue:)` keeps its first: shown in place
-    /// of a later handed value the context has none of, such as a new `Note()` a parent makes on every update.
-    @State private var first: Value
     /// The zone `in:` named, or `nil` for the environment's `databaseZone`.
     private let zone: Zone?
 
@@ -61,7 +54,6 @@ public struct Record<Value: Codable & Identifiable>: DynamicProperty where Value
     /// The value with `wrappedValue`'s id in the environment's `databaseZone`, or `wrappedValue` while there is none.
     public init(wrappedValue: Value) {
         handed = wrappedValue
-        _first = State(initialValue: wrappedValue)
         zone = nil
     }
 
@@ -69,26 +61,20 @@ public struct Record<Value: Codable & Identifiable>: DynamicProperty where Value
     /// there is none.
     public init(wrappedValue: Value, in zone: Zone) {
         handed = wrappedValue
-        _first = State(initialValue: wrappedValue)
         self.zone = zone
     }
 
-    /// The value the context has with `handed`'s id, as `LastRead` keeps it, or else `handed`, or `first` in place of a
-    /// handed value with another id the context has none of.
+    /// The value the context has with `handed`'s id, as `LastRead` keeps it, or else `handed`.
     private func read(observingValue: Bool) -> Value {
         guard let context else { return handed }
         let zone: Zone = zone ?? environmentZone
+        let id: Value.ID = handed.id
         do throws(DatabaseError) {
-            // A parent handing over another value the context has none of, such as a new one made on each update,
-            // keeps the first.
-            var fallback: Value = handed
-            if handed.id != first.id, try context.fetch(Value.self, id: handed.id, zone: zone) == nil { fallback = first }
-            let id: Value.ID = fallback.id
             let key: AnyHashable = [AnyHashable(id), AnyHashable(zone)]
             let observed: Observed<Value> = try last.read(from: context, for: key, zone: zone, observingValues: observingValue) { (context) throws(DatabaseError) in
                 try context.observe(Value.self, id: id, zone: zone)
             }
-            return observed.values.first ?? fallback
+            return observed.values.first ?? handed
         } catch {
             context.log(error, "@Record could not fetch \(Value.self)")
             return handed
