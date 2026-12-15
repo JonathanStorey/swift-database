@@ -295,8 +295,8 @@ read never sees another context's unsaved edits. Only the context itself lays it
 `ContextTests.aDraftIsReadBeforeTheDatabase`.\
 **Grade: A.**
 
-**Fetching several values by id.** A relationship's targets, and the drafts a context reads with them, are read in
-one statement through `json(of:)`, which matches `(zone, owner, type, id)` against a `json_each` list, so one prepared
+**Fetching several values by id.** A relationship's targets, and the drafts a context reads with them, are read in one
+statement through `json(of:)`, which matches `(zone, owner, type, id)` against a `json_each` list, so one prepared
 statement serves any number of ids, and the values come back in the order asked. Tested by
 `ReferenceTests.referencesSortInTheOrderTheyWereAdded`.\
 **Grade: A.**
@@ -1037,6 +1037,11 @@ merged, and conflicts follow the same rule. Tested by `SaveTests.mergesWithAValu
 the pending change without merging, so a counter that sums its changes never counts them twice. Tested by
 `SaveTests.aServerValueEqualToOursEndsOurChangesWithoutMerging`, `CloudTests.itsOwnUploadComingBackChangesNothing` and
 `CloudTests.repeatedIncrementsAreCountedOnce`.\
+**Grade: A.**
+
+**The same changes delivered twice.** A server may hand the same page again, such as after a fetch whose token it
+never saved. The second merge finds the stored value equal to the server's JSON, so it changes nothing, and nothing is
+sent. Played by `SyncScenario.redelivery`, run against `TestServer` in `SyncScenarioTests.testServerPlays`.\
 **Grade: A.**
 
 **Edits made while an upload is in flight.** The server confirms what it sent with `rebase(snapshot:)`, which moves
