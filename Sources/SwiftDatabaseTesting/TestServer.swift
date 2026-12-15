@@ -207,7 +207,7 @@ extension TestServer {
         /// `json` with the file each of `keys` names copied into the cloud, and named there, as a service keeps an
         /// upload apart from the device that sent it.
         func keeping(_ keys: Set<String>, in json: Data) throws -> Data {
-            guard !keys.isEmpty, case .object(let object)? = try? JSONDecoder().decode(JSONRepresentation.self, from: json) else { return json }
+            guard !keys.isEmpty, case .object(let object)? = try? JSONRepresentation(parsing: json) else { return json }
             try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
             let kept: JSONRepresentation = .object(try object.map { pair in
                 guard keys.contains(pair.key), case .string(let text) = pair.value, let url = URL(string: text), url.isFileURL else { return pair }

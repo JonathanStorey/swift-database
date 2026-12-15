@@ -36,7 +36,7 @@ let package = Package(
     ],
     dependencies: [
         // Main until the Context is complete, then the next tag.
-        .package(url: "https://github.com/JonathanStorey/swift-versioning", branch: "main"),
+        .package(url: "https://github.com/JonathanStorey/swift-versioning", branch: "claude/project-thread-dva330"),  // TEMPORARY: versioning PR 102; back to main once it merges
         // The `@Relationship` macro. 603 is Swift 6.3's, the oldest toolchain this package builds with.
         .package(url: "https://github.com/swiftlang/swift-syntax", "603.0.0"..<"605.0.0"),
     ],
