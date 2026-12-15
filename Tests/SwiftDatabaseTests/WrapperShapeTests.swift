@@ -24,20 +24,18 @@ private enum Shapes {
         init(id: String) { self.id = id }
     }
 
-    /// A child view handed `@Record` and `@Recordable` wrappers, as a view with `@Binding` is handed a `Binding`, and a
-    /// note's references as the note's own `$folder` and `$tags`.
+    /// A child view handed a note for `@Record` through its own init, and the note's references as the note's own
+    /// `$folder` and `$tags`.
     @MainActor
     struct NoteHeader: View {
-        @Record var note: Note?
-        @Recordable var editable: Note?
+        @Record var note: Note
         @Reference var folder: Folder?
         @References var tags: [Tag]
 
-        init(note: Record<Note>, editable: Recordable<Note>, from value: Note) {
-            _note = note
-            _editable = editable
-            _folder = value.$folder
-            _tags = value.$tags
+        init(note: Note) {
+            _note = Record(wrappedValue: note)
+            _folder = note.$folder
+            _tags = note.$tags
         }
 
         var body: some View {
@@ -49,27 +47,34 @@ private enum Shapes {
             .onAppear {
                 _ = $tags.insert(Tag(id: 9))
                 _ = $folder.remove()            // removes the reference
-                $note.wrappedValue = nil        // changes nothing
-                if let copy = editable { editable = copy }   // drafts the edit
-                $editable.wrappedValue = nil    // deletes it
-                _ = note?.id
+                note = note                     // unchanged, so nothing is drafted
+                $note.wrappedValue.id = "other" // refused: another id
+                _ = note.id
             }
             .onDatabaseError { error in _ = error.localizedDescription }
             .databaseUndo()
         }
     }
 
+    /// A child view taking `@Record` through its memberwise init, which takes a plain `Note`, in a zone `in:` names.
+    @MainActor
+    struct NoteTitle: View {
+        @Record(in: "Work") var note: Note
+
+        var body: some View {
+            TextField("Id", text: $note.id)
+        }
+    }
+
     @MainActor
     struct NoteList: View {
         @Records(sortBy: [SortDescriptor(\.id)], batchSize: 20) var notes: [Note]
-        @Record var byID: Note?
-
-        init(id: Note.ID) { _byID = Record(Note.self, id: id, in: "Work") }
 
         var body: some View {
             List {
                 ForEach($notes) { $note in
-                    NoteHeader(note: Record(note), editable: Recordable(note), from: note)
+                    NoteHeader(note: note)
+                    NoteTitle(note: note)
                 }
                 .onDelete { try? $notes.delete(atOffsets: $0) }
             }
@@ -80,7 +85,7 @@ private enum Shapes {
 @MainActor
 struct WrapperShapeTests {
     @Test func childViewsTakeEachWrapperThroughTheirMemberwiseInit() {
-        _ = Shapes.NoteList(id: "n1")
+        _ = Shapes.NoteList()
     }
 }
 #endif
