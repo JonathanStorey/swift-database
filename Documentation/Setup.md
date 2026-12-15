@@ -115,7 +115,7 @@ The database reads, decodes and edits values off the main actor, in transactions
 and `Identifiable` conformances must not belong to the main actor. A plain `struct` has nonisolated conformances in a
 target whose **Default Actor Isolation** build setting is `nonisolated`, the Swift package default. A new Xcode app
 project sets it to `MainActor`, which makes every `struct` in the target `@MainActor`, and then `@References`,
-`#Predicate`, `SortDescriptor` key paths and `batch.update` refuse the model, even one declared `Sendable`. Either:
+`#Predicate` and `SortDescriptor` key paths refuse the model, even one declared `Sendable`. Either:
 
 - Set the app target's Default Actor Isolation to `nonisolated`, or keep the models in their own module or package
   that uses it, so they stay plain structs. This is the cleaner choice.

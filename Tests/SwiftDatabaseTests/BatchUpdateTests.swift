@@ -164,3 +164,26 @@ struct BatchUpdateTests {
         #expect(try database.row("1").tag == "01", "The tag is kept for the upload.")
     }
 }
+
+/// Compiling is most of the test: `Batch.update` takes a model whose conformances are isolated to the main actor, as the
+/// rest of `Batch` does. The predicate reads no property, as `#Predicate` takes none that is isolated to an actor.
+@MainActor struct MainActorModelTests {
+    @Test func aModelOfTheMainActorIsUpdated() throws {
+        let database = try TaggedDatabase(for: [MainActorJob.self], file: nil)
+        try database.transaction { batch in
+            batch.insert(MainActorJob(id: "1"))
+            batch.insert(MainActorJob(id: "2"), forKey: "first")
+            batch.update(MainActorJob.self, id: "1") { $0.opens += 1 }
+            batch.update(MainActorJob.self, where: #Predicate { _ in true }) { $0.opens += 1 }
+            batch.update(MainActorJob.self, forKey: "first") { $0.opens += 5 }
+        }
+        #expect(try database.fetch(MainActorJob.self, id: "1")?.opens == 2)
+        #expect(try database.fetch(forKey: "first", default: MainActorJob(id: "none")).opens == 5)
+    }
+}
+
+/// A model as an app whose default isolation is `MainActor` declares it, with its conformances isolated too.
+@MainActor private struct MainActorJob: Codable, Identifiable {
+    var id: String
+    var opens: Int = 0
+}
