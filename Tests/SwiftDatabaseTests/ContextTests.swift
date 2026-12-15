@@ -95,7 +95,6 @@ struct ContextTests {
         context.insert(Note(id: "1", title: "Work"), in: "work")
         #expect(try context.fetch(Note.self, id: "1") == nil, "Not in the default zone.")
         #expect(try context.fetch(Note.self, id: "1", in: "work")?.title == "Work")
-        #expect(try context.refresh(Note(id: "1", title: "Old"), in: "work")?.title == "Work")
         #expect(try context.fetchCount(Note.self, in: "work") == 1)
         #expect(try context.fetchCount(Note.self) == 0)
         try context.save()
@@ -708,17 +707,17 @@ struct ContextFollowTests {
         #expect(context.hasChanges == false)
     }
 
-    @Test func refreshingAValueReadsItsDraftOrSavedValue() throws {
+    @Test func fetchingByIDReadsTheDraftOrSavedValue() throws {
         let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
         let note = Note(id: "1", title: "A")
-        #expect(try context.refresh(note) == nil, "Never saved.")
+        #expect(try context.fetch(Note.self, id: note.id) == nil, "Never saved.")
         context.insert(Note(id: "1", title: "B"))
-        #expect(try context.refresh(note)?.title == "B")
+        #expect(try context.fetch(Note.self, id: note.id)?.title == "B")
         try context.save()
         try context.delete(note)
-        #expect(try context.refresh(note) == nil)
+        #expect(try context.fetch(Note.self, id: note.id) == nil)
         context.rollback()
-        #expect(try context.refresh(note)?.title == "B")
+        #expect(try context.fetch(Note.self, id: note.id)?.title == "B")
     }
 
     @Test func anUntouchedDraftTakesTheSavedValue() async throws {

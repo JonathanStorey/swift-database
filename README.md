@@ -151,5 +151,7 @@ switcher.
 
 - Swift 6.3 or later (Xcode 26.4 or later)
 - macOS 15.4, iOS 18.4, tvOS 18.4, watchOS 11.4 or visionOS 2.4 or later, or Linux with `libsqlite3-dev`
+- Models in a target whose Default Actor Isolation is `nonisolated`, or declared `nonisolated struct`, as
+  [Keep models nonisolated](Documentation/Setup.md#keep-models-nonisolated) explains
 
 CloudKit syncing lives in its own package, [swift-record](https://github.com/JonathanStorey/swift-record).

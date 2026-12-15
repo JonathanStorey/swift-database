@@ -184,8 +184,8 @@ struct DataStorageTests {
 
     @Test func onlyOneSidedReferencesAreHeldUnderAKey() throws {
         let relationships = try LocalDatabase(for: [Pinned.self, Note.self, Tag.self, Folder.self], file: nil).schemas.relationships()
-        #expect(relationships["DataStorage_Pinned.notes"]?.kind == .toMany)
-        #expect(relationships["DataStorage_Note.related"]?.kind == .toMany, "One-sided.")
+        #expect(relationships["DataStorage_Pinned.notes"].map { $0.isMany && $0.inverse == nil } == true)
+        #expect(relationships["DataStorage_Note.related"].map { $0.isMany && $0.inverse == nil } == true, "One-sided.")
         #expect(relationships["DataStorage_Note.tags"] == nil, "Tag.notes answers it, and would find a stored note among a tag's notes.")
         #expect(relationships["DataStorage_Tag.notes"] == nil, "It answers Note.tags, whose targets are tags, not a stored tag.")
         #expect(relationships["DataStorage_Note.folder"] == nil, "It answers Folder.notes.")

@@ -14,21 +14,6 @@ extension Database {
         /// none once closed.
         public var schemas: [String: Server.Schema] { database?.serverSchemas ?? [:] }
 
-        /// Each `@Reference` and `@References` property paired with its other side, keyed by path, such as
-        /// `"Note.tags"`: the type it points at, the property there that answers it, or `nil` for a one-sided
-        /// reference, the kind of relationship, and what deleting the holder does in the app. None once closed.
-        ///
-        /// The app runs every rule itself and sends what it deleted, so a server needs none of its own. A server may
-        /// still enforce a rule where its service does exactly the same, never one the app lacks.
-        ///
-        /// ```swift
-        /// session.relationships["Folder.notes"]   // (target: "Note", inverse: "folder", kind: .oneToMany, deleteRule: .cascade)
-        /// ```
-        public var relationships: [String: (target: String, inverse: String?, kind: Relationship.Kind, deleteRule: Relationship.DeleteRule)] {
-            let paired: [String: Relationship.Pairing] = database?.relationships ?? [:]
-            return paired.mapValues { (target: $0.target, inverse: $0.inverse, kind: $0.kind, deleteRule: $0.deleteRule) }
-        }
-
         /// The token saved under `key`, or `nil` to fetch everything. A server with one token leaves out `key`.
         public func token(for key: String = "") throws(Error) -> Server.Token? {
             try open().token(for: key)
@@ -51,7 +36,7 @@ extension Database {
         }
 
         /// The stored snapshot for `id`, or `nil` when there is none. Its `json` is `nil` for a local removal.
-        public func fetch(id: Snapshot.ID) throws(Error) -> Snapshot? {
+        package func fetch(id: Snapshot.ID) throws(Error) -> Snapshot? {
             try open().fetch(id: id)
         }
 

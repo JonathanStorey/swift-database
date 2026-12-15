@@ -85,9 +85,9 @@ struct ReferencesTests {
         #expect(author.contains(#""x-reference":"Author.books: References<Book>","x-source":"authors""#), "\(author)")
 
         let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self, Tag.self, Cover.self], file: nil)
-        #expect(database.relationships["Shelf.books"]?.kind == .oneToMany)
+        #expect(database.relationships["Shelf.books"]?.isMany == true && database.relationships["Shelf.books"]?.inverse == "shelf")
         #expect(database.relationships["Shelf.books"]?.deleteRule == .cascade)
-        #expect(database.relationships["Book.authors"]?.kind == .manyToMany)
+        #expect(database.relationships["Book.authors"]?.isMany == true && database.relationships["Author.books"]?.isMany == true)
         #expect(database.relationships["Author.books"]?.inverse == "authors")
     }
 
@@ -395,7 +395,7 @@ struct ReferencesTests {
         let context = try context()
         let (one, two) = (Book(id: "b1"), Book(id: "b2"))
         try one.$tags.insert(Tag(id: "t"), using: context)
-        try context.insert(two)
+        context.insert(two)
         try context.save()
 
         try one.$tags.remove(Tag(id: "t"), using: context)
@@ -443,9 +443,8 @@ struct ReferencesTests {
         encoder.outputFormatting = .sortedKeys
         #expect(String(decoding: try encoder.encode(book), as: UTF8.self) == #"{"id":"b1","title":""}"#)
         let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self, Tag.self, Cover.self], file: nil)
-        #expect(database.relationships["Book.shelf"]?.kind == .oneToMany)
-        #expect(database.relationships["Book.shelf"]?.isMany == false)
-        #expect(database.relationships["Book.cover"]?.kind == .toOne)
+        #expect(database.relationships["Book.shelf"]?.isMany == false && database.relationships["Book.shelf"]?.inverse == "books")
+        #expect(database.relationships["Book.cover"]?.isMany == false && database.relationships["Book.cover"]?.inverse == nil)
     }
 
     @Test func aSingleValueIsSetAndRemovedThroughAContext() throws {

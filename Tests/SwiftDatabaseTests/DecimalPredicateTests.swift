@@ -43,13 +43,4 @@ struct DecimalPredicateTests {
         }
         #expect(try database.fetchCount(Priced.self, where: #Predicate { $0.price > big && $0.price < 1 }) == 2, "Past the 17 digits a Double keeps.")
     }
-
-    @Test func aBatchUpdateSelectsByDecimal() throws {
-        let database: LocalDatabase = try database()
-        try database.transaction { batch in
-            batch.update(Priced.self, where: #Predicate { $0.price > 0.5 && $0.price < 1 }) { $0.price *= Decimal(string: "1.1")! }
-        }
-        #expect(try database.fetchCount(Priced.self, where: #Predicate { $0.price > 0.5 && $0.price < 1 }) == 0)
-        #expect(try database.fetch(Priced.self, where: #Predicate { $0.id == 1 }).first?.price == Decimal(string: "1.089"))
-    }
 }

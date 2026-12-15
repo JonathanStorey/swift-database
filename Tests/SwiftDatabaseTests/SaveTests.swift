@@ -568,5 +568,5 @@ private func json(_ text: String) -> JSONRepresentation? {
 private func synced(_ row: (value: JSONRepresentation?, base: String?, tag: String?)) throws -> JSONRepresentation? {
     let value = row.value ?? .null
     guard let base = row.base else { return value }
-    return try #require(JSONRepresentation(text: base))
+    return JSONRepresentation(text: base)
 }

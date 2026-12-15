@@ -168,7 +168,7 @@ quotes, so handing it back as the id quotes it a second time and names another v
 for a registered `Preferences`, the key as the id, and the value's JSON. `session.schemas` holds each registered type
 under both names, with one schema the server described once, so a server needs nothing more for them. The name is
 letters, digits and an underscore, which CloudKit takes as a record type. A stored value holds only one-sided
-references, which `session.relationships` lists under the stored name too, such as `"DataStorage_Preferences.pinned"`.
+references.
 
 **Reference snapshots have the same shape**: type `"Reference"`, the reference's id, and JSON naming both of its
 values, as [What the app writes](#what-the-app-writes-and-what-a-server-sees) introduces.
@@ -518,13 +518,6 @@ a key in the JSON:
 - **`x-reference`** is the property and its `$` type: `Reference<T>` holds one, and `References<T>` holds many.
 - **`x-source`** is on the side with `from:`, naming the property it answers, or `"self"`.
 - **`x-delete-rule`** is on the source side when it is `cascade` or `deleteOrphans`, and absent for `nullify`.
-
-`session.relationships` reads all three for you, paired: each property, keyed as `"Note.tags"`, with the type it points
-at, the property that answers it, if any, its `Relationship.Kind` and its `Relationship.DeleteRule`.
-
-```swift
-session.relationships["Folder.notes"]   // (target: "Note", inverse: "folder", kind: .oneToMany, deleteRule: .cascade)
-```
 
 Whenever a registered type has a reference property, the database also asks `schema(for:)` about the `Reference`
 type, so `session.schemas["Reference"]` holds its schema and a server can refuse references as the database opens. No

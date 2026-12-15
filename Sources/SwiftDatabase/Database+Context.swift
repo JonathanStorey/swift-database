@@ -243,19 +243,6 @@ extension Database {
             return try fetch(type, at: identifier)
         }
 
-        /// `value` as this context has it now: its draft, else its saved value, or `nil` when it was deleted.
-        ///
-        /// It reads and never writes, so a draft stays a draft, and `rollback()` is what drops one. It reads from
-        /// `zone`, since a value does not know the zone it came from.
-        ///
-        /// ```swift
-        /// note = try context.refresh(note) ?? note
-        /// ```
-        public func refresh<T: Codable & Identifiable>(_ value: T, in zone: Zone = .default) throws(Error) -> T?
-        where T.ID: Codable & Sendable {
-            try fetch(T.self, id: value.id, in: zone)
-        }
-
         /// The value stored under `key` in `zone`, or `defaultValue` when none is, as `@DataStorage` reads it and as
         /// `UserDefaults` keeps a value under a key.
         ///

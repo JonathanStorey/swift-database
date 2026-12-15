@@ -202,8 +202,17 @@ struct RelationshipTests {
     /// followed by its delete rule unless it is `nullify`.
     func pairs(_ types: [any Codable.Type]) throws -> [String: String] {
         // Values stored under keys hold the one-sided ones again, as DataStorageTests checks.
-        try LocalDatabase(for: types, file: nil).schemas.relationships().filter { !$0.key.isStorageName }.mapValues {
-            ([$0.target, $0.inverse ?? "nil", $0.kind.rawValue] + ($0.deleteRule == .nullify ? [] : [$0.deleteRule.rawValue])).joined(separator: " ")
+        let relationships = try LocalDatabase(for: types, file: nil).schemas.relationships().filter { !$0.key.isStorageName }
+        return relationships.mapValues { pairing in
+            // The kind, from the shapes of the two sides.
+            let other: Bool? = pairing.inverse.map { relationships["\(pairing.target).\($0)"]?.isMany ?? pairing.isMany }
+            let kind: String = switch (pairing.isMany, other) {
+            case (_, nil): pairing.isMany ? "toMany" : "toOne"
+            case (true, true): "manyToMany"
+            case (false, false): "oneToOne"
+            default: "oneToMany"
+            }
+            return ([pairing.target, pairing.inverse ?? "nil", kind] + (pairing.deleteRule == .nullify ? [] : [pairing.deleteRule.rawValue])).joined(separator: " ")
         }
     }
 
