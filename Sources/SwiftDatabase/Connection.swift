@@ -477,12 +477,13 @@ extension Connection {
 extension JSONRepresentation {
     /// The JSON `text` parses to, or `nil` when it is not valid JSON.
     init?(text: String) {
-        self.init(data: Data(text.utf8))
+        guard let value = try? JSONRepresentation(parsing: text) else { return nil }
+        self = value
     }
 
     /// The JSON `data` parses to, or `nil` when it is not valid JSON.
     init?(data: Data) {
-        guard let value = try? JSONDecoder().decode(JSONRepresentation.self, from: data) else { return nil }
+        guard let value = try? JSONRepresentation(parsing: data) else { return nil }
         self = value
     }
 
