@@ -101,7 +101,7 @@ struct ReferencesTests {
         #expect(try context.fetch(Shelf.self, id: "s1") != nil, "The shelf is inserted with its first book.")
         let fetched: Book = try #require(try context.fetch(Book.self, id: "b2"))
         #expect(try context.fetch(fetched.shelf)?.id == "s1", "The other side reads it.")
-        #expect(fetched.$shelf.id == nil, "A model holds no id.")
+        #expect(fetched.shelf == nil, "A model holds no value.")
 
         #expect(try shelf.$books.remove(Book(id: "b1"), using: context))
         #expect(try !shelf.$books.remove(Book(id: "b1"), using: context))
@@ -436,7 +436,7 @@ struct ReferencesTests {
 
     @Test func aSingleValueIsNilInAModelAndKnowsItsProperty() throws {
         let book = Book(id: "b1")
-        #expect(book.shelf == nil && book.$shelf.id == nil && !book.$shelf.isLive)
+        #expect(book.shelf == nil && !book.$shelf.isLive)
         #expect(book.$shelf.inverse == "books")
         #expect(book.$cover.deleteRule == .deleteOrphans)
         let encoder = JSONEncoder()
@@ -481,7 +481,7 @@ struct ReferencesTests {
         }
         #expect(try database.fetch(\Book.shelf, of: "b1")?.id == "s1")
         #expect(try database.fetch(\Book.shelf, of: "b3") == nil)
-        #expect(try database.fetch(Book.self, id: "b2")?.$shelf.id == nil, "A model holds no id.")
+        #expect(try database.fetch(Book.self, id: "b2")?.shelf == nil, "A model holds no value.")
         #expect(try database.fetch(Book.self, where: #Predicate { $0.shelf?.id == "s1" }).map(\.id) == ["b1"])
         #expect(try database.fetch(Book.self, where: #Predicate { $0.shelf?.id == nil }).map(\.id) == ["b3"])
         #expect(try database.fetch(Book.self, where: #Predicate { $0.shelf?.id != "s1" }).map(\.id) == ["b2", "b3"])

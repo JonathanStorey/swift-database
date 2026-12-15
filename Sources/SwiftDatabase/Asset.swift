@@ -145,12 +145,14 @@ private extension Asset {
 
 // Synthesized `Codable` calls these instead of the generic methods, so a `nil` asset behaves like an optional property.
 extension KeyedDecodingContainer {
+    @_documentation(visibility: internal)
     public func decode<Value>(_ type: Asset<Value>.Type, forKey key: Key) throws -> Asset<Value> {
         try decodeIfPresent(type, forKey: key) ?? Asset(file: nil)
     }
 }
 
 extension KeyedEncodingContainer {
+    @_documentation(visibility: internal)
     public mutating func encode<Value>(_ value: Asset<Value>, forKey key: Key) throws {
         guard value.projectedValue != nil else { return }
         try encodeIfPresent(Optional(value), forKey: key)

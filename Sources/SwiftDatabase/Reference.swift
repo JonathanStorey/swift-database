@@ -40,7 +40,7 @@ public macro Reference<Root>(from inverse: PartialKeyPath<Root>) =
 /// context in the environment has it, drafts included.
 ///
 /// ```swift
-/// note.$folder.id              // nil: a model holds no id
+/// note.folder                 // nil: a model holds no value
 /// try note.$folder.insert(folder, using: context)
 ///
 /// // in a view holding `@Reference var folder: Folder?`, set from `note.$folder`
@@ -83,10 +83,6 @@ public struct Reference<Target: Codable & Identifiable>: Hashable where Target.I
         return loaded()
     }
 
-    /// The id of the value the property holds, as a view reads it, or `nil` in a model, which holds none. A predicate
-    /// reads the property itself, `$0.folder?.id == folderID`.
-    public var id: Target.ID? { wrappedValue?.id }
-
     /// Whether a view holds this reference with a context in its environment, so it holds the value there is.
     public var isLive: Bool {
         context != nil
@@ -106,6 +102,7 @@ extension Reference: Sendable, RelationshipHandle {}
 extension Reference {
     /// In a model: the reference of `holder`'s property, addressed by `storage`, which decoding gave the holder's
     /// zone, and stamped with the attribute's rule, so it reaches that property on its own.
+    @_documentation(visibility: internal)
     public func held<Description>(by holder: Description.Holder, from storage: _RelationshipStorage<Description>) -> Self
     where Description.Holder: Encodable & Identifiable & Sendable, Description.Holder.ID: Encodable, Description.Target == Target {
         Reference(storage.address(of: holder), deleteRule: Description.deleteRule, inverse: Description.source)
@@ -113,6 +110,7 @@ extension Reference {
 
     #if canImport(SwiftUI)
     /// In a view: this reference as the view was handed it.
+    @_documentation(visibility: internal)
     public func held<Description>(by holder: Description.Holder, from storage: _RelationshipStorage<Description>) -> Self
     where Description.Holder: View {
         self
@@ -257,6 +255,7 @@ extension Reference: Codable {
 // read from JSON or written, and a schema never sees it. Its `_relationship_` marker carries it into the schema.
 extension KeyedDecodingContainer {
     /// No reference, reading nothing.
+    @_documentation(visibility: internal)
     public func decode<Target>(_ type: Reference<Target>.Type, forKey key: Key) throws -> Reference<Target> {
         Reference()
     }
@@ -264,6 +263,7 @@ extension KeyedDecodingContainer {
 
 extension KeyedEncodingContainer {
     /// Writes nothing.
+    @_documentation(visibility: internal)
     public mutating func encode<Target>(_ value: Reference<Target>, forKey key: Key) throws {}
 }
 

@@ -370,7 +370,6 @@ do {
 |---|---|
 | `table(code:message:)` | SQLite failed: the file could not open, the disk is full, the file is corrupt. `code` is SQLite's result code. |
 | `schema(_:)` | A type cannot be stored as declared, found as the database opens, or a reference call is handed something other than a `@Reference` or `@References` property, such as a plain array. |
-| `predicate(_:)` | `Predicate.evaluate` threw while a predicate ran in Swift on a context's drafts. |
 | `unsupportedPredicate(_:)` | SQLite cannot run part of a predicate, named in the message. |
 | `server(_:)` | The server failed, with its own error, such as a `URLError`. |
 | `validation(_:)` | Values changed on their way through a server's entities, one line for each change. |

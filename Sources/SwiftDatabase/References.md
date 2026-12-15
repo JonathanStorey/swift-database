@@ -273,8 +273,8 @@ struct BookShelf: View {
 - The property is a single `var` of type `Target?`. Any other shape is refused with a Fix-It that writes `Shelf?`.
 - `shelf` is always `nil` in a model, as `books` is empty. In a view handed `book.$shelf` with a context, it is the
   shelf, live.
-- `$shelf` is a `Reference<Shelf>`, the singular `References`, and the type of its storage `_shelf`. It carries `id: Shelf.ID?` (the shelf's id in a view, `nil` in a model,
-  which holds no id), `deleteRule`, `inverse` and `isLive`.
+- `$shelf` is a `Reference<Shelf>`, the singular `References`, and the type of its storage `_shelf`. It carries
+  `deleteRule`, `inverse` and `isLive`.
 - `$shelf.insert(_:)` points the book at another shelf, replacing the reference, and `$shelf.remove()` drops it, as does `$shelf.remove(shelf)`, but only while the book holds that shelf. Both
   use the environment's context, warn without one, and return whether they changed anything. `insert(_:using:)`,
   `remove(using:)` and `remove(_:using:)` take a context and work anywhere. The shelf let go of follows the rule, as for the plural.
