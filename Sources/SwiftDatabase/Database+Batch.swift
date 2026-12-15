@@ -74,7 +74,7 @@ extension Database {
         /// `edit` runs inside the transaction, while the database is held, so it must not use the database.
         ///
         /// - Precondition: `edit` keeps the value's `id`.
-        public mutating func update<T: Codable & Identifiable & SendableMetatype>(
+        public mutating func update<T: Codable & Identifiable>(
             _ type: T.Type, id: T.ID, in zone: Zone = .default, _ edit: @escaping @Sendable (inout T) -> Void
         ) where T.ID: Codable & Sendable {
             let address = Snapshot.ID(type, id: id, zone: zone)
@@ -93,15 +93,17 @@ extension Database {
         /// The predicate selects among the values saved when the transaction writes, earlier changes in it included.
         /// The transaction throws `DatabaseError.unsupportedPredicate`, saving nothing, when SQLite cannot run part of
         /// `predicate`, as `fetch(_:where:sortBy:offset:limit:in:)` does.
-        public mutating func update<T: Codable & Identifiable & SendableMetatype>(
+        public mutating func update<T: Codable & Identifiable>(
             _ type: T.Type, where predicate: Predicate<T>, in zone: Zone = .default, _ edit: @escaping @Sendable (inout T) -> Void
         ) where T.ID: Codable & Sendable {
             let name: String = String(describing: type)
-            changes.append(.updating(selecting: { (database) throws(Error) in
+            // Safe for the reason `editing` gives.
+            nonisolated(unsafe) let select: (Database) throws(Error) -> (condition: String, arguments: [(any Sendable)?]) = { (database) throws(Error) in
                 var arguments: [(any Sendable)?] = []
                 let condition: String = try database.condition(of: name, where: predicate, in: zone, arguments: &arguments)
                 return (condition, arguments)
-            }, edit: Self.editing(type, keeping: { AnyHashable($0.id) }, with: edit)))
+            }
+            changes.append(.updating(selecting: { (database) throws(Error) in try select(database) }, edit: Self.editing(type, keeping: { AnyHashable($0.id) }, with: edit)))
         }
 
         /// Edits the value of `type` stored under `key` in `zone` as `edit` says, as `update(_:id:in:_:)` edits a value,
@@ -113,13 +115,14 @@ extension Database {
         ///
         /// Nothing stored under `key` is left as nothing: insert a first value with `insert(_:forKey:in:)`. The
         /// transaction throws `DatabaseError.schema` when `T` is not registered.
-        public mutating func update<T: Codable & SendableMetatype>(
+        public mutating func update<T: Codable>(
             _ type: T.Type, forKey key: String, in zone: Zone = .default, _ edit: @escaping @Sendable (inout T) -> Void
         ) {
             let address = Snapshot.ID(type, forKey: key, zone: zone)
+            let name: String = String(describing: type)
             changes.append(.updating(selecting: { (database) throws(Error) in
                 guard database.schemas[address.type] != nil else {
-                    throw .schema("\(T.self) is not registered, so no value of it can be stored under \"\(key)\".")
+                    throw .schema("\(name) is not registered, so no value of it can be stored under \"\(key)\".")
                 }
                 return Database.condition(for: address)
             }, edit: Self.editing(type, with: edit)))
@@ -128,11 +131,15 @@ extension Database {
         /// The edit `update` applies to each value of `type` it selects: decoded as `fetch` decodes it, edited, and
         /// encoded, or `nil` when `type` cannot read it or `edit` changed nothing.
         ///
+        /// `T` may conform to `Codable` on the main actor only, as every model does in an app whose default isolation is
+        /// `MainActor`, so the compiler cannot let a `@Sendable` closure use it. It is safe here: `transaction(_:)`
+        /// applies its changes before it returns, so the edit runs where the app called it.
+        ///
         /// - Precondition: `edit` keeps what `id` reads, the value's `id`, which is part of its address.
-        private static func editing<T: Codable & SendableMetatype>(
-            _ type: T.Type, keeping id: (@Sendable (T) -> AnyHashable)? = nil, with edit: @escaping @Sendable (inout T) -> Void
+        private static func editing<T: Codable>(
+            _ type: T.Type, keeping id: ((T) -> AnyHashable)? = nil, with edit: @escaping @Sendable (inout T) -> Void
         ) -> @Sendable (Database, Snapshot.ID, Data) -> Data? {
-            { database, address, json in
+            nonisolated(unsafe) let apply: (Database, Snapshot.ID, Data) -> Data? = { database, address, json in
                 guard var value: T = database.decode(type, from: json, id: address) else { return nil }
                 let original: AnyHashable? = id?(value)
                 let before: Data = encoded(value)
@@ -141,6 +148,7 @@ extension Database {
                 let after: Data = encoded(value)
                 return after == before ? nil : after
             }
+            return { database, address, json in apply(database, address, json) }
         }
 
         /// `value` as canonical JSON, so two encodings of equal values are equal.
