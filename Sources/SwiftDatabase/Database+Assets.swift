@@ -64,7 +64,7 @@ extension Database {
             return url.lastPathComponent
         }
         guard let data = try? Data(contentsOf: url, options: .alwaysMapped) else {
-            log("asset \(text) cannot be read, kept as given")
+            reportAsset("asset \(text) cannot be read, kept as given")
             return text
         }
         let name = data.assetName
@@ -79,11 +79,18 @@ extension Database {
         } catch {
             try? FileManager.default.removeItem(at: partial)
             guard FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) else {
-                log("asset \(text) cannot be copied, kept as given: \(error)")
+                reportAsset("asset \(text) cannot be copied, kept as given: \(error.localizedDescription)")
                 return text
             }
         }
         return name
+    }
+
+    /// Reports an asset file kept as given, so the value names a file outside the folder that may go away, such as a
+    /// temporary file, to the log, as a runtime warning, and to `onDatabaseError(perform:)`, so the app can tell the
+    /// user the file was not saved. It runs inside a write, so the handler hears it once the main actor is free.
+    private func reportAsset(_ message: String) {
+        Task { [weak self] in await self?.report(.invalidValue(message), "The value was saved without its file") }
     }
 
     /// `value` with `transform` applied to the text of each asset property of `type`.

@@ -68,7 +68,16 @@ extension Database {
         @ObservationIgnored var drafts: [Snapshot.ID: Draft] = [:]
         /// What hears each error this context catches where the app cannot, such as a failed autosave or a wrapper's
         /// write, as `onDatabaseError(perform:)` sets it.
-        @ObservationIgnored var errorHandler: ((DatabaseError) -> Void)?
+        @ObservationIgnored var errorHandler: ((DatabaseError) -> Void)? {
+            didSet {
+                guard let errorHandler, let error = unreported else { return }
+                unreported = nil
+                errorHandler(error)
+            }
+        }
+        /// An error caught before any view set `errorHandler`, such as the `database(for:)` modifier's failed open, which
+        /// the first handler set hears.
+        @ObservationIgnored var unreported: DatabaseError?
         /// How many times each dependency has changed, so a view that kept what it read can tell whether it still
         /// holds. One never told is at 0.
         @ObservationIgnored private var versions: [Dependency: Int] = [:]
@@ -147,12 +156,20 @@ extension Database {
         /// A value does not know the zone it was fetched from, so one from another zone is saved back with `in:`, and
         /// without it is a new value in `Zone.default`.
         ///
+        /// A value JSON cannot hold, such as one with a `Double.nan` or an infinity, leaves the draft as it was, so a
+        /// view keeps showing the last value that could be saved, and `DatabaseError.invalidValue` goes to the log, to
+        /// an Xcode runtime warning and to `onDatabaseError(perform:)`.
+        ///
         /// - Precondition: `T` is registered, and `value` encodes as a JSON object, unlike a type whose `encode(to:)`
         ///   writes a single value. Either mistake stops the app here, as SwiftData's `insert` does for a model not in
         ///   its schema, since no value of the type could ever be stored.
         public func insert<T: Codable & Identifiable>(_ value: T, in zone: Zone = .default) where T.ID: Codable & Sendable {
             precondition(database.types[String(describing: T.self)] != nil, "\(T.self) is not registered, so no value of it can be stored. Add it to Database(for:).")
-            guard let json: JSONRepresentation = Snapshot(value, zone: zone).json.flatMap(JSONRepresentation.init(object:)) else {
+            let row: Snapshot
+            do { row = try Snapshot(value, zone: zone) } catch {
+                return log(error, "The draft of \(T.self) was left as it was")
+            }
+            guard let json: JSONRepresentation = row.json.flatMap(JSONRepresentation.init(object:)) else {
                 preconditionFailure("\(T.self) does not encode as a JSON object, so no value of it can be stored.")
             }
             write(json, to: T.self, id: value.id, in: zone)
@@ -276,10 +293,11 @@ extension Database {
         /// try context.insert(preferences, forKey: "preferences")
         /// ```
         ///
-        /// - Throws: `DatabaseError.schema` when its type is not registered.
+        /// - Throws: `DatabaseError.schema` when its type is not registered, and `.invalidValue` when `value` cannot be
+        ///   encoded.
         public func insert<T: Codable>(_ value: T, forKey key: String, in zone: Zone = .default) throws(Error) {
             let identifier: Snapshot.ID = try storageID(of: T.self, forKey: key, in: zone)
-            let row = Snapshot(value, forKey: key, zone: zone)
+            let row = try Snapshot(value, forKey: key, zone: zone)
             // The same value again, such as a binding set twice, is no change and sends nothing.
             if drafts[identifier] == nil, let saved: Data = try database.json(of: [identifier])[identifier],
                JSONRepresentation(data: saved) == row.json.flatMap(JSONRepresentation.init(data:)) {
@@ -476,7 +494,7 @@ extension Database {
         /// a value made in code, the zone this context inserted it in, else `Zone.default`.
         ///
         /// - Throws: `DatabaseError.schema` when `values` reads no `@References` property, as a plain array does, or
-        ///   the property relates a value to itself.
+        ///   the property relates a value to itself, and `.invalidValue` when the holder or `target` cannot be encoded.
         public func insert<Target: Codable & Identifiable>(_ target: Target, into values: @autoclosure () throws(DatabaseError) -> [Target]) throws(Error)
         where Target.ID: Codable & Sendable {
             try insert(target, into: try Relationship.Address.reported(by: values))
@@ -687,8 +705,12 @@ extension Database {
             if let draft: Draft = drafts[sourceID] { sourceIsHere = draft.ours != nil } else {
                 sourceIsHere = try database.json(of: [sourceID])[sourceID] != nil
             }
-            if !sourceIsHere, let holder = address.holder { write(JSONRepresentation(identifier: holder), to: sourceID) }
-            if try fetch(Target.self, at: Snapshot.ID(Target.self, id: target.id, zone: zone)) == nil { insert(target, in: zone) }
+            // Each is encoded before anything changes, so a value JSON cannot hold throws, drafting nothing.
+            let holder: JSONRepresentation? = sourceIsHere ? nil : try Snapshot(holderAt: address, zone: zone).json.flatMap(JSONRepresentation.init(data:))
+            let isTargetHere: Bool = try fetch(Target.self, at: Snapshot.ID(Target.self, id: target.id, zone: zone)) != nil
+            if !isTargetHere { _ = try Snapshot(target, zone: zone) }
+            if let holder { write(holder, to: sourceID) }
+            if !isTargetHere { insert(target, in: zone) }
             // Added already, so it keeps its timestamp and its place.
             guard try !self.references(of: [sourceID]).contains(where: { $0.id == found.reference.id }) else { return }
             // Each side holding one value lets go of the one it held, such as the note's old folder.
@@ -748,7 +770,7 @@ extension Database {
         private func write<T: Codable & Identifiable>(_ json: JSONRepresentation?, to type: T.Type, id: T.ID, in zone: Zone) where T.ID: Codable & Sendable {
             let identifier = Snapshot.ID(type, id: id, zone: zone)
             write(json, to: identifier) { saved in
-                database.decode(type, from: saved, id: identifier).flatMap { Snapshot($0, zone: zone).json.flatMap(JSONRepresentation.init(data:)) }
+                database.decode(type, from: saved, id: identifier).flatMap { (try? Snapshot($0, zone: zone))?.json.flatMap(JSONRepresentation.init(data:)) }
             }
         }
 

@@ -145,8 +145,8 @@ struct Observed<Value> {
 /// database transaction refreshes every list of the types it touched.
 ///
 /// The context is the one the nearest `database` or `databaseContext` modifier put in the environment. Without one,
-/// as in a preview without the modifier, there are no values and changes go nowhere. The zone is the one `in:` names,
-/// else the one the nearest `databaseZone(_:)` put in the environment, else `Zone.default`.
+/// as in a preview without the modifier, there are no values and changes go nowhere, which is a runtime warning. The
+/// zone is the one `in:` names, else the one the nearest `databaseZone(_:)` put in the environment, else `Zone.default`.
 @MainActor @propertyWrapper
 public struct Records<Value: Codable & Identifiable>: DynamicProperty where Value.ID: Codable & Sendable {
     @Environment(\.recordsContext) private var context: (any RecordsContext)?
@@ -308,14 +308,21 @@ extension Records {
         /// Drafts `value` in the context, in this list's zone, as `Context.insert(_:)` does. It shows wherever `sortBy`
         /// puts it, which may be past the values loaded.
         @MainActor public func insert(_ value: Value) {
-            do { try context?.insert(value, zone: zone) } catch {
-                context?.log(error, "@Records could not insert \(Value.self)")
+            guard let context else {
+                return Database<Local>.warn("@Records has no context, so \(Value.self) was not inserted. Give the view a database modifier.")
+            }
+            do { try context.insert(value, zone: zone) } catch {
+                context.log(error, "@Records could not insert \(Value.self)")
             }
         }
 
-        /// Deletes `value` from this list's zone, following each delete rule, as `Context.delete(_:)` does.
+        /// Deletes `value` from this list's zone, following each delete rule, as `Context.delete(_:)` does, or without
+        /// a context, deletes nothing, which is a runtime warning.
         @MainActor public func delete(_ value: Value) throws(DatabaseError) {
-            try context?.delete(Value.self, id: value.id, zone: zone)
+            guard let context else {
+                return Database<Local>.warn("@Records has no context, so \(Value.self) was not deleted. Give the view a database modifier.")
+            }
+            try context.delete(Value.self, id: value.id, zone: zone)
         }
 
         /// Deletes the values at `offsets`, as `delete(_:)` deletes each, for `onDelete`.

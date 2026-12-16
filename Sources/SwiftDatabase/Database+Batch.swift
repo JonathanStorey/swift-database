@@ -16,6 +16,8 @@ extension Database {
     /// ```
     public struct Batch: Sendable {
         var changes: [Change] = []
+        /// The first value an insert could not encode, which `transaction(_:)` throws before saving anything.
+        var failure: DatabaseError?
 
         /// One change the app makes, applied in order.
         enum Change: Sendable {
@@ -42,15 +44,18 @@ extension Database {
         /// another version's change of type or a case this app does not know, so this app never uploads its own shape
         /// over it. The rest is saved and sent.
         ///
+        /// A value JSON cannot hold, such as one with a `Double.nan` or an infinity, makes `transaction(_:)` throw
+        /// `DatabaseError.invalidValue`, saving nothing.
+        ///
         /// - Precondition: `T` is registered, and `value` encodes as a JSON object, unlike a type whose `encode(to:)`
         ///   writes a single value. Either mistake stops the app as the transaction applies it.
         public mutating func insert<T: Codable & Identifiable>(_ value: T, in zone: Zone = .default) where T.ID: Codable & Sendable {
-            changes.append(.row(Snapshot(value, zone: zone)))
+            do { changes.append(.row(try Snapshot(value, zone: zone))) } catch { failure = failure ?? error }
         }
 
         /// Inserts each of `values` in `zone`.
         public mutating func insert<T: Codable & Identifiable>(_ values: [T], in zone: Zone = .default) where T.ID: Codable & Sendable {
-            changes += values.map { .row(Snapshot($0, zone: zone)) }
+            for value in values { insert(value, in: zone) }
         }
 
         /// Deletes `value` from `zone` with every reference touching it, following each delete rule, as a context's
@@ -87,11 +92,12 @@ extension Database {
         /// try database.transaction { $0.insert(preferences, forKey: "preferences") }
         /// ```
         ///
-        /// The transaction throws `DatabaseError.schema` when `T` is not registered.
+        /// The transaction throws `DatabaseError.schema` when `T` is not registered, and `.invalidValue` when `value`
+        /// cannot be encoded.
         ///
         /// - Precondition: `value` encodes as a JSON object, unlike a type whose `encode(to:)` writes a single value.
         public mutating func insert<T: Codable>(_ value: T, forKey key: String, in zone: Zone = .default) {
-            changes.append(.row(Snapshot(value, forKey: key, zone: zone)))
+            do { changes.append(.row(try Snapshot(value, forKey: key, zone: zone))) } catch { failure = failure ?? error }
         }
 
         /// Deletes the value of `type` stored under `key` in `zone` with every reference it holds, following each
@@ -119,11 +125,12 @@ extension Database {
         ///
         /// `transaction(_:)` throws `DatabaseError.schema`, saving nothing, when the property relates a value to itself.
         ///
-        /// - Throws: `DatabaseError.schema` when `values` reads no `@References` property, as a plain array does.
+        /// - Throws: `DatabaseError.schema` when `values` reads no `@References` property, as a plain array does, and
+        ///   `.invalidValue` when the holder or `target` cannot be encoded.
         public mutating func insert<Target: Codable & Identifiable>(
             _ target: Target, into values: @autoclosure () throws(DatabaseError) -> [Target], in zone: Zone = .default
         ) throws(DatabaseError) where Target.ID: Codable & Sendable {
-            reference(target, at: try Relationship.Address.reported(by: values), in: zone, isAdded: true)
+            try reference(target, at: try Relationship.Address.reported(by: values), in: zone, isAdded: true)
         }
 
         /// Points the `@Reference` property `value` reads, in `zone`, at `target`, replacing what it held, as
@@ -131,7 +138,7 @@ extension Database {
         public mutating func insert<Target: Codable & Identifiable>(
             _ target: Target, into value: @autoclosure () throws(DatabaseError) -> Target?, in zone: Zone = .default
         ) throws(DatabaseError) where Target.ID: Codable & Sendable {
-            reference(target, at: try Relationship.Address.reported(by: value), in: zone, isAdded: true)
+            try reference(target, at: try Relationship.Address.reported(by: value), in: zone, isAdded: true)
         }
 
         /// Removes `target` from the `@References` property `values` reads, in `zone`. Both values stay, unless
@@ -143,7 +150,7 @@ extension Database {
         public mutating func remove<Target: Codable & Identifiable>(
             _ target: Target, from values: @autoclosure () throws(DatabaseError) -> [Target], in zone: Zone = .default
         ) throws(DatabaseError) where Target.ID: Codable & Sendable {
-            reference(target, at: try Relationship.Address.reported(by: values), in: zone, isAdded: false)
+            try reference(target, at: try Relationship.Address.reported(by: values), in: zone, isAdded: false)
         }
 
         /// Removes `target` from the `@Reference` property `value` reads, in `zone`, when it holds it, as the
@@ -151,7 +158,7 @@ extension Database {
         public mutating func remove<Target: Codable & Identifiable>(
             _ target: Target, from value: @autoclosure () throws(DatabaseError) -> Target?, in zone: Zone = .default
         ) throws(DatabaseError) where Target.ID: Codable & Sendable {
-            reference(target, at: try Relationship.Address.reported(by: value), in: zone, isAdded: false)
+            try reference(target, at: try Relationship.Address.reported(by: value), in: zone, isAdded: false)
         }
 
         /// Adds a reference to the value with `targetID` to the `@References` property at `keyPath` of the value with
@@ -197,11 +204,13 @@ extension Database {
 
         /// Adds, or without `isAdded` removes, `target` to the property at `address`, saving the holder the address
         /// carries and, when adding, `target`, each inserted where the database has none of it.
+        ///
+        /// - Throws: `DatabaseError.invalidValue` when the holder or `target` cannot be encoded.
         private mutating func reference<Target: Codable & Identifiable>(
             _ target: Target, at address: Relationship.Address, in zone: Zone, isAdded: Bool
-        ) where Target.ID: Codable & Sendable {
-            let target: Snapshot = isAdded ? Snapshot(target, zone: zone) : Snapshot(removing: Target.self, id: target.id, zone: zone)
-            changes.append(.reference(source: Snapshot(holderAt: address, zone: zone), target: target, name: address.source?.path, isAdded: isAdded))
+        ) throws(DatabaseError) where Target.ID: Codable & Sendable {
+            let target: Snapshot = isAdded ? try Snapshot(target, zone: zone) : Snapshot(removing: Target.self, id: target.id, zone: zone)
+            changes.append(.reference(source: try Snapshot(holderAt: address, zone: zone), target: target, name: address.source?.path, isAdded: isAdded))
         }
 
         /// Adds, or without `isAdded` removes, the reference from the value with `sourceID` through its property `name`
@@ -217,10 +226,12 @@ extension Database {
     /// Runs `body`, then saves every insert and deletion it made in one transaction, and returns what `body`
     /// returns. The only way the app writes.
     ///
-    /// When `body` throws, nothing is saved.
+    /// When `body` throws, nothing is saved, and neither is anything when an insert could not encode its value, which
+    /// throws `DatabaseError.invalidValue` naming the first.
     public func transaction<Result>(_ body: (inout Batch) throws -> Result) throws -> Result {
         var batch = Batch()
         let result = try body(&batch)
+        if let failure = batch.failure { throw failure }
         try apply(batch.changes)
         return result
     }
@@ -632,11 +643,9 @@ extension Database {
 extension Database.Snapshot {
     /// A row from the app that saves `value` in `zone`.
     ///
-    /// - Precondition: `value` encodes as JSON.
-    init<T: Codable & Identifiable>(_ value: T, zone: Zone) where T.ID: Codable & Sendable {
-        let json: Data
-        do { json = try JSONEncoder.canonical.encode(value) } catch { preconditionFailure("Cannot encode \(T.self): \(error)") }
-        self.init(id: ID(T.self, id: value.id, zone: zone), json: json, tag: nil)
+    /// - Throws: `DatabaseError.invalidValue` when `value` cannot be encoded, such as one holding `Double.nan`.
+    init<T: Codable & Identifiable>(_ value: T, zone: Zone) throws(DatabaseError) where T.ID: Codable & Sendable {
+        try self.init(id: ID(T.self, id: value.id, zone: zone), encoding: value)
     }
 
     /// A row from the app that removes the value of `type` with `id` from `zone`.
@@ -649,29 +658,48 @@ extension Database.Snapshot {
     /// value is its own.
     ///
     /// - Precondition: the address was reported by reading a value's property, which carries its holder.
-    init(holderAt address: Relationship.Address, zone: Zone) {
+    /// - Throws: `DatabaseError.invalidValue` when the holder cannot be encoded.
+    init(holderAt address: Relationship.Address, zone: Zone) throws(DatabaseError) {
         // `Relationship.Address.reported(by:)` returns only an address that names its holder, and reading carries it.
         guard let holder: any Encodable & Sendable = address.holder, let source: Relationship.Reference.Path = address.source else {
             preconditionFailure("\(address) carries no holder.")
         }
-        let json: Data
-        do { json = try JSONEncoder.canonical.encode(holder) } catch { preconditionFailure("Cannot encode \(type(of: holder)): \(error)") }
         // A path keeps its value's id as JSON text.
-        self.init(id: ID(type: source.type, stored: source.id, zone: zone), json: json, tag: nil)
+        try self.init(id: ID(type: source.type, stored: source.id, zone: zone), encoding: holder)
     }
 
     /// A row from the app that stores `value` under `key` in `zone`.
     ///
-    /// - Precondition: `value` encodes as JSON.
-    init<T: Codable>(_ value: T, forKey key: String, zone: Zone) {
-        let json: Data
-        do { json = try JSONEncoder.canonical.encode(value) } catch { preconditionFailure("Cannot encode \(T.self): \(error)") }
-        self.init(id: ID(T.self, forKey: key, zone: zone), json: json, tag: nil)
+    /// - Throws: `DatabaseError.invalidValue` when `value` cannot be encoded.
+    init<T: Codable>(_ value: T, forKey key: String, zone: Zone) throws(DatabaseError) {
+        try self.init(id: ID(T.self, forKey: key, zone: zone), encoding: value)
     }
 
     /// A row from the app that removes the value of `type` stored under `key` in `zone`.
     init<T>(removing type: T.Type, forKey key: String, zone: Zone) {
         self.init(id: ID(type, forKey: key, zone: zone), json: nil, tag: nil)
+    }
+
+    /// A row from the app that saves `value` at `id`, encoded as canonical JSON.
+    ///
+    /// A value JSON cannot hold, such as `Double.nan` or an infinity, or an `encode(to:)` that throws, is data the app
+    /// can meet at any time, not a mistake in its code, so it throws rather than stop the app.
+    ///
+    /// - Throws: `DatabaseError.invalidValue` naming the value and the key it failed at, such as
+    ///   `Note "1" cannot be stored, at .ratio: Unable to encode Double.nan directly in JSON.`
+    private init(id: ID, encoding value: some Encodable) throws(DatabaseError) {
+        let json: Data
+        do { json = try JSONEncoder.canonical.encode(value) } catch {
+            // Where the encoder stopped, such as `.ratio` or `.scores[2]`, and why.
+            var place: String = ""
+            var reason: String = error.localizedDescription
+            if case .invalidValue(_, let context) = error as? EncodingError {
+                place = context.codingPath.map { key in key.intValue.map { "[\($0)]" } ?? ".\(key.stringValue)" }.joined()
+                reason = context.debugDescription
+            }
+            throw .invalidValue("\(id.type) \(id.id) cannot be stored\(place.isEmpty ? "" : ", at \(place)"): \(reason)")
+        }
+        self.init(id: id, json: json, tag: nil)
     }
 }
 

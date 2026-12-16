@@ -78,10 +78,11 @@ second database. Tested only by the app.\
 
 **The modifier failing to open the file.** When `Database.init` throws, the modifier hands the error to `onSetup` and
 carries on with an in-memory database of the same types, so the app keeps running. Every value the user saves from
-then on is lost when the app quits, and nothing on screen says so unless the app handles `onSetup`. Untested.\
-**Grade: B.** Keep the fallback, since a crash at launch is worse, but have it also send the error to the context's
-`onDatabaseError(perform:)` handler, and say plainly in `Setup.md` that an app must show `onSetup`'s failure to the
-user.
+then on is lost when the app quits, so the main context holds the error until a view sets `onDatabaseError(perform:)`,
+and the first handler set hears it, even when the open failed before any view appeared. `Setup.md` tells the app to
+show the failure to the user. Tested by `InvalidValueTests.anErrorCaughtBeforeAnyHandlerIsHeardByTheFirstOne`.\
+**Grade: A.** The fallback keeps a crash at launch away, and the error reaches the handler that already shows the
+app's other database errors.
 
 **Two modifiers naming the same file with different types.** The second finds the file already open under another key
 and fails with `SQLITE_CANTOPEN`, so it falls back to memory as above. Untested.\
@@ -243,14 +244,17 @@ ones before it wrote, so an insert then a delete leaves the value deleted, and a
 Tested by `SaveTests.appliesABatchInOrder`.\
 **Grade: A.**
 
-**A value holding `Double.nan` or an infinity.** `JSONEncoder` throws on a number JSON cannot hold, and
-`Snapshot.init(_:zone:)` turns any encoding error into `preconditionFailure`, so the app stops at `Batch.insert` or
-`Context.insert`. A user who divides by zero in a field the app saves can crash a shipped app, and so can any
-`encode(to:)` that throws. Verified with a probe on Linux, which stopped with "precondition failure". Untested in the
-suite.\
-**Grade: D.** Keep the precondition for an unregistered type, which is a mistake in code, but treat an encoding error
-as data: have the batch carry it so `transaction(_:)` throws a `DatabaseError`, and have `Context.insert` leave the
-draft as it was, log the error and hand it to `onDatabaseError(perform:)`, with a runtime warning.
+**A value holding `Double.nan` or an infinity.** `JSONEncoder` throws on a number JSON cannot hold, as it does for
+any `encode(to:)` that throws. `Snapshot.init(_:zone:)` turns the error into `DatabaseError.invalidValue`, whose
+message names the type, the id and the key it failed at, such as `.ratio`. `Batch.insert` keeps the first failure, and
+`transaction(_:)` throws it before saving anything, so the other values of the batch are not saved either. A relation
+through `Batch.insert(_:into:)` throws at once. `Context.insert` leaves the draft as it was, so the last value that
+encoded stays, logs the error with a runtime warning and hands it to `onDatabaseError(perform:)`. A relation through a
+context encodes both sides before changing either. The precondition stays only for an unregistered type, which is a
+mistake in code. Tested by `InvalidValueTests.aTransactionWithAValueJSONCannotHoldThrowsAndSavesNothing`,
+`InvalidValueTests.aValueUnderAKeyJSONCannotHoldThrows`, `InvalidValueTests.aContextKeepsTheLastDraftAndReportsIt` and
+`InvalidValueTests.relatingAValueJSONCannotHoldThrowsAndChangesNothing`.\
+**Grade: A.** A user who divides by zero in a field the app saves sees an error, and the app keeps running.
 
 **A type that encodes as a single value.** A value must be a JSON object, so `Context.insert` and `apply` stop the app
 with a precondition naming the type, the first time any value of it is saved. Tested by
@@ -724,10 +728,10 @@ other, so `rollback()` drops the reference and keeps the value. Tested by
 **Grade: A.**
 
 **`@DataStorage` without a context.** Without a `database` modifier above it, as in a preview, it reads its default,
-and a write goes nowhere, silently. `@Record`, `@References` and `@Reference` give a runtime warning in the same case.
-`Records.Collection.insert(_:)` and `delete(_:)` are silent too. Tested by
+and a write goes nowhere, with a runtime warning naming the type and the key. `Records.Collection.insert(_:)` and
+`delete(_:)` warn the same way, as `@Record`, `@References` and `@Reference` do. Tested by
 `RecordsTests.withoutAContextThereIsNothing`.\
-**Grade: B.** Give the same runtime warning for every write that has no context.
+**Grade: A.** Every write without a context says so while the app runs in Xcode.
 
 ## Assets
 
@@ -751,11 +755,11 @@ folder before any committed value names it.
 file. Tested by `AssetStorageTests.savingAFetchedValueAgainKeepsItsFile`.\
 **Grade: A.**
 
-**An asset file that cannot be read when the value is saved.** The URL is logged and kept as given, so the value names
-a file outside the folder, such as a temporary file the system later clears, and a server refuses it once it is gone.
-Tested by `AssetStorageTests.aMissingFileIsKeptAsGiven`.\
-**Grade: B.** Hand the failure to `onDatabaseError(perform:)` as well, so the app can tell the user the attachment did
-not save.
+**An asset file that cannot be read when the value is saved.** The URL is kept as given, so the value names a file
+outside the folder, such as a temporary file the system later clears, and a server refuses it once it is gone. The
+failure, and a copy that fails, reach `onDatabaseError(perform:)` as `DatabaseError.invalidValue` naming the file, so
+the app can tell the user the attachment did not save. Tested by `AssetStorageTests.aMissingFileIsKeptAsGiven`.\
+**Grade: A.**
 
 **Deleting a value with a large asset.** The file stays until the database next opens, or until a server deletes a
 zone or everything, and a synced file stays while a base or a pending removal names it. Disk space comes back late.
@@ -1192,13 +1196,6 @@ context's drafts staying. An asset that cannot be copied is kept as given. Untes
 
 Each recommendation names the scenario it comes from. The order within a grade puts first what most apps meet.
 
-### D
-
-**Encoding errors stop the app.** A `Double.nan`, an infinity, or any `encode(to:)` that throws reaches a
-`preconditionFailure` in `Snapshot.init`. Have `transaction(_:)` throw and `Context.insert` refuse with a logged error
-and a runtime warning, keeping the precondition only for unregistered types. From [Writing with a
-transaction](#writing-with-a-transaction).
-
 ### C
 
 **No busy timeout.** Another connection's write lock fails this database's writes, and its context queries with
@@ -1251,9 +1248,6 @@ rules](#deleting-and-delete-rules).
 its window becomes key, and restore the previous error handler on disappear. From [Undo](#undo) and [SwiftUI
 wrappers](#swiftui-wrappers).
 
-**Writes without a context are silent.** Warn for `@DataStorage` and `Records.Collection` as the other wrappers do.
-From [Values stored under a key](#values-stored-under-a-key).
-
 **References by id can dangle on `Local` for good.** Delete them at the end of the transaction that added them. From
 [References](#references).
 
@@ -1265,9 +1259,6 @@ id. From [Reading values](#reading-values).
 
 **Localized indexes rebuild after every system update and mix orders after a locale change.** Measure the rebuild, key
 the name on the major version, and capture the locale at open. From [Sorting and indexes](#sorting-and-indexes).
-
-**A failed open falls back to memory quietly.** Also send the error to `onDatabaseError(perform:)`, and say in
-`Setup.md` to show `onSetup`'s failure. From [Opening a database](#opening-a-database).
 
 **A move between zones takes several calls.** Add `Context.move(_:to:)`. From [Ids and identity](#ids-and-identity).
 
