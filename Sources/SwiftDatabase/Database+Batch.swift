@@ -333,8 +333,7 @@ extension Database {
                         try delete(row.id, in: connection, changing: &ids)
                         continue
                     }
-                    try store(row, json: json, in: connection)
-                    ids.insert(row.id)
+                    if try store(row, json: json, in: connection) { ids.insert(row.id) }
                 case .reference(let source, let target, let name, let isAdded):
                     let found = try Self.reference(from: source.id, at: name, to: target.id, following: relationships)
                     let referenceID = Snapshot.ID(Relationship.Reference.self, id: found.reference.id, zone: source.id.zone)
@@ -348,8 +347,7 @@ extension Database {
                     }
                     for value in [source, target] {
                         guard let json = value.json, try connection.stored(value.id.key)?.value == nil else { continue }
-                        try store(value, json: json, in: connection)
-                        ids.insert(value.id)
+                        if try store(value, json: json, in: connection) { ids.insert(value.id) }
                     }
                     // Added already, so it keeps its timestamp and its place.
                     guard try !connection.holds(referenceID.key) else { continue }
@@ -372,7 +370,7 @@ extension Database {
                         json = Data(text.utf8)
                     }
                     if let json {
-                        try store(Snapshot(id: row.id, json: json, tag: nil), json: json, in: connection)
+                        if try store(Snapshot(id: row.id, json: json, tag: nil), json: json, in: connection) { ids.insert(row.id) }
                     } else {
                         try remove(row.id, in: connection, changing: &ids)
                         // A context's removed reference, saved.
@@ -380,7 +378,6 @@ extension Database {
                             released.append((reference, row.id.zone))
                         }
                     }
-                    ids.insert(row.id)
                 case .zone(let zone):
                     let (condition, arguments) = Self.condition(for: zone)
                     for columns in try connection.execute("SELECT \(Snapshot.ID.columns) FROM snapshots WHERE value IS NOT NULL AND " + condition, arguments) {
@@ -585,11 +582,15 @@ extension Database {
     /// A value new to this file, of a type without assets, has nothing to keep, merge or adopt, so its JSON is stored as
     /// it came: `Snapshot(_:zone:)` and a context's save write the text `storedText` would, and building a tree only to
     /// write that text again made storing new values more than twice as slow.
-    private func store(_ row: Snapshot, json: Data, in connection: borrowing Connection) throws(Error) {
+    ///
+    /// A value stored as it already is, compared by its canonical text, writes nothing, so `modified` stays and no
+    /// observer hears it. Returns whether the row changed.
+    private func store(_ row: Snapshot, json: Data, in connection: borrowing Connection) throws(Error) -> Bool {
         let key: Key = row.id.key
         let stored = try connection.stored(key)
         if stored == nil, assetKeys[row.id.type] == nil, json.first == UInt8(ascii: "{") {
-            return try connection.update(key, value: String(decoding: json, as: UTF8.self), base: JSONRepresentation.null.baseText, modified: .now)
+            try connection.update(key, value: String(decoding: json, as: UTF8.self), base: JSONRepresentation.null.baseText, modified: .now)
+            return true
         }
         guard var value = JSONRepresentation(object: json) else {
             preconditionFailure("\(row.id.type) does not encode as a JSON object, so no value of it can be stored.")
@@ -611,7 +612,10 @@ extension Database {
                 log("unreadable stored value replaced, saved as new", for: row.id)
             }
         }
-        try connection.update(key, value: value.storedText, base: synced == value ? nil : synced.baseText, modified: .now)
+        let text: String? = value.storedText
+        guard stored?.value != text else { return false }
+        try connection.update(key, value: text, base: synced == value ? nil : synced.baseText, modified: .now)
+        return true
     }
 
     /// Deletes the app value `id` with everything its delete rules delete, as `deletion(of:following:)` finds it, and
@@ -624,11 +628,12 @@ extension Database {
         }
     }
 
-    /// Removes the app value `id`, outright when it never synced, otherwise as a removal to send, and names it in `ids`.
+    /// Removes the app value `id`, outright when it never synced, otherwise as a removal to send, and names it in `ids`
+    /// when there was one to remove.
     private func remove(_ id: Snapshot.ID, in connection: borrowing Connection, changing ids: inout Set<Snapshot.ID>) throws(Error) {
-        ids.insert(id)
         let key: Key = id.key
         guard let stored = try connection.stored(key), stored.value != nil else { return }
+        ids.insert(id)
         guard let current = stored.current else {
             log("unreadable value removed locally only", for: id)
             return try connection.delete(key)

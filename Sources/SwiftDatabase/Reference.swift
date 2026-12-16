@@ -291,9 +291,9 @@ extension Database {
     /// ```
     ///
     /// - Throws: `DatabaseError.schema` when `keyPath` names no `@Reference` property.
-    public func fetch<Holder: Decodable, T: Codable & Identifiable>(
-        _ keyPath: KeyPath<Holder, T?>, of holderID: some Encodable, in zone: Zone = .default
-    ) throws(DatabaseError) -> T? where T.ID: Codable & Sendable {
+    public func fetch<Holder: Decodable & Identifiable, T: Codable & Identifiable>(
+        _ keyPath: KeyPath<Holder, T?>, of holderID: Holder.ID, in zone: Zone = .default
+    ) throws(DatabaseError) -> T? where Holder.ID: Encodable, T.ID: Codable & Sendable {
         try fetch(T.self, at: keyPath.address(of: holderID, in: zone)).first
     }
 }
@@ -320,9 +320,9 @@ extension Database.Context {
     /// ```
     ///
     /// - Throws: `DatabaseError.schema` when `keyPath` names no `@Reference` property.
-    public func fetch<Holder: Decodable, T: Codable & Identifiable>(
-        _ keyPath: KeyPath<Holder, T?>, of holderID: some Encodable, in zone: Zone = .default
-    ) throws(DatabaseError) -> T? where T.ID: Codable & Sendable {
+    public func fetch<Holder: Decodable & Identifiable, T: Codable & Identifiable>(
+        _ keyPath: KeyPath<Holder, T?>, of holderID: Holder.ID, in zone: Zone = .default
+    ) throws(DatabaseError) -> T? where Holder.ID: Encodable, T.ID: Codable & Sendable {
         observing(try read(try keyPath.address(of: holderID, in: zone), of: T.self)).first
     }
 }
