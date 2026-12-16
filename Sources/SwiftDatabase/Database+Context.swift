@@ -229,9 +229,9 @@ extension Database {
             // names opens from what `type` decodes, so undo puts back a value equal to its base, as `write(_:to:type:)`
             // opens one.
             let named: Set<Snapshot.ID> = Set(ids.map { Snapshot.ID(type, id: $0, zone: zone) })
-            let references: [Snapshot.ID] = deletion.references.map { Snapshot.ID(Relationship.Reference.self, id: $0.id, zone: zone) }
+            let referenceIDs: [Snapshot.ID] = deletion.references.map { Snapshot.ID(Relationship.Reference.self, id: $0.id, zone: zone) }
             let unopened: [Snapshot.ID] = deletion.values.filter { drafts[$0] == nil }
-            let unopenedReferences: [Snapshot.ID] = references.filter { drafts[$0] == nil }
+            let unopenedReferences: [Snapshot.ID] = referenceIDs.filter { drafts[$0] == nil }
             var saved: [Snapshot.ID: Data] = (try? database.json(of: unopened)) ?? [:]
             saved.merge((try? database.json(of: unopenedReferences)) ?? [:]) { first, _ in first }
             for id in unopened + unopenedReferences {
@@ -240,7 +240,7 @@ extension Database {
                     .flatMap { (try? Snapshot($0, zone: zone))?.json.flatMap(JSONRepresentation.init(data:)) } : nil
                 drafts[id] = Draft(base: typed ?? data.flatMap(JSONRepresentation.init(data:)))
             }
-            for id in deletion.values + references { write(nil, to: id) }
+            for id in deletion.values + referenceIDs { write(nil, to: id) }
         }
 
         /// Deletes `value` from `zone`, as `delete(_:id:in:)` does, and returns it as it was, or `nil` when there was
