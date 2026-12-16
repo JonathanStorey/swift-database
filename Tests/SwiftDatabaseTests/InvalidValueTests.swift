@@ -17,6 +17,8 @@ struct InvalidValueTests {
         var id: String
         var value: Double = 0
         @References var readings: [Reading]
+
+        init(id: String) { self.id = id }
     }
 
     private func database() throws -> LocalDatabase {
