@@ -163,10 +163,10 @@ zones. Untested.\
 **Grade: B.** A move is common enough, such as filing a note into a shared zone, that `Context.move(_:to:)`, which
 deletes, inserts and re-adds the value's references in the new zone, would save each app writing the same steps.
 
-**`Int` ids in the default order.** A fetch without `sortBy`, and every tie of a sorted one, orders a type whose id is a
-number, such as an `Int` or a `Date`, by `id ->> '$'`, the id's value, and then by its text. Each such type has an index
-on that value, made at open as `@Indexed` indexes are, so pages read in its order without sorting the type. So `1, 2,
-9, 10, 100` come in that order, and the first page of three is 1, 2 and 9. Tested by
+**`Int` ids in the default order.** A fetch without `sortBy`, and every tie of a sorted one, orders a type whose id is
+a number, such as an `Int` or a `Date`, by `id ->> '$'`, the id's value, and then by its text. Each such type has an
+index on that value, made at open as `@Indexed` indexes are, so pages read in its order without sorting the type. So
+`1, 2, 9, 10, 100` come in that order, and the first page of three is 1, 2 and 9. Tested by
 `IndexTests.numberIDsComeInValueOrderReadThroughTheirIndex`.\
 **Grade: A.**
 
@@ -374,9 +374,9 @@ sorts as Finder does. Linux has no localized comparators, so there the sort runs
 **Grade: A.**
 
 **A sort SQL cannot express.** A sort by an enum, a computed property, or a localized comparator on Linux has no
-`ORDER BY` term, so every value the predicate accepts is decoded, sorted in Swift, and then cut to the page. Each page,
-and each `@Records` batch, decodes them all again. A `UUID` sorts in SQL by its uppercase hex text, whose bytes order
-as `UUID`'s own `<` does, and a `Decimal` by its exact text through the `DECIMAL` collation, which compares as
+`ORDER BY` term, so every value the predicate accepts is decoded, sorted in Swift, and then cut to the page. Each
+page, and each `@Records` batch, decodes them all again. A `UUID` sorts in SQL by its uppercase hex text, whose bytes
+order as `UUID`'s own `<` does, and a `Decimal` by its exact text through the `DECIMAL` collation, which compares as
 `Decimal`'s `<`. Tested by `IndexTests.uuidAndDecimalSortInSQLAsSwiftSortsThem`.\
 **Grade: A.** An enum's cases and a computed property have no stored order, so Swift sorts them.
 
