@@ -137,12 +137,12 @@ extension Database {
     ///   server cannot reach them.
     func adopt() throws(Error) {
         let prefix: String = tokenName("")
-        try write(by: serverAuthor) { (connection, ids) throws(Error) in
+        try write(by: serverAuthor) { (connection, ids, confirmed) throws(Error) in
             let others: String = "substr(name, 1, length(?1)) != ?1"
             let switched: Bool = try !connection.execute("SELECT 1 FROM sync WHERE \(others) LIMIT 1", [prefix]).isEmpty
             if switched {
                 try connection.execute("DELETE FROM sync WHERE \(others)", [prefix])
-                try rebase(where: "1", [], in: connection, changing: &ids)
+                try rebase(where: "1", [], in: connection, changing: &ids, confirming: &confirmed)
                 try delete(where: "owner != ''", [], in: connection, changing: &ids)
             }
         }
@@ -154,7 +154,7 @@ extension Database {
     /// context is open.
     func apply(_ operations: [Session.Operation]) throws(Error) -> [Snapshot] {
         guard !operations.isEmpty else { return [] }
-        let (unrebased, deleted, merged) = try write(by: serverAuthor) { (connection, ids) throws(Error) in
+        let (unrebased, deleted, merged) = try write(by: serverAuthor) { (connection, ids, confirmed) throws(Error) in
             var unrebased: [Snapshot] = []
             // Each value, not a reference, that an operation deleted, leaving out one created here since, which stays,
             // and each reference merged. A zone or everything deleted takes its references with it.
@@ -172,7 +172,7 @@ extension Database {
                     }
                     ids.insert(row.id)
                 case .rebase(let row):
-                    if try !rebase(row, in: connection, changing: &ids) { unrebased.append(row) }
+                    if try !rebase(row, in: connection, changing: &ids, confirming: &confirmed) { unrebased.append(row) }
                 case .revert(let id):
                     guard try revert(id, in: connection) else { continue }
                     ids.insert(id)
@@ -184,12 +184,12 @@ extension Database {
                     ids.insert(id)
                 case .rebaseZone(let zone):
                     let (condition, arguments) = Self.condition(for: zone)
-                    try rebase(where: condition, arguments, in: connection, changing: &ids)
+                    try rebase(where: condition, arguments, in: connection, changing: &ids, confirming: &confirmed)
                 case .deleteZone(let zone):
                     let (condition, arguments) = Self.condition(for: zone)
                     try delete(where: condition, arguments, in: connection, changing: &ids)
                 case .rebaseAll:
-                    try rebase(where: "1", [], in: connection, changing: &ids)
+                    try rebase(where: "1", [], in: connection, changing: &ids, confirming: &confirmed)
                 case .deleteAll:
                     try delete(where: "1", [], in: connection, changing: &ids)
                     try connection.execute("DELETE FROM sync")
@@ -357,7 +357,8 @@ extension Database {
     ///
     /// Whatever the value holds beyond the new base, such as an edit the app made while the upload was in flight,
     /// stays pending against it, so it is sent next and never merged twice.
-    private func rebase(_ row: Snapshot, in connection: borrowing Connection, changing ids: inout Set<Snapshot.ID>) throws(Error) -> Bool {
+    private func rebase(_ row: Snapshot, in connection: borrowing Connection, changing ids: inout Set<Snapshot.ID>,
+                        confirming confirmed: inout Set<Snapshot.ID>) throws(Error) -> Bool {
         let key: Key = row.id.key
         // The new base: the JSON, or nothing.
         let base: JSONRepresentation
@@ -385,6 +386,8 @@ extension Database {
             ids.insert(row.id)
             return true
         }
+        // The value stays as it is, and its tag and whether it is pending change, which observers hear as confirmed.
+        confirmed.insert(row.id)
         if current == base {
             // In sync: a removal on both sides leaves nothing behind.
             if base == .null {
@@ -401,8 +404,9 @@ extension Database {
 
     /// Moves the base of each row matching `condition` to nothing: its tag is dropped and its value is pending as
     /// new, and each local removal or unreadable value among them is deleted, since the server has nothing left for
-    /// it, adding those to `ids`.
-    private func rebase(where condition: String, _ arguments: [(any Sendable)?], in connection: borrowing Connection, changing ids: inout Set<Snapshot.ID>) throws(Error) {
+    /// it, adding those to `ids`, and the rest to `confirmed`.
+    private func rebase(where condition: String, _ arguments: [(any Sendable)?], in connection: borrowing Connection, changing ids: inout Set<Snapshot.ID>,
+                        confirming confirmed: inout Set<Snapshot.ID>) throws(Error) {
         for columns in try connection.execute(#"SELECT zone, owner, type, id, value, modified FROM snapshots WHERE "# + condition, arguments) {
             guard let id = Snapshot.ID(columns: columns) else { continue }
             let value = columns[4] as? String
@@ -413,6 +417,7 @@ extension Database {
                 continue
             }
             try connection.replace(id.key, tag: nil, value: value, base: JSONRepresentation.null.baseText, modified: Date(stored: columns[5]))
+            confirmed.insert(id)
         }
     }
 

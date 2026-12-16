@@ -491,16 +491,13 @@ to the pause it waits for. Tested by `ContextTests.theAppBecomingInactiveSaves` 
 
 **Showing whether a value is saved and synced.** `hasChanges` observes the drafts, and `isPending(_:in:)`,
 `tag(of:in:)` and `failure(of:in:)` observe the value and read its row. A server's `rebase(snapshot:)`, which confirms
-a send by moving the base and the tag, is left out of the transaction it commits, so no context hears it. A view
-showing a "Not yet synced" badge from `isPending` keeps showing it after the server accepts the value, until something
-else about the value changes, such as the server's next fetch bringing the record back. Verified with `TestServer` in
-a probe: after a sync, `isPending` read `false` but its observer was never told. Tested for reads by
-`TagTests.aValueIsPendingFromItsFirstChangeUntilTheServerAcceptsIt`, and for change only by
-`TagTests.aContextHearsAValueBecomePending`. `SessionTests.aBatchIsObservedOnceAndARebaseNotAtAll` fixes the current
-behavior.\
-**Grade: C.** The documentation of `isPending` promises the view refreshes as the value syncs. Name rebased ids in the
-transaction, marked so a context only notifies `.value(id)` for them without reading or rebasing drafts, or deliver
-them in a separate list on `Transaction`, so a server's own observer can still skip them.
+a send by moving the base and the tag, puts the id in the transaction's `confirmed` rather than its `ids`, since the
+value itself is unchanged. A context notifies `.value(id)` for each without reading the value or touching its draft,
+so a "Not yet synced" badge clears the moment the server accepts the value. A server's own observer still skips them
+by `author`. Tested by `TagTests.aValueIsPendingFromItsFirstChangeUntilTheServerAcceptsIt`,
+`TagTests.aContextHearsAValueBecomePending`, `TagTests.aContextHearsTheServerAcceptAValue` and
+`SessionTests.aBatchIsObservedOnceAndARebaseAsConfirmed`.\
+**Grade: A.**
 
 **Counting a value's references.** `context.fetchCount(note.tags)` counts the references without reading or decoding
 any target, so it can count a target the type cannot read, or a reference whose target is missing, which
@@ -637,14 +634,13 @@ tags then change apart, and renaming one leaves the other. Verified with a probe
 **Grade: B.** In a debug build, warn when relating copies a target into the holder's zone while another zone holds its
 id, and say in `Models.md` that relating values copies the target into the holder's zone.
 
-**Removing a value a list never held, from a `.deleteOrphans` property.** `Batch.remove(tag, from: note.tags)` removes
-the reference whether or not it exists, then adds its ends to the values released, and once the transaction's changes
-are written, each released target that nothing holds is deleted. A tag the note never held, and that nothing else
-holds yet, such as one just created, is deleted. `context.remove` of the same tag writes no draft, since there is no
-reference to remove, so the tag stays. Verified with a probe on Linux. Tested for a held tag by
+**Removing a value a list never held, from a `.deleteOrphans` property.** `Batch.remove(tag, from: note.tags)` asks
+`connection.holds` whether the reference is saved, removes it, and adds its ends to the values released only when it
+was. A tag the note never held, and that nothing else holds yet, such as one just created, stays, as it does after
+`context.remove`. A reference added earlier in the same transaction counts as held, so removing it lets go of the
+target. Tested by `ReferencesTests.aBatchRemoveOfAReferenceNeverHeldKeepsItsTarget` and
 `ReferencesTests.aBatchRemoveDeletesOrphansAtTheEndOfItsTransaction`.\
-**Grade: C.** Release a reference's ends only when the reference was saved before the removal, which
-`connection.holds` already answers, so the batch matches the context.
+**Grade: A.**
 
 **Removing a reference from a `.deleteOrphans` property.** Both ends are checked once every change is written, so a
 value moved within one save, removed from one holder and added to another, stays, and one nothing holds goes. Tested
@@ -777,12 +773,11 @@ the type as it opens. Tested by `AssetStorageTests.anAssetBelowTheTopLevelThrows
 **Grade: A.**
 
 **Two processes and the asset sweep.** `removeUnusedAssets()` runs as a database opens. It reads the names committed
-rows hold and deletes every other file, hidden partial copies included. It holds only its own process's lock, and in
-write-ahead logging its read never waits for a writer. An app extension that has copied a file and not yet committed
-the value naming it loses the file when the app opens in that moment, and its value then names a missing file. Found
-in the code. Untested.\
-**Grade: C.** Rare, since it needs a shared container and two processes, but it loses a file for good. Leave alone any
-file changed in the last few minutes, or take SQLite's write lock with `BEGIN IMMEDIATE` around the sweep.
+rows hold and deletes every other file, hidden partial copies included. A save copies its files in while it holds
+SQLite's write lock, so the sweep takes that lock too, with `BEGIN IMMEDIATE`, and waits for an app extension that has
+copied a file and not yet committed the value naming it. It then reads the committed name and keeps the file. Tested
+by `AssetStorageTests.theSweepWaitsForAnotherConnectionsSave`.\
+**Grade: A.**
 
 **Merging values with assets.** Assets merge by their files: the side that changed one keeps it, two different changes
 conflict as any key does, and a `Mergeable` asset merges the bytes of all three files. Tested by
@@ -1152,13 +1147,11 @@ seed. Write-ahead logging would let a second connection read during the write. F
 and say in `Context.md` that a long import is better split into transactions of a few thousand values.
 
 **Another connection writing.** An app extension, a second `Database` on the same file, or any other SQLite connection
-that holds the write lock makes this database's next write fail at once with `table(code: 5, "database is locked")`,
-since the connection sets no busy timeout. A context query with drafts fails the same way, since its `SAVEPOINT`
-writes, so a list with an unsaved edit goes blank with an error. A plain read still works. A failed context save keeps
-its drafts, but a `@DataStorage` write is lost, and an autosave waits for the next trigger. Verified with two probes
-on Linux. Untested in the suite.\
-**Grade: C.** Call `sqlite3_busy_timeout(handle, 5_000)` in `Connection.init`, one line, so SQLite waits for the other
-writer instead of failing.
+that holds the write lock makes this database's next write wait, since `Connection.init` sets a busy timeout of five
+seconds. A context query with drafts, whose `SAVEPOINT` writes, waits the same way, and a plain read never waits. Only
+a lock held longer than five seconds fails a write with `table(code: 5, "database is locked")`, which a context save
+survives with its drafts. Tested by `ConnectionTests.aWriteWaitsForAnotherConnectionsLock`.\
+**Grade: A.** A wait on the main actor is as long as the other writer's transaction, which an extension keeps short.
 
 **An app extension writing to the same file.** Observers live in one process, so the app never hears an extension's
 commits. Its contexts and views show the old values until something else makes them read again. Found in the code.\
@@ -1195,22 +1188,6 @@ context's drafts staying. An asset that cannot be copied is kept as given. Untes
 ## Recommendations by priority
 
 Each recommendation names the scenario it comes from. The order within a grade puts first what most apps meet.
-
-### C
-
-**No busy timeout.** Another connection's write lock fails this database's writes, and its context queries with
-drafts, at once. Set `sqlite3_busy_timeout` in `Connection.init`. From [Concurrency, processes and
-files](#concurrency-processes-and-files).
-
-**A batch removal of a reference never held deletes the target.** Under `.deleteOrphans`, `Batch.remove` releases the
-ends whether or not the reference existed. Release them only when it was saved. From [References](#references).
-
-**`isPending` and `tag(of:)` miss the server's confirmation.** A rebase is left out of its transaction, so a sync
-badge never clears. Name rebased ids for contexts to notify without reading. From [Editing through a
-context](#editing-through-a-context).
-
-**The asset sweep of one process deletes another's file.** Skip recently changed files, or sweep under SQLite's write
-lock. From [Assets](#assets).
 
 ### B
 

@@ -30,6 +30,9 @@ struct Connection: ~Copyable {
             sqlite3_close_v2(handle)
             throw error
         }
+        // Another connection's write lock, such as an app extension's, makes SQLite wait up to five seconds for it to
+        // end rather than fail this connection's write, or a context query that writes its drafts, at once.
+        sqlite3_busy_timeout(handle, 5_000)
         self.handle = handle
         statements = .allocate(capacity: 1)
         statements.initialize(to: [:])

@@ -111,6 +111,31 @@ struct TagTests {
         #expect(changed.withLock { $0 }, "An edit.")
     }
 
+    @Test func aContextHearsTheServerAcceptAValue() async throws {
+        let context = Database<VersionedServer>.Context(database)
+        context.insert(Note(id: "1", title: "B"))
+        try context.save()
+        let sent: Snapshot = try #require(try session.pending().first)
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = try? context.isPending(note)
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        let confirmed = Mutex<Set<Snapshot.ID>>([])
+        let observer = database.observe { transaction in
+            if transaction.ids.isEmpty { confirmed.withLock { $0.formUnion(transaction.confirmed) } }
+        }
+        try session.transaction { $0.rebase(snapshot: Snapshot(id: sent.id, json: sent.json, tag: first)) }
+        database.waitForObservers()
+        for _ in 0..<10_000 where !changed.withLock({ $0 }) { await Task.yield() }
+        let didChange: Bool = changed.withLock { $0 }
+        #expect(didChange, "A sync badge clears.")
+        #expect(confirmed.withLock { $0 } == [sent.id], "Heard as confirmed, the value unchanged.")
+        #expect(try !context.isPending(note))
+        _ = observer
+    }
+
     @Test func aValueOfAServerThatNeverSyncsIsAlwaysPending() throws {
         let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
         context.insert(note)

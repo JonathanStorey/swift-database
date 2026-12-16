@@ -34,18 +34,22 @@ extension Database {
 
     /// Deletes each asset file that no stored value or base names, and any copy left unfinished.
     ///
-    /// It holds the connection, so no save is between copying a file and committing the value that names it.
+    /// A save copies its files in while it holds SQLite's write lock, so the sweep takes that lock too: no save, in
+    /// this process or another on the same file such as an app extension, is between copying a file and committing
+    /// the value that names it while the folder is read.
     func removeUnusedAssets() throws(Error) {
         try connection.withLock { (connection) throws(Error) in
-            guard let names = try? FileManager.default.contentsOfDirectory(atPath: assets.path(percentEncoded: false)) else { return }
-            var used: Set<String> = []
-            for columns in try connection.execute(#"SELECT value, base FROM "values" WHERE value LIKE '%.asset%' OR base LIKE '%.asset%'"#) {
-                for case let text as String in columns {
-                    used.formUnion(text.split(separator: "\"").map(String.init).filter(\.isAssetName))
+            try connection.transaction { (connection) throws(Error) in
+                guard let names = try? FileManager.default.contentsOfDirectory(atPath: assets.path(percentEncoded: false)) else { return }
+                var used: Set<String> = []
+                for columns in try connection.execute(#"SELECT value, base FROM "values" WHERE value LIKE '%.asset%' OR base LIKE '%.asset%'"#) {
+                    for case let text as String in columns {
+                        used.formUnion(text.split(separator: "\"").map(String.init).filter(\.isAssetName))
+                    }
                 }
-            }
-            for name in names where !used.contains(name) && (name.isAssetName || name.hasPrefix(".")) {
-                try? FileManager.default.removeItem(at: assets.appending(path: name))
+                for name in names where !used.contains(name) && (name.isAssetName || name.hasPrefix(".")) {
+                    try? FileManager.default.removeItem(at: assets.appending(path: name))
+                }
             }
         }
     }

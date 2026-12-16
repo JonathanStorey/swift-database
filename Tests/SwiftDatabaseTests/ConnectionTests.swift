@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 @testable import SwiftDatabase
 import Testing
 
@@ -23,6 +24,27 @@ struct ConnectionTests {
         try connection.execute("DROP TABLE t")
         try connection.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
         #expect(try connection.execute("SELECT id FROM t").isEmpty, "A kept statement reads the table made again.")
+    }
+
+    @Test func aWriteWaitsForAnotherConnectionsLock() throws {
+        let path: String = URL.temporaryDirectory.appending(path: UUID().uuidString + ".sqlite").path(percentEncoded: false)
+        let other = try Connection(path: path)
+        try other.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+        try other.execute("BEGIN IMMEDIATE")
+        try other.execute("INSERT INTO t (id) VALUES (1)")
+        let written = DispatchSemaphore(value: 0)
+        let succeeded = Mutex(false)
+        Thread.detachNewThread {
+            if let connection = try? Connection(path: path), (try? connection.execute("INSERT INTO t (id) VALUES (2)")) != nil {
+                succeeded.withLock { $0 = true }
+            }
+            written.signal()
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+        try other.execute("COMMIT")
+        written.wait()
+        #expect(succeeded.withLock { $0 }, "Waited for the lock rather than failing with SQLITE_BUSY.")
+        #expect(try other.execute("SELECT count(*) FROM t").first?.first as? String == "2")
     }
 
     @Test func manyDifferentStatementsStillRun() throws {

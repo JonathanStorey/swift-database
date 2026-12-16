@@ -339,8 +339,11 @@ extension Database {
                     let found = try Self.reference(from: source.id, at: name, to: target.id, following: relationships)
                     let referenceID = Snapshot.ID(Relationship.Reference.self, id: found.reference.id, zone: source.id.zone)
                     guard isAdded else {
+                        // Only a reference saved before lets go of its ends, so removing one never held, as a context
+                        // does, leaves a `.deleteOrphans` target nothing holds yet, such as one just created.
+                        let wasHeld: Bool = try connection.holds(referenceID.key)
                         try remove(referenceID, in: connection, changing: &ids)
-                        released.append((found.reference, source.id.zone))
+                        if wasHeld { released.append((found.reference, source.id.zone)) }
                         continue
                     }
                     for value in [source, target] {
