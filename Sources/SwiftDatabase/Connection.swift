@@ -216,11 +216,18 @@ extension Connection {
             SELECT zone, owner, type, id, value, base, tag, error, modified FROM "values"
             UNION ALL
             SELECT zone, owner, 'Reference', id,
-                CASE WHEN timestamp IS NULL THEN NULL ELSE \#(Self.referenceJSON(timestamp: "timestamp")) END,
-                CASE WHEN base IS NULL OR base = 'null' THEN base ELSE \#(Self.referenceJSON(timestamp: "base ->> '$'")) END,
-                tag, error, modified
+                \#(Self.referenceValue), \#(Self.referenceBase), tag, error, modified
             FROM "references"
             """#)
+    }
+
+    /// The SQL building a reference's `value`, its JSON, or `NULL` when it is removed.
+    static var referenceValue: String { "CASE WHEN timestamp IS NULL THEN NULL ELSE \(referenceJSON(timestamp: "timestamp")) END" }
+
+    /// The SQL building a reference's `base`, the JSON the server last held, `'null'` for one it never held, or `NULL`
+    /// when it is not pending.
+    static var referenceBase: String {
+        "CASE WHEN base IS NULL OR base = 'null' THEN base ELSE \(referenceJSON(timestamp: "base ->> '$'")) END"
     }
 
     /// The SQL building a row of `references` as `Relationship.Reference` encodes it, keys sorted, with the timestamp
@@ -371,9 +378,13 @@ struct Stored {
 /// and everything else in `values`.
 extension Connection {
     func stored(_ key: Key) throws(DatabaseError) -> Stored? {
-        // A value is read from its own table, without the view's work of building each reference's JSON.
-        let table: String = key.type == Relationship.Reference.typeName ? "snapshots" : #""values""#
-        return try execute(#"SELECT value, base, modified FROM \#(table) WHERE zone = ? AND owner = ? AND type = ? AND id = ?"#, [key.zone, key.owner, key.type, key.id])
+        // Each from its own table by its primary key: a value as stored, and a reference with its JSON built as the
+        // `snapshots` view builds it, which read through the view took a hundred times longer, as many deletions at
+        // once showed.
+        let sql: String = key.type == Relationship.Reference.typeName
+            ? #"SELECT \#(Self.referenceValue), \#(Self.referenceBase), modified FROM "references" WHERE zone = ? AND owner = ? AND ? = 'Reference' AND id = ?"#
+            : #"SELECT value, base, modified FROM "values" WHERE zone = ? AND owner = ? AND type = ? AND id = ?"#
+        return try execute(sql, [key.zone, key.owner, key.type, key.id])
             .first.map { Stored(value: $0[0] as? String, base: $0[1] as? String, modified: Date(stored: $0[2])) }
     }
 

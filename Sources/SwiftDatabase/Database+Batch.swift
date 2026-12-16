@@ -327,9 +327,25 @@ extension Database {
             // Each reference removed without deleting a value, with its zone, whose `.deleteOrphans` ends are checked once
             // every change is written.
             var released: [(reference: Relationship.Reference, zone: Zone)] = []
+            let deletesOrphans: Bool = relationships.values.contains { $0.deleteRule == .deleteOrphans }
             // Each reference added by ids alone, with its ends, whose values must be saved by the end of the transaction.
             var byIDs: [(reference: Snapshot.ID, ends: [Snapshot.ID])] = []
-            for change in changes {
+            var index: Int = 0
+            while index < changes.count {
+                // A run of a context's saved deletions, such as a cascade's thousands, is removed together.
+                var end: Int = index
+                var removals: [(id: Snapshot.ID, base: JSONRepresentation?)] = []
+                while end < changes.count, case .editing(let row, let base) = changes[end], row.json == nil {
+                    removals.append((row.id, base))
+                    end += 1
+                }
+                if !removals.isEmpty {
+                    released += try remove(removals, in: connection, changing: &ids, releasing: deletesOrphans)
+                    index = end
+                    continue
+                }
+                let change: Batch.Change = changes[index]
+                index += 1
                 switch change {
                 case .row(let row):
                     // A value of a type that is not registered has no schema to be saved by, whether stored under a key
@@ -385,11 +401,7 @@ extension Database {
                     if let json {
                         if try store(Snapshot(id: row.id, json: json, tag: nil), json: json, in: connection) { ids.insert(row.id) }
                     } else {
-                        try remove(row.id, in: connection, changing: &ids)
-                        // A context's removed reference, saved.
-                        if row.id.type == Relationship.Reference.typeName, let reference = try? base?.decode(Relationship.Reference.self) {
-                            released.append((reference, row.id.zone))
-                        }
+                        released += try remove([(row.id, base)], in: connection, changing: &ids, releasing: deletesOrphans)
                     }
                 case .zone(let zone):
                     let (condition, arguments) = Self.condition(for: zone)
@@ -691,12 +703,60 @@ extension Database {
         }
     }
 
+    /// Removes each of `removals`, a context's saved deletions of values and references, as `remove(_:in:changing:)`
+    /// removes one, and returns each reference removed, with its zone, when `releasing`, for `.deleteOrphans`.
+    ///
+    /// Those never synced, every one on `Local`, are deleted outright in one statement for each table, which a save
+    /// of thousands of deletions spends most of its time on otherwise. Each other one, synced or not stored, is removed
+    /// in turn, a reference known by the `base` its context drafted.
+    private func remove(
+        _ removals: [(id: Snapshot.ID, base: JSONRepresentation?)], in connection: borrowing Connection, changing ids: inout Set<Snapshot.ID>,
+        releasing: Bool
+    ) throws(Error) -> [(reference: Relationship.Reference, zone: Zone)] {
+        var released: [(reference: Relationship.Reference, zone: Zone)] = []
+        var removed: Set<Snapshot.ID> = []
+        let (references, values) = (removals.filter { $0.id.type == Relationship.Reference.typeName }, removals.filter { $0.id.type != Relationship.Reference.typeName })
+        if !values.isEmpty {
+            let list: String = JSONRepresentation.array(values.map { .array([.string($0.id.key.zone), .string($0.id.key.owner), .string($0.id.type), .string($0.id.id)]) }).text
+            for columns in try connection.execute(#"""
+                DELETE FROM "values" WHERE base = 'null' AND value IS NOT NULL
+                AND (zone, owner, type, id) IN (SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3 FROM json_each(?))
+                RETURNING zone, owner, type, id
+                """#, [list]) {
+                if let id = Snapshot.ID(columns: columns) { removed.insert(id) }
+            }
+        }
+        if !references.isEmpty {
+            let list: String = JSONRepresentation.array(references.map { .array([.string($0.id.key.zone), .string($0.id.key.owner), .string($0.id.id)]) }).text
+            for columns in try connection.execute(#"""
+                DELETE FROM "references" WHERE base = 'null' AND timestamp IS NOT NULL
+                AND (zone, owner, id) IN (SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?))
+                RETURNING zone, owner, 'Reference', id, source_type, source_path, source_id, target_type, target_path, target_id, timestamp
+                """#, [list]) {
+                guard let id = Snapshot.ID(columns: columns) else { continue }
+                removed.insert(id)
+                if releasing, let reference = Relationship.Reference(columns: Array(columns.dropFirst(4))) { released.append((reference, id.zone)) }
+            }
+        }
+        ids.formUnion(removed)
+        for (id, base) in removals where !removed.contains(id) {
+            try remove(id, in: connection, changing: &ids)
+            if releasing, id.type == Relationship.Reference.typeName, let reference = try? base?.decode(Relationship.Reference.self) {
+                released.append((reference, id.zone))
+            }
+        }
+        return released
+    }
+
     /// Removes the app value `id`, outright when it never synced, otherwise as a removal to send, and names it in `ids`
     /// when there was one to remove.
     private func remove(_ id: Snapshot.ID, in connection: borrowing Connection, changing ids: inout Set<Snapshot.ID>) throws(Error) {
         let key: Key = id.key
         guard let stored = try connection.stored(key), stored.value != nil else { return }
         ids.insert(id)
+        // Never synced, so no server holds it and nothing is read: the most common removal, a value or reference made
+        // on this device, as every one on `Local` is.
+        if stored.base == "null" { return try connection.delete(key) }
         guard let current = stored.current else {
             log("unreadable value removed locally only", for: id)
             return try connection.delete(key)
