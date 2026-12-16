@@ -49,7 +49,7 @@ public protocol SyncableServer: Sendable {
     func schema(for type: any Codable.Type) throws -> Schema
 
     /// The entities the server keeps for `snapshots`, exactly as it will keep them, such as one `CKRecord` for each
-    /// value, with each reference snapshot folded into its holder's record or kept as a record of its own.
+    /// value, with each reference snapshot folded into its source's record or kept as a record of its own.
     ///
     /// `schemas` are `session.schemas`. Every snapshot holds JSON: a removal needs only its id, so it never becomes an
     /// entity. Where the server keeps less than a snapshot holds, such as dates to the millisecond, the entity keeps

@@ -446,13 +446,13 @@ extension Database {
         /// - Throws: `.schema` when `address` names no `@Reference` or `@References` property.
         private func targets<T: Identifiable>(at address: Relationship.Address, of type: T.Type) throws(Error) -> (ids: [T.ID], zone: Zone, dependencies: [Dependency])
         where T.ID: Codable & Sendable {
-            let holder: Snapshot.ID = try id(of: address)
+            let sourceID: Snapshot.ID = try id(of: address)
             // Set by `id(of:)`, which checks it.
             let source: Relationship.Reference.Path = address.source!
-            let ids: [T.ID] = address.ids(of: T.self, in: try references(of: [holder]))
-            let dependencies: [Dependency] = [.references(source, holder.zone), .values(Relationship.Reference.typeName, holder.zone)]
+            let ids: [T.ID] = address.ids(of: T.self, in: try references(of: [sourceID]))
+            let dependencies: [Dependency] = [.references(source, sourceID.zone), .values(Relationship.Reference.typeName, sourceID.zone)]
             let isMany: Bool = database.relationships[source.name]?.isMany ?? true
-            return (isMany ? ids : Array(ids.suffix(1)), holder.zone, dependencies)
+            return (isMany ? ids : Array(ids.suffix(1)), sourceID.zone, dependencies)
         }
 
         /// How many values the `@References` property read by `values` points at, as this context has them now, drafts
@@ -486,21 +486,21 @@ extension Database {
         /// whose, as `Relationship.Address.reported(by:)` describes.
         ///
         /// A side holding one value holds only the new one, so adding a note to a folder takes it out of its old
-        /// folder. A reference already there keeps its place, so order never shuffles. A holder or target this context
+        /// folder. A reference already there keeps its place, so order never shuffles. A source or target this context
         /// has no value for, being new or deleted here or elsewhere, is inserted as given, so a new folder and a new
         /// note are related in one call, and a reference brings back a value that was deleted.
         ///
-        /// The reference is written in the zone the holder was fetched from, since references never cross zones, or for
+        /// The reference is written in the zone the source was fetched from, since references never cross zones, or for
         /// a value made in code, the zone this context inserted it in, else `Zone.default`.
         ///
         /// - Throws: `DatabaseError.schema` when `values` reads no `@References` property, as a plain array does, or
-        ///   the property relates a value to itself, and `.invalidValue` when the holder or `target` cannot be encoded.
+        ///   the property relates a value to itself, and `.invalidValue` when the source or `target` cannot be encoded.
         public func insert<Target: Codable & Identifiable>(_ target: Target, into values: @autoclosure () throws(DatabaseError) -> [Target]) throws(Error)
         where Target.ID: Codable & Sendable {
             try insert(target, into: try Relationship.Address.reported(by: values))
         }
 
-        /// Removes `target` from the `@References` property `values` reads, in the zone its holder was fetched from.
+        /// Removes `target` from the `@References` property `values` reads, in the zone its source was fetched from.
         /// Both values stay, unless the property is `.deleteOrphans` and nothing holds `target` when the context saves.
         ///
         /// ```swift
@@ -734,10 +734,10 @@ extension Database {
                 sourceIsHere = try database.json(of: [sourceID])[sourceID] != nil
             }
             // Each is encoded before anything changes, so a value JSON cannot hold throws, drafting nothing.
-            let holder: JSONRepresentation? = sourceIsHere ? nil : try Snapshot(holderAt: address, zone: zone).json.flatMap(JSONRepresentation.init(data:))
+            let sourceValue: JSONRepresentation? = sourceIsHere ? nil : try Snapshot(sourceAt: address, zone: zone).json.flatMap(JSONRepresentation.init(data:))
             let isTargetHere: Bool = try fetch(Target.self, at: Snapshot.ID(Target.self, id: target.id, zone: zone)) != nil
             if !isTargetHere { _ = try Snapshot(target, zone: zone) }
-            if let holder { write(holder, to: sourceID) }
+            if let sourceValue { write(sourceValue, to: sourceID) }
             if !isTargetHere { insert(target, in: zone) }
             // Added already, so it keeps its timestamp and its place.
             guard try !self.references(of: [sourceID]).contains(where: { $0.id == found.reference.id }) else { return }

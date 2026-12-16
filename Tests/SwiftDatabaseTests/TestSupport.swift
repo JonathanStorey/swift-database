@@ -101,7 +101,7 @@ extension DatabaseError {
     var serverError: (any Error)? { if case .server(let error) = self { error } else { nil } }
 }
 
-// Reads a relationship by its holder's id alone, so a test can check what was saved without building the holder. The
+// Reads a relationship by its source's id alone, so a test can check what was saved without building the source. The
 // app reads through the property itself, as `context.fetch(note.tags)`.
 extension KeyPath where Root: Decodable {
     /// The address of the property this key path reads in the value of `Root` with `id` in `zone`.
@@ -112,29 +112,29 @@ extension KeyPath where Root: Decodable {
 }
 
 extension Database {
-    func fetch<Holder: Decodable & Identifiable, T: Codable & Identifiable>(
-        _ keyPath: KeyPath<Holder, [T]>, of holderID: Holder.ID, in zone: Zone = .default
-    ) throws(DatabaseError) -> [T] where Holder.ID: Encodable, T.ID: Codable & Sendable {
-        try fetch(T.self, at: try keyPath.address(of: holderID, in: zone))
+    func fetch<Source: Decodable & Identifiable, T: Codable & Identifiable>(
+        _ keyPath: KeyPath<Source, [T]>, of sourceID: Source.ID, in zone: Zone = .default
+    ) throws(DatabaseError) -> [T] where Source.ID: Encodable, T.ID: Codable & Sendable {
+        try fetch(T.self, at: try keyPath.address(of: sourceID, in: zone))
     }
 
-    func fetch<Holder: Decodable & Identifiable, T: Codable & Identifiable>(
-        _ keyPath: KeyPath<Holder, T?>, of holderID: Holder.ID, in zone: Zone = .default
-    ) throws(DatabaseError) -> T? where Holder.ID: Encodable, T.ID: Codable & Sendable {
-        try fetch(T.self, at: try keyPath.address(of: holderID, in: zone)).first
+    func fetch<Source: Decodable & Identifiable, T: Codable & Identifiable>(
+        _ keyPath: KeyPath<Source, T?>, of sourceID: Source.ID, in zone: Zone = .default
+    ) throws(DatabaseError) -> T? where Source.ID: Encodable, T.ID: Codable & Sendable {
+        try fetch(T.self, at: try keyPath.address(of: sourceID, in: zone)).first
     }
 }
 
 extension Database.Context {
-    func fetch<Holder: Decodable & Identifiable, T: Codable & Identifiable>(
-        _ keyPath: KeyPath<Holder, [T]>, of holderID: Holder.ID, in zone: Zone = .default
-    ) throws(DatabaseError) -> [T] where Holder.ID: Encodable, T.ID: Codable & Sendable {
-        observing(try read(try keyPath.address(of: holderID, in: zone), of: T.self))
+    func fetch<Source: Decodable & Identifiable, T: Codable & Identifiable>(
+        _ keyPath: KeyPath<Source, [T]>, of sourceID: Source.ID, in zone: Zone = .default
+    ) throws(DatabaseError) -> [T] where Source.ID: Encodable, T.ID: Codable & Sendable {
+        observing(try read(try keyPath.address(of: sourceID, in: zone), of: T.self))
     }
 
-    func fetch<Holder: Decodable & Identifiable, T: Codable & Identifiable>(
-        _ keyPath: KeyPath<Holder, T?>, of holderID: Holder.ID, in zone: Zone = .default
-    ) throws(DatabaseError) -> T? where Holder.ID: Encodable, T.ID: Codable & Sendable {
-        observing(try read(try keyPath.address(of: holderID, in: zone), of: T.self)).first
+    func fetch<Source: Decodable & Identifiable, T: Codable & Identifiable>(
+        _ keyPath: KeyPath<Source, T?>, of sourceID: Source.ID, in zone: Zone = .default
+    ) throws(DatabaseError) -> T? where Source.ID: Encodable, T.ID: Codable & Sendable {
+        observing(try read(try keyPath.address(of: sourceID, in: zone), of: T.self)).first
     }
 }

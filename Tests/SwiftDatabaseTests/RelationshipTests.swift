@@ -188,7 +188,7 @@ struct RelationshipTests {
     }
 
     struct Outer: Codable, Identifiable {
-        // Identifiable, as every holder of a reference is, yet below the top level, where none can be.
+        // Identifiable, as every source of a reference is, yet below the top level, where none can be.
         struct Inner: Codable, Identifiable {
             var id: Int
             @Reference var photo: Photo?
@@ -281,7 +281,7 @@ struct RelationshipTests {
     @Test func deleteOrphansFitsAnyReference() throws {
         #expect(try pairs([Label.self, Memo.self])["Label.memos"] == "Memo labels manyToMany deleteOrphans")
         #expect(try pairs([Playlist.self, Song.self])["Playlist.songs"] == "Song nil toMany deleteOrphans", "Even a one-sided reference.")
-        #expect(try pairs([Record.self, Disc.self])["Record.disc"] == "Disc records oneToMany deleteOrphans", "Even a holder of one.")
+        #expect(try pairs([Record.self, Disc.self])["Record.disc"] == "Disc records oneToMany deleteOrphans", "Even a source of one.")
     }
 
     @Test func aSourceThatDoesNotAnswerFailsThePairing() {

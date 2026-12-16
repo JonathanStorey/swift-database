@@ -28,17 +28,17 @@ struct ReferenceTests {
         init(id: String) { self.id = id }
     }
 
-    let holder = Relationship.Reference.Path(type: "Note", path: "tags", id: .string("n1"))
+    let source = Relationship.Reference.Path(type: "Note", path: "tags", id: .string("n1"))
 
-    /// A reference from the holder to the tag `id`, added at `timestamp`, to the tag's property `path`.
+    /// A reference from the source to the tag `id`, added at `timestamp`, to the tag's property `path`.
     func tag(_ id: Int, at timestamp: Timestamp = Timestamp(), path: String? = "notes") -> Relationship.Reference {
         let target = Relationship.Reference.Path(type: "Tag", path: path, id: .number(String(id)))
-        return Relationship.Reference(source: holder, target: target, timestamp: timestamp)
+        return Relationship.Reference(source: source, target: target, timestamp: timestamp)
     }
 
-    /// The tags `references` hold for the holder, as a context reads them.
+    /// The tags `references` hold for the source, as a context reads them.
     func tags(_ references: [Relationship.Reference]) -> [Int] {
-        Relationship.Address(source: holder).ids(of: Tag.self, in: references)
+        Relationship.Address(source: source).ids(of: Tag.self, in: references)
     }
 
     /// The timestamp `second` seconds past 1970.
@@ -47,9 +47,9 @@ struct ReferenceTests {
     }
 
     @Test func anAddressIsEqualByItsPlaceAlone() {
-        #expect(Relationship.Address(source: holder) == Relationship.Address(source: holder))
-        #expect(Relationship.Address(source: holder) != Relationship.Address(source: holder, zone: "Work"))
-        #expect(Relationship.Address() != Relationship.Address(source: holder))
+        #expect(Relationship.Address(source: source) == Relationship.Address(source: source))
+        #expect(Relationship.Address(source: source) != Relationship.Address(source: source, zone: "Work"))
+        #expect(Relationship.Address() != Relationship.Address(source: source))
     }
 
     @Test func aReferenceReadsTheOtherEndFromEitherSide() throws {
@@ -69,10 +69,10 @@ struct ReferenceTests {
     }
 
     @Test func aReferenceThatCannotBeReadIsLeftOut() {
-        let reference = Relationship.Reference(source: holder, target: Relationship.Reference.Path(type: "Tag", path: "notes", id: .string("not a number")))
+        let reference = Relationship.Reference(source: source, target: Relationship.Reference.Path(type: "Tag", path: "notes", id: .string("not a number")))
         #expect(tags([reference, tag(7)]) == [7], "The target's id is not a Tag.ID.")
         let stranger = Relationship.Reference.Path(type: "Note", path: "tags", id: .string("n9"))
-        #expect(Relationship.Address(source: stranger).ids(of: Tag.self, in: [tag(7)]).isEmpty, "The holder is at neither end.")
+        #expect(Relationship.Address(source: stranger).ids(of: Tag.self, in: [tag(7)]).isEmpty, "The source is at neither end.")
     }
 
     @Test func referencesSortInTheOrderTheyWereAdded() throws {

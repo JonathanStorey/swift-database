@@ -32,9 +32,9 @@ struct ShelfBooks: View {
 
 | Form | Meaning |
 | --- | --- |
-| `@References var books: [Book]` | One-sided, or answered by a `from:` on `Book`. Deleting the holder deletes only the references. |
-| `@References(deleteRule: .cascade)` | Deleting the holder deletes the books too. Needs an answer on `Book` that holds one. |
-| `@References(deleteRule: .deleteOrphans)` | Deleting the holder, or removing a book, deletes each book nothing else refers to. |
+| `@References var books: [Book]` | One-sided, or answered by a `from:` on `Book`. Deleting the source deletes only the references. |
+| `@References(deleteRule: .cascade)` | Deleting the source deletes the books too. Needs an answer on `Book` that holds one. |
+| `@References(deleteRule: .deleteOrphans)` | Deleting the source, or removing a book, deletes each book nothing else refers to. |
 | `@References(from: \Book.authors)` | This property is the other side of `Book.authors`. `\Author.self` makes a property its own other side. |
 
 The property is a single `var` of type `[Target]` with no initial value. Any other shape, such as `References<Book>`
@@ -74,16 +74,16 @@ empty array it returns. So `shelf.books` is type checked, autocompletes, and nam
 | `batch.insert(id: "b1", into: "s1", at: \Shelf.books)`, `batch.remove(id:from:at:)` | Adds or removes a reference by ids alone, inserting no value, for an import or a seed. |
 
 Each throws `DatabaseError.schema` when the closure reads no such property, as a plain array or a copy of one does,
-when it reads past one, as `shelf.books.first` does, or when it reads two. A holder written inside the closure,
+when it reads past one, as `shelf.books.first` does, or when it reads two. A source written inside the closure,
 `context.fetch(context.fetch(book.shelf)!.books)`, is read there, and what it throws is passed on.
 
 ### Removing and the delete rule
 
-The delete rule says what happens to a target when its holder lets go of it. Deleting the holder lets go of every
+The delete rule says what happens to a target when its source lets go of it. Deleting the source lets go of every
 target, as the table above says. Removing a reference lets go of one, and only `.deleteOrphans` acts on it: when the
 context saves, or the batch's transaction ends, each target a `.deleteOrphans` property let go of is deleted, by its
 own rules, if nothing holds it then. Checking at the save, not at the call, is what makes a move safe: a book removed
-from one shelf and added to another within one save is never an orphan. `.cascade` acts only on deleting the holder,
+from one shelf and added to another within one save is never an orphan. `.cascade` acts only on deleting the source,
 since every move would otherwise delete the value partway through, as JPA keeps `orphanRemoval` apart from cascade.
 `.nullify` keeps both values.
 
@@ -149,7 +149,7 @@ var books: [Book] { get { _books.wrappedValue } }
 private var _books = References<Book>()
 private var _relationship_books = _RelationshipStorage<_Relationship_books>()
 private enum _Relationship_books: _RelationshipDescription {
-    typealias Holder = Shelf
+    typealias Source = Shelf
     typealias Target = Book
     static var name: String { "books" }
     static var isMany: Bool { true }
@@ -168,7 +168,7 @@ The same code is written in a model and in a view. `$books` is as visible as the
   `DynamicProperty`. In a model it stays empty.
 - `_relationship_books: _RelationshipStorage<_Relationship_books>` is the marker. Its type carries the description, so the database learns the rule and the inverse from the type before any value exists,
   which it needs to build the schema and to cascade a delete that arrives from sync at launch. Decoding gives it the
-  holder's id and zone from the decoder's `userInfo`, and no references.
+  source's id and zone from the decoder's `userInfo`, and no references.
 
 Both are left out of the JSON by `KeyedEncodingContainer`/`KeyedDecodingContainer` overloads that write and read
 nothing. The marker is read as optional first, so recording a schema sees its annotations. The schema records it as
@@ -180,13 +180,13 @@ key.
 No fetch reads references, and no value hears of a reference added or removed, since no value holds any. A query
 follows references only when its predicate tests one.
 
-### `$books` chooses by the holder's type
+### `$books` chooses by the source's type
 
 `References.held(by:from:)` has two overloads, and the compiler picks one where the macro's code is compiled:
 
-- `Holder: Encodable & Identifiable & Sendable` (a model) builds relationships from the marker's address, held by the
+- `Source: Encodable & Identifiable & Sendable` (a model) builds relationships from the marker's address, held by the
   model itself, with the description's `deleteRule` and `source`.
-- `Holder: View` returns `_books` as the view was handed it.
+- `Source: View` returns `_books` as the view was handed it.
 
 No type is both, and a type that were would be ambiguous at compile time rather than wrong at run time.
 
@@ -212,7 +212,7 @@ The getter the macro writes, `get { $books.wrappedValue }`, reports `$books`'s a
 type the read returns. A `\Book.authors` key path cannot be found in the JSON, which never holds the property, so
 `relationshipEnd()` reads it the same way on Versioning's placeholder value and keeps the answer per key path. The
 id-only reads and writes combine that with the id to make a `Relationship.Reference.Path`, the address each end of a
-reference row has: one indexed read of the holder's references, then its targets.
+reference row has: one indexed read of the source's references, then its targets.
 
 In a predicate, `$0.authors` is found by `relationshipEnd()` too: a key path whose value is an array or optional of
 `Identifiable` values is read on the placeholder, and a stored one reports nothing, so it is read as stored. The type
@@ -224,7 +224,7 @@ and name it gives are checked against the pairings: `isEmpty`, `count`, `contain
 `shelf`, joined to the shelf's row, `NULL` when there is none, as optional chaining gives `nil`.
 
 Any other test on the values, `$0.tags.contains { … }`, reads their rows. The values meeting the test are
-selected from their own rows first, `SELECT t0.id FROM "values" AS t0 WHERE t0.type = 'Tag' AND …`, then the holders
+selected from their own rows first, `SELECT t0.id FROM "values" AS t0 WHERE t0.type = 'Tag' AND …`, then the sources
 of references to them, from the far end's index, so every book is found at once rather than tested one by one.
 `allSatisfy` is the books holding no tag that fails the test. A context writes the drafts of each type a type's
 relationships hold into its query's savepoint, since the test reads them.
@@ -232,7 +232,7 @@ relationships hold into its query's savepoint, since the test reads them.
 ### Writing
 
 `insert` and `remove` read the property's current values through the context, then hand the context a one-element
-`CollectionDifference`. The context writes the reference row as a draft in the holder's zone,
+`CollectionDifference`. The context writes the reference row as a draft in the source's zone,
 replaces the old one on a side that holds one, and inserts a value it has none of.
 
 ### Bindings
@@ -240,7 +240,7 @@ replaces the old one on a side that holds one, and inserts a value it has none o
 The `ForEach` initializer observes which values there are (the list's membership stamp), lays out rows by id, and
 builds each row a binding with the private `binding(to:)`. Its getter looks the id up in the values `update()` read and
 observes only that value's stamp, so an edit refreshes its row alone. Its setter checks the id, then calls
-`context.insert(_:zone:)` in the zone of the holder. The `List` initializer wraps the same `ForEach`.
+`context.insert(_:zone:)` in the zone of the source. The `List` initializer wraps the same `ForEach`.
 
 ### Equality, hashing and concurrency
 

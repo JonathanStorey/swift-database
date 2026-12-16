@@ -184,7 +184,7 @@ extension PredicateSQL {
                 return isEqual ? holds : "(NOT \(holds))"
             }
             let isNil: Bool = (other as? any SQLConstant)?.json == .null
-            // Built for each end the holder can be, so `other` binds once for each.
+            // Built for each end the source can be, so `other` binds once for each.
             guard let rows = try Relationship.references(through: reference, where: { (otherID) throws(DatabaseError) in
                 isNil ? "1" : "\(otherID) IS \(try sql(other))"
             }) else { throw unsupported(because: "compares the relationship \(reference.type).\(reference.name)") }
@@ -201,23 +201,23 @@ extension PredicateSQL {
     /// when nothing pairs it.
     ///
     /// Every value holding one is read at once, from the other end, which its index finds by `id`, rather than once for
-    /// each value tested. That end is the one the pairing puts across from the holder, or either end of a property
-    /// that is its own other side. The holder's end is checked too, since a one-sided reference's target, such as
+    /// each value tested. That end is the one the pairing puts across from the source, or either end of a property
+    /// that is its own other side. The source's end is checked too, since a one-sided reference's target, such as
     /// `{"id":"3","type":"Tag"}`, is the same from every property that refers to it.
     fileprivate mutating func condition(holding reference: (type: String, name: String), to id: JSONRepresentation) -> String? {
         guard let pairing: Relationship.Pairing = relationships["\(reference.type).\(reference.name)"] else { return nil }
         let isOneProperty: Bool = pairing.target == reference.type && pairing.inverse == reference.name
         let ends: [(near: String, far: String)] = isOneProperty ? [("source", "target"), ("target", "source")]
             : pairing.isSource ? [("source", "target")] : [("target", "source")]
-        var holders: [String] = []
+        var conditions: [String] = []
         for (near, far) in ends {
             arguments += [pairing.target, pairing.inverse ?? "", id.text]
             arguments += zone.arguments
             // The zone's unqualified columns are the innermost ones, the reference's own.
-            holders.append(#""values".id IN (SELECT l.\#(near)_id FROM "references" AS l INDEXED BY references_\#(far) WHERE l.\#(far)_type = ? AND l.\#(far)_path = ? AND l.\#(far)_id = ? AND "#
+            conditions.append(#""values".id IN (SELECT l.\#(near)_id FROM "references" AS l INDEXED BY references_\#(far) WHERE l.\#(far)_type = ? AND l.\#(far)_path = ? AND l.\#(far)_id = ? AND "#
                 + #"\#(zone.condition) AND l.timestamp IS NOT NULL AND l.\#(near)_type = \#(reference.type.sqlLiteral) AND l.\#(near)_path = \#(reference.name.sqlLiteral))"#)
         }
-        return "(" + holders.joined(separator: " OR ") + ")"
+        return "(" + conditions.joined(separator: " OR ") + ")"
     }
 
     /// `lhs` and `rhs`, numbers of `type`, combined by `symbol`: as integers for an integer type, and in floating point
@@ -270,7 +270,7 @@ extension PredicateSQL {
     /// value, of the list or optional type `related`, as `variable`, such as `$0.tags.contains { $0.name == "Rock" }`.
     ///
     /// Each value is read from its own row, so the test reads any of its stored properties, but not its own
-    /// relationships. Every holder is found at once, as a test for one id finds them: the values meeting the test, then
+    /// relationships. Every source is found at once, as a test for one id finds them: the values meeting the test, then
     /// the references to them from the other end, which its index finds by id. `allSatisfy` holds where no value fails
     /// the test, so it holds with no values at all, as in Swift. A reference to a value that is not there, as
     /// `References` leaves out, neither meets nor fails it.
@@ -307,16 +307,16 @@ extension PredicateSQL {
         let isOneProperty: Bool = pairing.target == reference.type && pairing.inverse == reference.name
         let ends: [(near: String, far: String)] = isOneProperty ? [("source", "target"), ("target", "source")]
             : pairing.isSource ? [("source", "target")] : [("target", "source")]
-        var holders: [String] = []
+        var conditions: [String] = []
         for (near, far) in ends {
             arguments += [pairing.target, pairing.inverse ?? ""] + zone.arguments + zone.arguments + tested
             // The zone's unqualified columns are the innermost ones: the reference's, then the value's.
-            holders.append(#""values".id IN (SELECT l.\#(near)_id FROM "references" AS l INDEXED BY references_\#(far) WHERE l.\#(far)_type = ? AND l.\#(far)_path = ? AND "#
+            conditions.append(#""values".id IN (SELECT l.\#(near)_id FROM "references" AS l INDEXED BY references_\#(far) WHERE l.\#(far)_type = ? AND l.\#(far)_path = ? AND "#
                 + #"\#(zone.condition) AND l.timestamp IS NOT NULL AND l.\#(near)_type = \#(reference.type.sqlLiteral) AND l.\#(near)_path = \#(reference.name.sqlLiteral) "#
                 + #"AND l.\#(far)_id IN (SELECT \#(alias).id FROM "values" AS \#(alias) WHERE \#(alias).type = \#(pairing.target.sqlLiteral) AND \#(zone.condition) "#
                 + #"AND \#(alias).value IS NOT NULL AND \#(all ? "NOT " : "")\#(met)))"#)
         }
-        let holds: String = "(" + holders.joined(separator: " OR ") + ")"
+        let holds: String = "(" + conditions.joined(separator: " OR ") + ")"
         return all ? "(NOT \(holds))" : holds
     }
 
@@ -325,7 +325,7 @@ extension PredicateSQL {
     /// `NULL` when it holds none, as optional chaining gives `nil`.
     ///
     /// The value is read from its own row, so `transform` reads any of its stored properties, but not its own
-    /// relationships. The holder's end is found by its type, property and id, which its index serves, once for each
+    /// relationships. The source's end is found by its type, property and id, which its index serves, once for each
     /// value tested, as `count` reads a relationship.
     fileprivate mutating func held(_ read: Read, as variable: PredicateExpressions.VariableID, value transform: Any) throws(DatabaseError) -> String {
         guard let (reference, related) = try relatedValues(read), let pairing: Relationship.Pairing = relationships["\(reference.type).\(reference.name)"] else {
@@ -496,7 +496,7 @@ extension PredicateSQL {
     /// The `@References` or `@Reference` property `read` names, by its key path, with the type of its handle, or
     /// `nil` when `read` is no such property.
     ///
-    /// - Throws: `.unsupportedPredicate` for one of a related value, whose test cannot find holders by the input's row,
+    /// - Throws: `.unsupportedPredicate` for one of a related value, whose test cannot find sources by the input's row,
     ///   and for one nothing pairs.
     /// The type `read` reads when it is a `@References` or `@Reference` property, without checking that a predicate may
     /// read it there, as `relatedValues(_:)` does.

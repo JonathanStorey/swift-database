@@ -52,7 +52,7 @@ app models ─▶ snapshots ─▶ sendChanges ─▶ the service's own form ─
 ```
 
 The service's own form is the server's `Entity`: a `CKRecord` with fields, a SQL row, a document, a reference folded
-into a field of its holder's record. A lossy step, such as a date rounded to milliseconds, a key the service drops, or
+into a field of its source's record. A lossy step, such as a date rounded to milliseconds, a key the service drops, or
 a relationship kept as a record field and never turned back into reference snapshots, is data the app loses on every
 device but the one that wrote it.
 
@@ -118,7 +118,7 @@ full further on:
   stored under the old one. Encode the user's own zones as a bare string, so a file moving from `Local` keeps them.
   [Zones](#zones)
 - **Hand references back as reference snapshots.** The database rebuilds relationships only from snapshots of type
-  `"Reference"`. A reference the server keeps only as a field of its holder is invisible to the app.
+  `"Reference"`. A reference the server keeps only as a field of its source is invisible to the app.
   [References and relationships](#references-and-relationships)
 - **Sync what you cannot read.** A snapshot whose type `session.schemas` does not know is a newer app version's. Sync
   it as plain JSON, never drop it. [Snapshots](#snapshots)
@@ -225,7 +225,7 @@ so whatever differs stays pending on top, and **revert** throws the local change
 | `tokens()` | `[String: Token]` | See every key with a token, such as to find a zone the service no longer lists. |
 | `pending()` | `[Snapshot]` | Get everything to send, each with its `patch` and `tag`. A removal has no JSON. |
 | `fetch(pending:)` | `[Snapshot]` | Get the pending snapshots of the ids an engine asks for. |
-| `fetch(id:)` | `Snapshot?` | Read one stored snapshot, such as a holder to send along with its references. |
+| `fetch(id:)` | `Snapshot?` | Read one stored snapshot, such as a source to send along with its references. |
 | `fetch(_:in:)` | `[Snapshot]` | Get every snapshot of one type in one zone. |
 | `observe(_:)` | `Observer` | Hear each committed transaction, such as the app's own changes. |
 
@@ -439,7 +439,7 @@ A server built on an engine that schedules its own work, such as `CKSyncEngine`,
 
 The app never sees a reference as a value. It declares `@Reference` and `@References` properties, a context's
 `insert(_:into:at:)`, `remove(_:from:at:)` and `delete` add and remove references, and every fetch reads them back
-into those properties. A server sees the other side. A holder's JSON never contains its references, and every
+into those properties. A server sees the other side. A source's JSON never contains its references, and every
 reference is a snapshot of its own, of type `"Reference"`. They are the one kind of snapshot whose meaning a server
 has to know, because every reference and every relationship lives in them.
 
@@ -500,11 +500,11 @@ snapshots:
 - **`id`** is derived from the source, then the target. The same reference always has the same id, on every device,
   so two devices tagging one note with one tag make one snapshot, not two. A property that is its own other side, such
   as `@References(from: \Contact.self) var friends`, puts the side with the lesser id first, so either side makes the
-  same reference. The snapshot's `Snapshot.ID` is that id, with type `"Reference"`, in the holder's zone.
+  same reference. The snapshot's `Snapshot.ID` is that id, with type `"Reference"`, in the source's zone.
 
 ### What a reference means
 
-A reference snapshot stores no kind and no rule. The holders' schemas say both, and the database hands them to a server
+A reference snapshot stores no kind and no rule. The sources' schemas say both, and the database hands them to a server
 whose `Schema` is `JSONSchema` as `session.schemas`. A server with its own `Schema` reads them from `JSONSchema(for:)`
 in its `schema(for:)`. Each reference property appears under its name with `_relationship_` in front, which is never
 a key in the JSON:
@@ -533,7 +533,7 @@ every `x-reference` property, since the value never holds it.
 - **Each reference merges on its own.** Two devices adding different tags to one note make two snapshots, so they
   never conflict. Removing a reference removes its snapshot. Two devices adding the same tag make one snapshot with two
   timestamps, and the merge keeps the later, since the timestamp is the reference's place in its list.
-- **References never cross zones.** A reference lives in its holder's zone, with both of its values.
+- **References never cross zones.** A reference lives in its source's zone, with both of its values.
 - **Delete rules run in the app.** A cascade or `deleteOrphans` reaches the server as ordinary removals of each value
   and each of their references, and `nullify` as removals of the references. A server needs no rules of its own. It may
   enforce one where its service does exactly what the app does, never one the app lacks, since that would delete what
@@ -561,10 +561,10 @@ keys needs both values before a reference, so send references after values and r
 Then:
 
 - **Round-trip each reference exactly.** Keep each reference's `id` and JSON, its `timestamp` included, inside the
-  field. On every fetch of the holder's record, merge one reference snapshot for each entry, and call `delete(id:)`
+  field. On every fetch of the source's record, merge one reference snapshot for each entry, and call `delete(id:)`
   with the stored id of each entry the service dropped. The server never needs the database's rule for reference ids.
-- **Send the holder whenever one of its references changes.** For each pending reference, find every reference of its
-  holder from `session.fetch("Reference", in:)` and send the holder's record with all of them. Then rebase each
+- **Send the source whenever one of its references changes.** For each pending reference, find every reference of its
+  source from `session.fetch("Reference", in:)` and send the source's record with all of them. Then rebase each
   reference snapshot with the record's new tag.
 - **Merge lists yourself.** A folded to-many list gives up per-reference merging on the service: two devices adding
   different tags conflict on one record. Merge the two lists by reference id before saving.
@@ -603,7 +603,7 @@ extension NotesServer {
     typealias Entity = NotesService.Record
 
     func encode(_ snapshots: [Database<NotesServer>.Snapshot], using schemas: [String: JSONSchema]) throws -> [NotesService.Record] {
-        …   // each value snapshot becomes a record, each reference snapshot a field of its holder's record
+        …   // each value snapshot becomes a record, each reference snapshot a field of its source's record
     }
 
     func decode(_ records: [NotesService.Record], using schemas: [String: JSONSchema]) throws -> [Database<NotesServer>.Snapshot] {

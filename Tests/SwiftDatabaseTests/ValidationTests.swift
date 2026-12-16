@@ -106,7 +106,7 @@ struct ValidationTests {
         #expect(lines.contains { $0.utf8.elementsEqual(expected.utf8) })
     }
 
-    @Test func aServerFoldingReferencesIntoTheirHoldersAgrees() throws {
+    @Test func aServerFoldingReferencesIntoTheirSourcesAgrees() throws {
         #expect(disagreements(try Database(for: types, server: FoldingServer(keepsOneSided: true), file: nil)).isEmpty)
     }
 
@@ -205,7 +205,7 @@ private struct PrecomposingServer: SyncableServer {
     }
 }
 
-/// Folds each reference into its holder's record, keyed by the holder's property, as a server presenting
+/// Folds each reference into its source's record, keyed by the source's property, as a server presenting
 /// relationships as fields does, and leaves out one-sided references unless `keepsOneSided`.
 private struct FoldingServer: SyncableServer {
     typealias Snapshot = Database<FoldingServer>.Snapshot

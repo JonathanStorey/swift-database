@@ -385,12 +385,12 @@ there is no `move`, since one timestamp orders both sides of a many-to-many rela
 
 ### Delete related values
 
-`deleteRule` says what deleting the holder does to its targets. Only the side without `from:` has one:
+`deleteRule` says what deleting the source does to its targets. Only the side without `from:` has one:
 
-| Rule | Deleting the holder |
+| Rule | Deleting the source |
 |---|---|
 | `.nullify`, the default | Deletes its references. The targets stay. |
-| `.cascade` | Deletes its targets too, each by its own rules. Only a reference whose answer holds one can cascade, such as `Folder.notes`, so each target belongs to this holder alone. |
+| `.cascade` | Deletes its targets too, each by its own rules. Only a reference whose answer holds one can cascade, such as `Folder.notes`, so each target belongs to this source alone. |
 | `.deleteOrphans` | Deletes each target nothing else still refers to, such as a tag no other note holds. Any reference can have it. |
 
 A relationship counts from either side, so a tag stays while any note holds it. A one-sided reference counts only for
@@ -399,14 +399,14 @@ whatever the rule.
 
 ### How references sync
 
-Each reference is stored and synced as its own row, never inside its holder's JSON. That has consequences worth
+Each reference is stored and synced as its own row, never inside its source's JSON. That has consequences worth
 knowing:
 
 - **Different references never conflict.** Two devices that add different tags to one note both keep theirs.
 - **The same reference is one reference.** Two devices that add one tag to one note make one reference.
 - **The later choice wins a to-one property.** When two devices put one note in different folders, every device keeps
   the later folder.
-- **References never cross zones.** A reference lives in its holder's zone, so both values must be there too.
+- **References never cross zones.** A reference lives in its source's zone, so both values must be there too.
 
 ## Store one value under a key
 

@@ -152,7 +152,7 @@ try context.remove(tag, from: note.tags)        // both values stay
 ```
 
 Each call names the property itself, `note.tags`, which it reads once to learn which property of which note it is.
-A reference is written in the zone its holder was fetched from, since references never cross zones. A holder made in
+A reference is written in the zone its source was fetched from, since references never cross zones. A source made in
 code has no such zone, so it is the zone the context inserted it in, else the default zone. Each call throws
 `DatabaseError.schema` when it is handed something other than a reference property, such as a plain array.
 

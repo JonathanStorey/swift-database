@@ -34,7 +34,7 @@ struct ReferenceMacroTests {
                 private var _relationship_notes = _RelationshipStorage<_Relationship_notes>()
 
                 private enum _Relationship_notes: _RelationshipDescription {
-                    typealias Holder = Folder
+                    typealias Source = Folder
                     typealias Target = Note
                     static var name: String {
                         "notes"
@@ -45,7 +45,7 @@ struct ReferenceMacroTests {
                     static var deleteRule: Relationship.DeleteRule {
                         .cascade
                     }
-                    static var source: String? {
+                    static var inverse: String? {
                         nil
                     }
                 }
@@ -78,7 +78,7 @@ struct ReferenceMacroTests {
                 private var _relationship_notes = _RelationshipStorage<_Relationship_notes>()
 
                 private enum _Relationship_notes: _RelationshipDescription {
-                    typealias Holder = Tag
+                    typealias Source = Tag
                     typealias Target = Note
                     static var name: String {
                         "notes"
@@ -89,7 +89,7 @@ struct ReferenceMacroTests {
                     static var deleteRule: Relationship.DeleteRule {
                         .nullify
                     }
-                    static var source: String? {
+                    static var inverse: String? {
                         "tags"
                     }
                 }
@@ -147,7 +147,7 @@ struct ReferenceMacroTests {
                 private var _relationship_folder = _RelationshipStorage<_Relationship_folder>()
 
                 private enum _Relationship_folder: _RelationshipDescription {
-                    typealias Holder = Note
+                    typealias Source = Note
                     typealias Target = Folder
                     static var name: String {
                         "folder"
@@ -158,7 +158,7 @@ struct ReferenceMacroTests {
                     static var deleteRule: Relationship.DeleteRule {
                         .nullify
                     }
-                    static var source: String? {
+                    static var inverse: String? {
                         "notes"
                     }
                 }
