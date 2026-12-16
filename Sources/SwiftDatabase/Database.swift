@@ -66,6 +66,9 @@ public final class Database<Server: SyncableServer>: Sendable {
     let assets: URL
     /// Whether the asset folder goes away with the database, as an in-memory database's does.
     let removesAssets: Bool
+    /// The asset files each context's undo can write back a value naming, by context, which stay in the folder until
+    /// the context forgets its undo, so undoing a saved deletion still finds its file.
+    let heldAssets = Mutex<[ObjectIdentifier: Set<String>]>([:])
     /// The server values sync with.
     public let server: Server
     /// The sync running, with the one queued after it.
@@ -140,6 +143,7 @@ public final class Database<Server: SyncableServer>: Sendable {
         var connection = try Connection(path: path)
         try connection.configure()
         self.connection = Mutex(connection)
+        try noteDroppedAssets()
         try adopt()
         try removeUnusedAssets()
         try updateIndexes()

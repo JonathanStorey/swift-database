@@ -61,7 +61,9 @@ extension Database {
             var ids: Set<Snapshot.ID> = []
             var confirmed: Set<Snapshot.ID> = []
             let result = try connection.transaction { (connection) throws(Error) -> Result in
-                try body(connection, &ids, &confirmed)
+                let result = try body(connection, &ids, &confirmed)
+                try removeDroppedAssets(keeping: ids.union(confirmed), in: connection)
+                return result
             }
             confirmed.subtract(ids)
             guard !ids.isEmpty || !confirmed.isEmpty, observers.withLock({ observers in

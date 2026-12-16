@@ -83,6 +83,28 @@ struct ContextUndoTests {
         #expect(try context.database.fetch(Card.self, id: "c1") == Card(id: "c1", title: "A", body: "Theirs"))
     }
 
+    struct Picture: Codable, Identifiable {
+        var id: String
+        @Asset var image: Data? = nil
+    }
+
+    @Test func undoingASavedDeletionFindsItsFileUntilTheContextForgetsItsUndo() throws {
+        let context = try context(for: [Picture.self])
+        let bytes = Data("picture".utf8)
+        let file: URL = context.database.assets.appending(path: bytes.assetName)
+        step(context) { context.insert(Picture(id: "p1", image: bytes)) }
+        try context.save()
+        try step(context) { try context.delete(Picture.self, id: "p1") }
+        try context.save()
+        #expect(FileManager.default.fileExists(atPath: file.path(percentEncoded: false)), "Undo can still bring it back.")
+        context.undoManager?.undo()
+        try context.save()
+        #expect(try context.fetch(Picture.self, id: "p1")?.image == bytes)
+        context.rollback()
+        try context.database.transaction { $0.delete(Picture.self, id: "p1") }
+        #expect(!FileManager.default.fileExists(atPath: file.path(percentEncoded: false)), "Nothing can bring it back.")
+    }
+
     @Test func rollbackForgetsWhatItCouldUndo() throws {
         let context = try context(for: [Card.self])
         step(context) { context.insert(Card(id: "c1", title: "A", body: "1")) }

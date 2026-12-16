@@ -44,8 +44,8 @@ changed.
 the relationships the schemas describe, asks the server for its own description of each type with `schema(for:)`, and
 opens the file through `Connection.init(path:)`, creating the folder it lives in. `Connection.configure()` turns on
 write-ahead logging, registers the collations and string functions predicates use, and creates the tables, their
-indexes and the `snapshots` view. `adopt()`, `removeUnusedAssets()` and `updateIndexes()` follow, then
-`PRAGMA optimize`. Tested by `DatabaseTests.createsTheTablesAndTheirIndexes` and
+indexes and the `snapshots` view. `noteDroppedAssets()`, `adopt()`, `removeUnusedAssets()` and `updateIndexes()`
+follow, then `PRAGMA optimize`. Tested by `DatabaseTests.createsTheTablesAndTheirIndexes` and
 `DatabaseTests.createsMissingFolders`.\
 **Grade: A.**
 
@@ -733,17 +733,19 @@ and a write goes nowhere, with a runtime warning naming the type and the key. `R
 
 ## Assets
 
-**Saving a value with an `@Asset`.** `adoptingAssets` reads the file, names it for its bytes' `Checksum` as a `UUID`
-string with `.asset`, copies it into the folder under a hidden name and renames it, and stores the name. The app's own
-file is left in place. Tested by `AssetStorageTests.aSaveStoresTheFileNameAndCopiesTheFileIn`,
+**Saving a value with an `@Asset`.** `adoptedAssets` reads the file, names it for its bytes' `Checksum` as a `UUID`
+string with `.asset`, copies it into the folder under a hidden name and renames it, and the write stores the name. The
+app's own file is left in place. Tested by `AssetStorageTests.aSaveStoresTheFileNameAndCopiesTheFileIn`,
 `AssetStorageTests.theNameIsTheChecksumAsAUUID` and `AssetStorageTests.yourFileIsCopiedAndLeftInPlace`.\
 **Grade: A.**
 
-**Saving a large asset.** The checksum and the copy run inside `store`, under the connection's lock and inside the
-SQLite transaction, on the thread that saves, which is the main actor for a context. A 500 MB video blocks the
-interface, and every read and write of the database, for as long as hashing and copying take. Found in the code.\
-**Grade: B.** Adopt the files before taking the lock, then store the names, keeping the rule that a file is in the
-folder before any committed value names it.
+**Saving a large asset.** `apply` and a server's `apply` call `adoptedAssets` before `write` takes the connection's
+lock, so hashing and copying hold up no other read or write, though they still run on the thread that saves, the main
+actor for a context. Under the lock, `store` takes each name found before and checks only that the file is still
+there, so a file is in the folder before any committed value names it. When another database's sweep deleted it in
+between, the file is copied again. Tested by `AssetStorageTests.aFileDeletedBeforeTheLockIsCopiedAgain`.\
+**Grade: A.** A context saving a large video still waits on the main actor for the copy, which the app avoids by
+saving such a value from a task with a transaction.
 
 **The same bytes saved twice.** Both values name one file. Tested by `AssetStorageTests.theSameBytesShareOneFile` and
 `AssetTests.assetsWithTheSameBytesDoNotConflict`.\
@@ -759,26 +761,38 @@ failure, and a copy that fails, reach `onDatabaseError(perform:)` as `DatabaseEr
 the app can tell the user the attachment did not save. Tested by `AssetStorageTests.aMissingFileIsKeptAsGiven`.\
 **Grade: A.**
 
-**Deleting a value with a large asset.** The file stays until the database next opens, or until a server deletes a
-zone or everything, and a synced file stays while a base or a pending removal names it. Disk space comes back late.
-Tested by `AssetStorageTests.reopeningRemovesFilesNothingNames` and
-`AssetStorageTests.aSyncedFileStaysWhileARevertNamesIt`.\
-**Grade: B.** After a commit that removed or replaced a row naming an asset, sweep unused files on a background task.
+**Deleting a value with a large asset.** Temporary triggers on the connection note the text of each row of a type with
+assets that a write replaces or deletes, whichever path wrote it, a server's included. Last in that transaction,
+`removeDroppedAssets` deletes each file those rows named that no row names now, so disk space comes back at once. A
+changed row still naming its file keeps it without another read, and only a file still unaccounted for costs one read
+of the rows naming assets. A synced file stays while a base or a pending removal names it, and a file a context's
+undo can write back, such as that of a deletion just saved, stays until the context forgets its undo by rolling back
+or going away. A file left behind by a crash is deleted at the next open. Tested by
+`AssetStorageTests.replacingAFileDeletesTheOldOneAtOnce`, `AssetStorageTests.deletingAValueDeletesItsFileAtOnce`,
+`AssetStorageTests.aFileAnotherValueNamesStays`, `AssetStorageTests.editingApartFromAFileKeepsIt`,
+`AssetStorageTests.aContextSavingADeletionDeletesTheFile`, `AssetStorageTests.reopeningRemovesFilesLeftBehind`,
+`AssetStorageTests.aSyncedFileStaysWhileARevertNamesIt` and
+`ContextUndoTests.undoingASavedDeletionFindsItsFileUntilTheContextForgetsItsUndo`.\
+**Grade: A.** The main context keeps its undo for the app's life, so a file deleted through it with undo on comes back
+to the disk at the next launch.
 
-**Reading a value with assets.** `resolvingAssets(in:type:)` parses the stored JSON into a tree and prints it again to
-turn each name into a file URL, on every read of a type with assets. Found in the code.\
-**Grade: B.** Replace each name in the text directly. A name is a fixed-length `UUID` string, so its place can be
-found without a tree.
+**Reading a value with assets.** `resolvingAssets(in:type:)` walks the stored text once, byte by byte, and replaces
+each string value at the top level whose key is an asset property and whose text is an asset name with the file's
+URL, building no tree. A nested key of the same name and a string that only contains a name stay as they are. Tested
+by `AssetStorageTests.onlyATopLevelAssetPropertyIsResolved` and `AssetStorageTests.aFetchResolvesTheNameToTheFile`.\
+**Grade: A.**
 
 **An asset below the top level.** No server can send a file inside a list or a nested struct, so the database refuses
 the type as it opens. Tested by `AssetStorageTests.anAssetBelowTheTopLevelThrowsAtOpen`.\
 **Grade: A.**
 
 **Two processes and the asset sweep.** `removeUnusedAssets()` runs as a database opens. It reads the names committed
-rows hold and deletes every other file, hidden partial copies included. A save copies its files in while it holds
-SQLite's write lock, so the sweep takes that lock too, with `BEGIN IMMEDIATE`, and waits for an app extension that has
-copied a file and not yet committed the value naming it. It then reads the committed name and keeps the file. Tested
-by `AssetStorageTests.theSweepWaitsForAnotherConnectionsSave`.\
+rows hold and deletes every other file, hidden partial copies included. The sweep takes SQLite's write lock, with
+`BEGIN IMMEDIATE`, so it waits for an app extension in the middle of a save and then keeps the file the save
+committed. A file another process copied in before taking its lock may go, and that save, checking under the lock,
+copies it again. `removeDroppedAssets` deletes files while holding the same lock. Tested by
+`AssetStorageTests.theSweepWaitsForAnotherConnectionsSave` and
+`AssetStorageTests.aFileDeletedBeforeTheLockIsCopiedAgain`.\
 **Grade: A.**
 
 **Merging values with assets.** Assets merge by their files: the side that changed one keeps it, two different changes
@@ -857,7 +871,7 @@ active records.
 
 **A second manager, or a released context.** Setting another manager, or releasing the context, leaves nothing to undo
 in the old manager, since it holds the context unowned. Tested by
-`ContextUndoTests.anotherManagerOrAReleasedContextLeavesNothingToUndo`.\
+`ContextUndoTests.eachWindowsManagerUndoesWhatWasDoneInItUntilTheContextIsReleased`.\
 **Grade: A.**
 
 ## Autosave and autosync
@@ -1199,9 +1213,6 @@ Each recommendation names the scenario it comes from. The order within a grade p
 **Saving back a value from another zone without `in:` copies it.** Warn in debug builds when an insert without `in:`
 makes a new value in `Zone.default` whose id another zone holds. From [Editing through a
 context](#editing-through-a-context).
-
-**Large assets are hashed and copied under the lock, read through a tree, and removed late.** Adopt files before the
-lock, replace names in the text, and sweep after commits that drop an asset. From [Assets](#assets).
 
 **Localized indexes rebuild after every system update and mix orders after a locale change.** Measure the rebuild, key
 the name on the major version, and capture the locale at open. From [Sorting and indexes](#sorting-and-indexes).

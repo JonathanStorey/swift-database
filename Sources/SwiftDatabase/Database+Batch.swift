@@ -323,6 +323,18 @@ extension Database {
     /// is saved when it applies. A context's `editing` changes do neither, since the context already did.
     func apply(_ changes: [Batch.Change]) throws(Error) {
         guard !changes.isEmpty else { return }
+        // Each value's asset files, copied in before the lock is taken.
+        var values: [(type: String, json: Data)] = []
+        if !assetKeys.isEmpty {
+            for change in changes {
+                switch change {
+                case .row(let row), .editing(let row, _): if let json = row.json { values.append((row.id.type, json)) }
+                case .reference(let source, let target, _, _): values += [source, target].compactMap { end in end.json.map { (end.id.type, $0) } }
+                case .zone: break
+                }
+            }
+        }
+        let adopted: [String: String] = adoptedAssets(in: values)
         try write(by: nil) { (connection, ids) throws(Error) in
             // Each reference removed without deleting a value, with its zone, whose `.deleteOrphans` ends are checked once
             // every change is written.
@@ -360,7 +372,7 @@ extension Database {
                         try delete(row.id, in: connection, changing: &ids)
                         continue
                     }
-                    if try store(row, json: json, in: connection) { ids.insert(row.id) }
+                    if try store(row, json: json, adopted: adopted, in: connection) { ids.insert(row.id) }
                 case .reference(let source, let target, let name, let isAdded):
                     let found = try Self.reference(from: source.id, at: name, to: target.id, following: relationships)
                     let referenceID = Snapshot.ID(Relationship.Reference.self, id: found.reference.id, zone: source.id.zone)
@@ -375,7 +387,7 @@ extension Database {
                     for value in [source, target] {
                         guard let json = value.json, try connection.stored(value.id.key)?.value == nil else { continue }
                         if value.id == target.id { warnOfCopy(target.id, in: connection) }
-                        if try store(value, json: json, in: connection) { ids.insert(value.id) }
+                        if try store(value, json: json, adopted: adopted, in: connection) { ids.insert(value.id) }
                     }
                     // Added already, so it keeps its timestamp and its place.
                     guard try !connection.holds(referenceID.key) else { continue }
@@ -399,7 +411,7 @@ extension Database {
                         json = Data(text.utf8)
                     }
                     if let json {
-                        if try store(Snapshot(id: row.id, json: json, tag: nil), json: json, in: connection) { ids.insert(row.id) }
+                        if try store(Snapshot(id: row.id, json: json, tag: nil), json: json, adopted: adopted, in: connection) { ids.insert(row.id) }
                     } else {
                         released += try remove([(row.id, base)], in: connection, changing: &ids, releasing: deletesOrphans)
                     }
@@ -659,8 +671,9 @@ extension Database {
     /// write that text again made storing new values more than twice as slow.
     ///
     /// A value stored as it already is, compared by its canonical text, writes nothing, so `modified` stays and no
-    /// observer hears it. Returns whether the row changed.
-    private func store(_ row: Snapshot, json: Data, in connection: borrowing Connection) throws(Error) -> Bool {
+    /// observer hears it. Returns whether the row changed. Its asset files take the names `adopted` found before the
+    /// lock.
+    private func store(_ row: Snapshot, json: Data, adopted: [String: String], in connection: borrowing Connection) throws(Error) -> Bool {
         let key: Key = row.id.key
         let stored = try connection.stored(key)
         if stored == nil, assetKeys[row.id.type] == nil, json.first == UInt8(ascii: "{") {
@@ -670,7 +683,7 @@ extension Database {
         guard var value = JSONRepresentation(object: json) else {
             preconditionFailure("\(row.id.type) does not encode as a JSON object, so no value of it can be stored.")
         }
-        value = adoptingAssets(in: value, type: row.id.type)
+        value = adoptingAssets(in: value, type: row.id.type, adopted: adopted)
         var synced = JSONRepresentation.null
         if let stored {
             if let base = stored.synced, let keys = olderSchemas[row.id.type]?.incompatibleKeys(in: base), !keys.isEmpty {

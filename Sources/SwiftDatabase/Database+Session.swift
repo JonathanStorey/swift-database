@@ -77,9 +77,7 @@ extension Database {
             var batch = Batch()
             try body(&batch)
             let database = try open()
-            let unrebased = try database.apply(batch.operations)
-            if batch.operations.contains(where: \.deletesValues) { try database.removeUnusedAssets() }
-            return unrebased
+            return try database.apply(batch.operations)
         }
 
         /// Calls `handler` with each committed transaction, in the order they committed, until the returned observer
@@ -154,6 +152,13 @@ extension Database {
     /// context is open.
     func apply(_ operations: [Session.Operation]) throws(Error) -> [Snapshot] {
         guard !operations.isEmpty else { return [] }
+        // Each server value's asset files, copied in before the lock is taken.
+        let adopted: [String: String] = adoptedAssets(in: operations.compactMap { operation in
+            switch operation {
+            case .merge(let row), .rebase(let row): row.json.map { (row.id.type, $0) }
+            default: nil
+            }
+        })
         let (unrebased, deleted, merged) = try write(by: serverAuthor) { (connection, ids, confirmed) throws(Error) in
             var unrebased: [Snapshot] = []
             // Each value, not a reference, that an operation deleted, leaving out one created here since, which stays,
@@ -164,7 +169,7 @@ extension Database {
                 switch operation {
                 case .merge(let row):
                     if let json = row.json {
-                        try merge(row, json: json, in: connection)
+                        try merge(row, json: json, adopted: adopted, in: connection)
                         if row.id.type == Relationship.Reference.typeName { merged.append(row.id) }
                     } else {
                         try removeFromServer(row.id, in: connection)
@@ -172,7 +177,7 @@ extension Database {
                     }
                     ids.insert(row.id)
                 case .rebase(let row):
-                    if try !rebase(row, in: connection, changing: &ids, confirming: &confirmed) { unrebased.append(row) }
+                    if try !rebase(row, adopted: adopted, in: connection, changing: &ids, confirming: &confirmed) { unrebased.append(row) }
                 case .revert(let id):
                     guard try revert(id, in: connection) else { continue }
                     ids.insert(id)
@@ -228,9 +233,9 @@ extension Database {
     /// keeps the server's value, so this app never uploads its own shape over it, and the rest still merges. A
     /// missing declared key is an older version's, and a key the type does not declare is a newer version's
     /// addition, so both merge as usual.
-    private func merge(_ row: Snapshot, json: Data, in connection: borrowing Connection) throws(Error) {
+    private func merge(_ row: Snapshot, json: Data, adopted: [String: String], in connection: borrowing Connection) throws(Error) {
         let key: Key = row.id.key
-        guard let theirs = JSONRepresentation(object: json).map({ adoptingAssets(in: $0, type: row.id.type) }) else {
+        guard let theirs = JSONRepresentation(object: json).map({ adoptingAssets(in: $0, type: row.id.type, adopted: adopted) }) else {
             // The tag still matters: without the server's latest one, our next upload of this value would conflict
             // forever. A row with only a tag reads as missing.
             log("not a JSON object, kept only its tag", for: row.id)
@@ -357,7 +362,7 @@ extension Database {
     ///
     /// Whatever the value holds beyond the new base, such as an edit the app made while the upload was in flight,
     /// stays pending against it, so it is sent next and never merged twice.
-    private func rebase(_ row: Snapshot, in connection: borrowing Connection, changing ids: inout Set<Snapshot.ID>,
+    private func rebase(_ row: Snapshot, adopted: [String: String], in connection: borrowing Connection, changing ids: inout Set<Snapshot.ID>,
                         confirming confirmed: inout Set<Snapshot.ID>) throws(Error) -> Bool {
         let key: Key = row.id.key
         // The new base: the JSON, or nothing.
@@ -367,7 +372,7 @@ extension Database {
                 log("JSON is not an object, not rebased", for: row.id)
                 return false
             }
-            base = adoptingAssets(in: value, type: row.id.type)
+            base = adoptingAssets(in: value, type: row.id.type, adopted: adopted)
         } else {
             base = .null
         }
@@ -563,15 +568,6 @@ extension Database.Session {
     }
 }
 
-private extension Database.Session.Operation {
-    /// Whether this deletes a zone or everything, after which asset files no value names are removed.
-    var deletesValues: Bool {
-        switch self {
-        case .deleteZone, .deleteAll: true
-        default: false
-        }
-    }
-}
 
 extension Database.Snapshot {
     /// The tag as the database stores it in the value's row, as JSON, or `nil` when there is none or it cannot be

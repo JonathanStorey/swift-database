@@ -67,9 +67,12 @@ extension Database {
         /// Each manager this context recorded with, until it is released, so `forgetUndo()` reaches them all.
         private let undoManagers = NSHashTable<UndoManager>.weakObjects()
 
-        /// Removes what every manager this context recorded with holds for it.
+        /// Removes what every manager this context recorded with holds for it, and lets go of the asset files its undo
+        /// could have written back, which the next transaction letting go of a file, or the next open, deletes.
         private func forgetUndo() {
             for manager in undoManagers.allObjects { manager.removeAllActions(withTarget: self) }
+            let key = ObjectIdentifier(self)
+            _ = database.heldAssets.withLock { $0.removeValue(forKey: key) }
         }
         #endif
         /// The draft of each value this context changed since it last saved or rolled back.
@@ -874,6 +877,10 @@ extension Database {
             // with the manager running it.
             let manager: UndoManager? = undoManagers.allObjects.first { $0.isUndoing || $0.isRedoing } ?? undoManager
             guard old != json, let manager else { return }
+            // A saved deletion or a replaced file lets go of the file `old` names, and undoing it must find the file.
+            let names: Set<String> = database.assetNames(in: old, type: identifier.type)
+            let key = ObjectIdentifier(self)
+            if !names.isEmpty { database.heldAssets.withLock { $0[key, default: []].formUnion(names) } }
             // Undoing writes `old` back, merged onto whatever the value holds by then, so a key changed since, such as
             // by another device, keeps that change. Writing it registers the redo, as the manager is undoing.
             manager.registerUndo(withTarget: self) { context in

@@ -247,7 +247,9 @@ note.$attachment = fileURL   // or points at a file you own
 The property reads as `Data`, or as your own `RawRepresentable` type whose raw value is `Data`, and its projected value
 is the file's URL. Reading maps the file into memory, so its bytes are paged in only as they are used, and a missing
 file reads as `nil`. Setting the value writes a temporary file named for its bytes. Saving copies the file into
-`<file>.assets` beside the database, and a file no value names any more is deleted as the database opens.
+`<file>.assets` beside the database before the save takes the database's lock, so a large file holds up no other read
+or write. A file no value names any more is deleted by the save that let go of it, unless a context's undo can still
+bring the value back, in which case it goes once the context rolls back or is released, or at the next launch.
 
 Only a top-level property can be an asset, since a server sends each one as a file of its own. Two assets are equal
 when they name the same file. When two devices change one asset, a `Mergeable` value type merges the bytes, and any
