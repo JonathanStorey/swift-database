@@ -99,8 +99,8 @@ extension View {
     ///     .alert(isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } }), error: failure) {}
     /// ```
     ///
-    /// A context holds one at a time: the view that appeared last, until it disappears. Autosync reports to the
-    /// `mainContext`'s. Every call that throws, such as `save()`, still throws to its caller only.
+    /// The view shown that appeared last hears each error, and when it disappears, the one shown before it hears them
+    /// again. Autosync reports to the `mainContext`'s. Every call that throws, such as `save()`, still throws to its caller only.
     public func onDatabaseError(perform action: @escaping (DatabaseError) -> Void) -> some View {
         modifier(DatabaseErrorHandler(action: action))
     }
@@ -118,7 +118,7 @@ extension View {
     /// ```
     ///
     /// The context follows the window's undo manager as it changes. Windows share the `mainContext`, so it records with
-    /// the manager of the window that set it last.
+    /// the manager of the window that became key last, and each window's Edit menu still undoes what was done in it.
     public func databaseUndo(_ isEnabled: Bool = true) -> some View {
         modifier(DatabaseUndo(isEnabled: isEnabled))
     }
@@ -128,12 +128,14 @@ extension View {
 /// `onDatabaseError(perform:)`.
 private struct DatabaseErrorHandler: ViewModifier {
     @Environment(\.recordsContext) private var context: (any RecordsContext)?
+    /// Names this view's handler among the context's, kept as long as the view.
+    @State private var view: UUID = UUID()
     let action: (DatabaseError) -> Void
 
     func body(content: Content) -> some View {
         content
-            .onAppear { context?.errorHandler = action }
-            .onDisappear { context?.errorHandler = nil }
+            .onAppear { context?.errorHandlers.append((view, action)) }
+            .onDisappear { context?.errorHandlers.removeAll { $0.view == view } }
     }
 }
 
@@ -141,10 +143,21 @@ private struct DatabaseErrorHandler: ViewModifier {
 private struct DatabaseUndo: ViewModifier {
     @Environment(\.recordsContext) private var context: (any RecordsContext)?
     @Environment(\.undoManager) private var undoManager: UndoManager?
+    #if os(macOS)
+    /// Whether the window is the key or main window, whose Edit menu undoes.
+    @Environment(\.appearsActive) private var isActive: Bool
+    #else
+    @Environment(\.scenePhase) private var phase: ScenePhase
+    /// Whether the scene is in front, where shake to undo reaches.
+    private var isActive: Bool { phase == .active }
+    #endif
     let isEnabled: Bool
 
     func body(content: Content) -> some View {
-        content.onChange(of: isEnabled ? undoManager : nil, initial: true) { _, manager in context?.undoManager = manager }
+        content
+            .onChange(of: isEnabled ? undoManager : nil, initial: true) { _, manager in context?.undoManager = manager }
+            // Windows share the `mainContext`, so the one coming to the front takes it back.
+            .onChange(of: isActive) { _, isActive in if isActive { context?.undoManager = isEnabled ? undoManager : nil } }
     }
 }
 

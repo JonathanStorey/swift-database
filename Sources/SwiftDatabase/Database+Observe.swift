@@ -28,7 +28,8 @@ extension Database {
     /// The handler runs after the write returns, on the database's own serial queue, so it may read and write the
     /// database, and a writer never waits for it. To update the UI, hop to the main actor. A transaction in which the
     /// server only confirmed values, such as an upload it accepted, comes with no `ids` and those values in
-    /// `confirmed`.
+    /// `confirmed`. Another connection's commits, such as an app extension's, come as one transaction by the app naming
+    /// every stored value, when a context notices them as the app becomes active.
     public func observe(_ handler: @escaping @Sendable (Transaction) -> Void) -> Observer {
         let id = observers.withLock { observers in
             observers.count += 1
@@ -70,6 +71,30 @@ extension Database {
             let transaction = Transaction(ids: ids, confirmed: confirmed, author: author)
             delivery.async { [weak self] in self?.deliver(transaction) }
             return result
+        }
+    }
+
+    /// Hands every observer a transaction naming every stored value when another connection, such as an app
+    /// extension's or a second `Database` on the same file, committed since this database last looked, and returns
+    /// `PRAGMA data_version`, which only such a commit changes. Observers live in one process, and SQLite says only that
+    /// the file changed, so every value may have. Each context asks as the app becomes active.
+    @discardableResult
+    func noticeOtherConnections() -> String? {
+        connection.withLock { connection in
+            let version: String? = try? connection.execute("PRAGMA data_version").first?.first as? String
+            guard version != connection.dataVersion else { return version }
+            connection.dataVersion = version
+            let rows = (try? connection.execute(#"SELECT \#(Snapshot.ID.columns) FROM snapshots"#)) ?? []
+            let ids: Set<Snapshot.ID> = Set(rows.compactMap { Snapshot.ID(columns: $0) })
+            guard !ids.isEmpty, observers.withLock({ observers in
+                guard !observers.handlers.isEmpty else { return false }
+                observers.waiting += 1
+                return true
+            }) else { return version }
+            // Queued while the connection is held, in order with the transactions this database commits.
+            let transaction = Transaction(ids: ids, confirmed: [], author: nil)
+            delivery.async { [weak self] in self?.deliver(transaction) }
+            return version
         }
     }
 

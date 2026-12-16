@@ -284,13 +284,14 @@ wrote is filled first. Tested by `LocalDatabaseTests.savesFetchesAndRemovesByID`
 it reads as missing, as it will once the server confirms. Tested by `SaveTests.appRemovalOfSyncedValueLeavesDeletion`.\
 **Grade: A.**
 
-**A stored value the type cannot read.** `decode` catches the error, warns, and returns `nil`, so `fetch` reads it as
-missing and a list leaves it out. SQL still counts it, so `fetchCount` includes it, a page of `limit` values comes
-back one short, and `Records.Collection.loadMore()` keeps asking for another batch, since the values loaded never
-reach `totalCount`. The warning repeats on every read. Tested by
-`LocalDatabaseTests.aValueTheTypeCannotReadIsFetchedAsMissing`.\
-**Grade: B.** Warn once for each id in a launch, let `loadMore()` stop when a batch brings nothing new, and say in
-`Context.md` that a count counts stored values, readable or not.
+**A stored value the type cannot read.** `decode` catches the error, warns once for that value in a launch, and
+returns `nil`, so `fetch` reads it as missing and a list leaves it out. SQL still counts it, so `fetchCount` includes
+it and a page of `limit` values comes back one short. A `@Records` batch is always counted, so a short batch never
+ends the loading early, and `Records.Collection.loadMore()` asks for another batch only while the batches read are
+below `totalCount`, so it stops once every stored value was read. Tested by
+`LocalDatabaseTests.aValueTheTypeCannotReadIsFetchedAsMissing` and
+`RecordsTests.aValueTheTypeCannotReadNeitherEndsNorStallsLoading`.\
+**Grade: A.** `count` stays below `totalCount` while the value cannot be read, as `Records.Collection` documents.
 
 **Reading from the database while a context holds drafts.** `Database.fetch` reads only what is saved, so a background
 read never sees another context's unsaved edits. Only the context itself lays its drafts over what it reads. Tested by
@@ -839,12 +840,13 @@ forgets every change it could undo, and a change that changes nothing is not rec
 **Grade: A.**
 
 **Two windows sharing the main context.** `databaseUndo()` sets `mainContext.undoManager` to its window's manager when
-the manager changes, and setting another manager removes every action the old one held for the context. With two
-windows on a Mac or an iPad, the last window to set its manager holds every action, so Command-Z in the first window
-does nothing and Command-Z in the second undoes the first window's edits. Found in the code. Untested.\
-**Grade: B.** Give each window its own context with `databaseContext(_:)` when undo matters, and say so in
-`SwiftUI.md`, or have `databaseUndo()` set the manager when its window becomes key rather than when the manager
-changes.
+the manager changes and again whenever its window becomes key on a Mac, or its scene active elsewhere, so each edit is
+recorded in the window it was made in. Setting another manager leaves the old one's actions in place, the context
+keeping each manager weakly, so Command-Z in the first window still undoes the first window's edits, merged onto
+whatever changed since. A redo goes back to the manager that undid, and `rollback()` and releasing the context clear
+every manager. Tested by `ContextUndoTests.eachWindowsManagerUndoesWhatWasDoneInItUntilTheContextIsReleased`.\
+**Grade: A.** Two iPad scenes side by side are both active, so the last one tapped into after the other became
+active records.
 
 **A second manager, or a released context.** Setting another manager, or releasing the context, leaves nothing to undo
 in the old manager, since it holds the context unowned. Tested by
@@ -976,12 +978,11 @@ change. A `@Reference`'s `binding` edits the target in place, points it elsewher
 `ReferencesTests.aViewHandedTheModelsRelationshipReadsItLiveAndBindsIt`.\
 **Grade: A.**
 
-**Error handlers in two views.** `onDatabaseError(perform:)` sets the context's handler when its view appears and sets
-it to `nil` when its view disappears. A sheet with its own handler that closes leaves the root view with none, so
-every later autosave or wrapper error goes only to the log until the root view appears again. Found in the code.
-Untested.\
-**Grade: B.** On disappear, put back the handler that was set before, keeping a stack, or clear it only if it is still
-this view's.
+**Error handlers in two views.** `onDatabaseError(perform:)` adds its view's handler to the context's list when the
+view appears and removes that one handler when it disappears, and the last one in the list hears each error. A sheet
+with its own handler that closes hands errors back to the root view's, and a pushed view whose parent disappears first
+keeps its own. Tested by `InvalidValueTests.theLastViewShownHearsAndOneDisappearingHandsBack`.\
+**Grade: A.**
 
 **Passing wrappers to a child view.** A child's memberwise `init` takes each wrapper type, so a parent hands
 `Record(note)` or `note.$tags` straight through. Tested by
@@ -1145,10 +1146,14 @@ a lock held longer than five seconds fails a write with `table(code: 5, "databas
 survives with its drafts. Tested by `ConnectionTests.aWriteWaitsForAnotherConnectionsLock`.\
 **Grade: A.** A wait on the main actor is as long as the other writer's transaction, which an extension keeps short.
 
-**An app extension writing to the same file.** Observers live in one process, so the app never hears an extension's
-commits. Its contexts and views show the old values until something else makes them read again. Found in the code.\
-**Grade: B.** When the app becomes active, compare `PRAGMA data_version` with the value it last saw, and when it
-changed, tell every observer that everything may have changed.
+**An app extension writing to the same file.** Observers live in one process, and SQLite tells a connection only that
+another one committed, through `PRAGMA data_version`. Each context compares it with the value it last saw when it is
+made and whenever the app becomes active. When it changed, the database hands every observer, once, a transaction
+naming every stored value, so a server sends what the extension left pending, and each context tells every view that
+read anything from it to read again, which reaches a view of a value the extension deleted outright. Tested by
+`ObserveTests.anotherConnectionsCommitIsHeardAsTheAppBecomesActive`.\
+**Grade: A.** A commit an extension makes while the app stays active, such as a widget's intent, is heard the next
+time the app becomes active.
 
 **A crash in the middle of a transaction.** SQLite rolls back a transaction that never committed when the file next
 opens, so the database holds every transaction or none of it. A half-copied asset file has a hidden name, removed at
@@ -1197,18 +1202,8 @@ lock, replace names in the text, and sweep after commits that drop an asset. Fro
 matches in one walk. From [Editing through a context](#editing-through-a-context) and [Deleting and delete
 rules](#deleting-and-delete-rules).
 
-**Undo and error handlers follow the last window or view.** Give each window its own context, or set the manager when
-its window becomes key, and restore the previous error handler on disappear. From [Undo](#undo) and [SwiftUI
-wrappers](#swiftui-wrappers).
-
 **References by id can dangle on `Local` for good.** Delete them at the end of the transaction that added them. From
 [References](#references).
-
-**An app extension's commits go unheard.** Check `PRAGMA data_version` when the app becomes active. From [Concurrency,
-processes and files](#concurrency-processes-and-files).
-
-**Undecodable values make short pages and endless `loadMore()`.** Stop when a batch brings nothing, and warn once per
-id. From [Reading values](#reading-values).
 
 **Localized indexes rebuild after every system update and mix orders after a locale change.** Measure the rebuild, key
 the name on the major version, and capture the locale at open. From [Sorting and indexes](#sorting-and-indexes).

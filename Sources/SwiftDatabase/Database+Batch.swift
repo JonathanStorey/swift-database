@@ -1,5 +1,9 @@
 import Foundation
+import Synchronization
 import Versioning
+
+/// Each value `decode` could not read this launch, by type, zone and id, so its warning is given once.
+private let unreadableValues = Mutex<Set<String>>([])
 
 extension Database {
     /// The inserts and deletions the app makes together, which `transaction(_:)` saves in one SQLite transaction.
@@ -302,8 +306,12 @@ extension Database {
         let decoder = JSONDecoder()
         decoder.userInfo = [.source: Relationship.Reference.Path(type: id.type, path: nil, stored: id.id), .zone: id.zone]
         do { return try decoder.decode(type, from: json, defaults: Self.defaults) } catch {
-            // A value this version cannot read means a property's type changed in a way this version cannot take.
-            warn("\(id.text) cannot be read as \(T.self), fetched as missing: \(error)")
+            // A value this version cannot read means a property's type changed in a way this version cannot take. Every
+            // read of it fails the same way, so it is told once a launch.
+            let key: String = "\(T.self) \(id.zone) \(id.text)"
+            if unreadableValues.withLock({ $0.insert(key).inserted }) {
+                warn("\(id.text) cannot be read as \(T.self), fetched as missing: \(error)")
+            }
             return nil
         }
     }

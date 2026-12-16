@@ -69,6 +69,21 @@ struct RecordsTests {
         #expect(loaded == [2, 3], "Once everything is loaded, a last row seen again loads nothing.")
     }
 
+    @Test func aValueTheTypeCannotReadNeitherEndsNorStallsLoading() throws {
+        let context = try context()
+        // "b", in the first batch, is stored with a title Note cannot decode.
+        try context.database.execute(#"UPDATE "values" SET value = '{"id":"2","title":7}' WHERE id = '"2"'"#)
+        let first = records(in: context)
+        #expect(first.map(\.title) == ["a"], "The first batch comes back one short.")
+        #expect(first.totalCount == 5, "The count counts every stored value.")
+        var loaded: [Int] = []
+        records(in: context, loaded: { loaded.append($0) }).loadMore()
+        records(in: context, batches: 2, loaded: { loaded.append($0) }).loadMore()
+        records(in: context, batches: 3, loaded: { loaded.append($0) }).loadMore()
+        #expect(loaded == [2, 3], "Loading goes on past the short batch and stops once every stored value was read.")
+        #expect(records(in: context, batches: 3).map(\.title) == ["a", "c", "d", "e"])
+    }
+
     @Test func draftsAreLoadedInOrder() throws {
         let context = try context()
         context.insert(Note(id: "6", title: "aa"))

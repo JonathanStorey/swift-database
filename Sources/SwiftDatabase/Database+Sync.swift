@@ -227,7 +227,7 @@ extension Database {
     func report(_ error: DatabaseError, _ text: String) async {
         log(error, text)
         guard let context: Context = _mainContext.withLock({ $0 }) else { return }
-        await MainActor.run { context.errorHandler?(error) }
+        await MainActor.run { context.errorHandlers.last?.action(error) }
     }
 
     /// What `autosync` holds, and what it follows to know when to sync.

@@ -441,8 +441,8 @@ WindowGroup {
 ```
 
 The context follows the window's manager as it changes, and `databaseUndo(false)` stops recording. Windows share the
-`mainContext`, so it records with the manager of the window that set it last. A context made in code sets
-`context.undoManager` itself.
+`mainContext`, so it records with the manager of the window that became key last, and each window's Edit menu still
+undoes what was done in it. A context made in code sets `context.undoManager` itself.
 
 One undo takes back everything one event changed, such as a delete with everything its rules reached.
 [Undo changes](Context.md#undo-changes) describes how undo meets changes from other devices.
@@ -484,8 +484,8 @@ NoteList()
     .alert(isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } }), error: failure) {}
 ```
 
-A context hands each error to one handler: the view that appeared last, until it disappears. Autosync reports to the
-`mainContext`'s. A mistake in the app's code, such as an unregistered type, also shows as an Xcode runtime warning.
+A context hands each error to one handler: that of the view shown that appeared last. When it disappears, such as a
+sheet closing, the view shown before it hears errors again. Autosync reports to the `mainContext`'s. A mistake in the app's code, such as an unregistered type, also shows as an Xcode runtime warning.
 
 ## Preview with sample data
 
