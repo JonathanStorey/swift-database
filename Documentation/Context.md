@@ -135,6 +135,8 @@ let overdue: [Note] = try context.fetch(Note.self, where: #Predicate { !$0.isDon
 ```
 
 A sort SQLite cannot express, such as one by a computed property, runs in Swift on the values the predicate accepts.
+Without `sortBy`, values come in the order of their ids as Swift orders them: an `Int` or a `Date` id by its value,
+and a `String` or a `UUID` id by its text.
 
 > [!NOTE]
 > Linux's Foundation has no localized comparison, so there `localizedStandardContains(_:)` cannot appear in a
