@@ -6,6 +6,9 @@ extension Database {
     public struct Transaction: Sendable {
         /// Every value saved or removed.
         public let ids: Set<Snapshot.ID>
+        /// Every value the server confirmed without changing it, such as an upload it accepted, whose tag and whether
+        /// it is pending changed, so a sync badge reading them can refresh without reading the value again.
+        public let confirmed: Set<Snapshot.ID>
         /// Who made the changes: `nil` for the app, or the server's type name, such as `"CKRecordServer"`.
         public let author: String?
     }
@@ -23,8 +26,9 @@ extension Database {
     /// is released.
     ///
     /// The handler runs after the write returns, on the database's own serial queue, so it may read and write the
-    /// database, and a writer never waits for it. To update the UI, hop to the main actor. A transaction the server
-    /// confirmed without changing a value, such as an upload, is not reported.
+    /// database, and a writer never waits for it. To update the UI, hop to the main actor. A transaction in which the
+    /// server only confirmed values, such as an upload it accepted, comes with no `ids` and those values in
+    /// `confirmed`.
     public func observe(_ handler: @escaping @Sendable (Transaction) -> Void) -> Observer {
         let id = observers.withLock { observers in
             observers.count += 1
@@ -43,18 +47,27 @@ extension Database {
     /// `body` collected, made by `author`, and returns what `body` returns.
     @discardableResult
     func write<Result: Sendable>(by author: String?, _ body: @Sendable (borrowing Connection, inout Set<Snapshot.ID>) throws(Error) -> Result) throws(Error) -> Result {
+        try write(by: author) { (connection, ids, _) throws(Error) -> Result in try body(connection, &ids) }
+    }
+
+    /// Runs `body` as `write(by:_:)` does, where `body` also collects the values the server confirmed without changing
+    /// them, which observers hear in `Transaction.confirmed`.
+    @discardableResult
+    func write<Result: Sendable>(by author: String?, _ body: @Sendable (borrowing Connection, inout Set<Snapshot.ID>, inout Set<Snapshot.ID>) throws(Error) -> Result) throws(Error) -> Result {
         try connection.withLock { (connection) throws(Error) -> Result in
             var ids: Set<Snapshot.ID> = []
+            var confirmed: Set<Snapshot.ID> = []
             let result = try connection.transaction { (connection) throws(Error) -> Result in
-                try body(connection, &ids)
+                try body(connection, &ids, &confirmed)
             }
-            guard !ids.isEmpty, observers.withLock({ observers in
+            confirmed.subtract(ids)
+            guard !ids.isEmpty || !confirmed.isEmpty, observers.withLock({ observers in
                 guard !observers.handlers.isEmpty else { return false }
                 observers.waiting += 1
                 return true
             }) else { return result }
             // Queued while the connection is held, so transactions are delivered in the order they committed.
-            let transaction = Transaction(ids: ids, author: author)
+            let transaction = Transaction(ids: ids, confirmed: confirmed, author: author)
             delivery.async { [weak self] in self?.deliver(transaction) }
             return result
         }

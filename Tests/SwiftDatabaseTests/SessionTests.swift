@@ -245,9 +245,13 @@ struct SessionTests {
         #expect(try session.tokens().isEmpty)
     }
 
-    @Test func aBatchIsObservedOnceAndARebaseNotAtAll() throws {
+    @Test func aBatchIsObservedOnceAndARebaseAsConfirmed() throws {
         let seen = Mutex<[Set<Database<KeyedServer>.Snapshot.ID>]>([])
-        let observer = database.observe { transaction in seen.withLock { $0.append(transaction.ids) } }
+        let confirmed = Mutex<[Set<Database<KeyedServer>.Snapshot.ID>]>([])
+        let observer = database.observe { transaction in
+            seen.withLock { $0.append(transaction.ids) }
+            confirmed.withLock { $0.append(transaction.confirmed) }
+        }
         try database.transaction { $0.insert(Note(id: "1", title: "A")) }
         let sent = try session.pending()
         try session.transaction { batch in
@@ -258,7 +262,8 @@ struct SessionTests {
             batch.merge(snapshot: row("3", "C", tag: "01"))
         }
         database.waitForObservers()
-        #expect(seen.withLock { $0 } == [[id("1")], [id("2"), id("3")]])
+        #expect(seen.withLock { $0 } == [[id("1")], [], [id("2"), id("3")]])
+        #expect(confirmed.withLock { $0 } == [[], [id("1")], []], "The value is unchanged, its tag is new.")
         _ = observer
     }
 

@@ -434,6 +434,21 @@ struct ReferencesTests {
         #expect(try database.fetch(Tag.self, id: "u") != nil, "Moved in the same transaction.")
     }
 
+    @Test func aBatchRemoveOfAReferenceNeverHeldKeepsItsTarget() throws {
+        let database = try LocalDatabase(for: [Shelf.self, Book.self, Author.self, Tag.self, Cover.self], file: nil)
+        try database.transaction { batch in
+            batch.insert(Book(id: "b1"))
+            batch.insert(Tag(id: "new"))
+            batch.remove(id: "new", from: "b1", at: \Book.tags)
+        }
+        #expect(try database.fetch(Tag.self, id: "new") != nil, "The book never held it, as a context's remove leaves it.")
+        try database.transaction { batch in
+            try batch.insert(Tag(id: "held"), into: Book(id: "b1").tags)
+            batch.remove(id: "held", from: "b1", at: \Book.tags)
+        }
+        #expect(try database.fetch(Tag.self, id: "held") == nil, "Held earlier in the same transaction, then let go of.")
+    }
+
     @Test func aSingleValueIsNilInAModelAndKnowsItsProperty() throws {
         let book = Book(id: "b1")
         #expect(book.shelf == nil && !book.$shelf.isLive)

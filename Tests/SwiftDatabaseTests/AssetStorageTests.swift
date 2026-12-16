@@ -179,6 +179,28 @@ private struct Gallery: Codable, Identifiable {
         #expect(files() == [other.assetName])
     }
 
+    @Test func theSweepWaitsForAnotherConnectionsSave() throws {
+        do {
+            let database = try open()
+            try database.transaction { $0.insert(Photo(id: "1", image: bytes)) }
+        }
+        // Another process, such as an app extension, copies a file in and has yet to commit the value naming it.
+        let writer = try Connection(path: file.path(percentEncoded: false))
+        try writer.execute("BEGIN IMMEDIATE")
+        try other.write(to: folder.appending(path: other.assetName))
+        try writer.execute(#"UPDATE "values" SET value = replace(value, ?, ?)"#, [bytes.assetName, other.assetName])
+        let opened = DispatchSemaphore(value: 0)
+        let file = file
+        Thread.detachNewThread {
+            _ = try? TaggedDatabase(for: [Photo.self], file: file)
+            opened.signal()
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+        try writer.execute("COMMIT")
+        opened.wait()
+        #expect(files() == [other.assetName], "The sweep read what the other save committed.")
+    }
+
     @Test func aSyncedFileStaysWhileARevertNamesIt() throws {
         do {
             let database = try open()

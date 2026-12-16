@@ -667,6 +667,8 @@ extension Database {
         /// Each view that read a value the transaction names, or a list of its type, refreshes, as does one that read a
         /// draft the transaction changed.
         func mergeChanges(from transaction: Transaction) {
+            // A value the server confirmed is saved as it was, so only what reads its tag or pending state refreshes.
+            for id in transaction.confirmed { notify(.value(id)) }
             for id in transaction.ids {
                 notify(.value(id))
                 notify(.values(id.type, id.zone))
