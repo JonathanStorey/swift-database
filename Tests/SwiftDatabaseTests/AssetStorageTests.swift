@@ -168,15 +168,82 @@ private struct Gallery: Codable, Identifiable {
 
     // MARK: Removing unused files
 
-    @Test func reopeningRemovesFilesNothingNames() throws {
+    @Test func replacingAFileDeletesTheOldOneAtOnce() throws {
+        let database = try open()
+        try database.transaction { $0.insert(Photo(id: "1", image: bytes)) }
+        try database.transaction { $0.insert(Photo(id: "1", image: other)) }
+        #expect(files() == [other.assetName])
+    }
+
+    @Test func deletingAValueDeletesItsFileAtOnce() throws {
+        let database = try open()
+        try database.transaction { $0.insert(Photo(id: "1", image: bytes)) }
+        try database.transaction { $0.delete(Photo.self, id: "1") }
+        #expect(files().isEmpty)
+    }
+
+    @Test func aFileAnotherValueNamesStays() throws {
+        let database = try open()
+        try database.transaction {
+            $0.insert(Photo(id: "1", image: bytes))
+            $0.insert(Photo(id: "2", image: bytes))
+        }
+        try database.transaction { $0.delete(Photo.self, id: "1") }
+        #expect(files() == [bytes.assetName])
+    }
+
+    @Test func editingApartFromAFileKeepsIt() throws {
+        let database = try open()
+        try database.transaction { $0.insert(Photo(id: "1", image: bytes)) }
+        try database.transaction { $0.insert(Photo(id: "1", image: bytes, thumbnail: other)) }
+        #expect(files() == [bytes.assetName, other.assetName])
+    }
+
+    @MainActor @Test func aContextSavingADeletionDeletesTheFile() throws {
+        let database = try open()
+        try database.transaction { $0.insert(Photo(id: "1", image: bytes)) }
+        let context = TaggedDatabase.Context(database)
+        try context.delete(Photo.self, id: "1")
+        try context.save()
+        #expect(files().isEmpty)
+    }
+
+    @Test func reopeningRemovesFilesLeftBehind() throws {
         do {
             let database = try open()
             try database.transaction { $0.insert(Photo(id: "1", image: bytes)) }
-            try database.transaction { $0.insert(Photo(id: "1", image: other)) }
-            #expect(files() == [bytes.assetName, other.assetName])
         }
+        // A crash between copying a file in and saving the value naming it, and a copy cut short.
+        try other.write(to: folder.appending(path: other.assetName))
+        try other.write(to: folder.appending(path: "." + UUID().uuidString))
         _ = try open()
-        #expect(files() == [other.assetName])
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))
+        #expect(names == [bytes.assetName])
+    }
+
+    @Test func aFileDeletedBeforeTheLockIsCopiedAgain() throws {
+        let database = try open()
+        let url = try outside(bytes)
+        let adopted = database.adoptedAssets(in: [("Photo", Data(#"{"id":"1","image":"\#(url.absoluteString)"}"#.utf8))])
+        #expect(adopted == [url.absoluteString: bytes.assetName])
+        // Another database's sweep, as it opens, deletes the file before this save takes the lock.
+        try FileManager.default.removeItem(at: folder.appending(path: bytes.assetName))
+        let json = try #require(JSONRepresentation(data: Data(#"{"id":"1","image":"\#(url.absoluteString)"}"#.utf8)))
+        let value = database.adoptingAssets(in: json, type: "Photo", adopted: adopted)
+        #expect(value["image"] == .string(bytes.assetName))
+        #expect(files() == [bytes.assetName])
+    }
+
+    @Test func onlyATopLevelAssetPropertyIsResolved() throws {
+        let database = try open()
+        let name = bytes.assetName
+        let text = #"{"id":"\"image\":\"\#(name)","image":"\#(name)","nested":{"image":"\#(name)"},"thumbnail":null}"#
+        let resolved = try #require(JSONRepresentation(data: database.resolvingAssets(in: Data(text.utf8), type: "Photo")))
+        let tree = database.resolvingAssets(in: try #require(JSONRepresentation(data: Data(text.utf8))), type: "Photo")
+        #expect(resolved == tree, "The same as resolving a tree.")
+        #expect(resolved["image"] == .string(folder.appending(path: name).absoluteString))
+        #expect(resolved["nested"]?["image"] == .string(name))
+        #expect(resolved["id"] == .string(#""image":"\#(name)"#))
     }
 
     @Test func theSweepWaitsForAnotherConnectionsSave() throws {
