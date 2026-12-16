@@ -30,9 +30,9 @@ public import SwiftUI
 /// }
 /// ```
 ///
-/// `deleteRule` says what deleting the holder does, as ``Relationship/DeleteRule`` describes, and `from:` makes the
+/// `deleteRule` says what deleting the source does, as ``Relationship/DeleteRule`` describes, and `from:` makes the
 /// property the other side of a property on its target, which must point back at this property's type. The property is
-/// stored as its address alone, never in the holder's JSON, which a server never sees: the database keeps each
+/// stored as its address alone, never in the source's JSON, which a server never sees: the database keeps each
 /// reference as a row of its own.
 @attached(accessor, names: named(get))
 @attached(peer, names: prefixed(_), prefixed(`$`), prefixed(_relationship_), prefixed(_Relationship_))
@@ -187,19 +187,19 @@ extension RelationshipHandle {
 }
 
 extension References {
-    /// In a model: the references of `holder`'s property, addressed by `storage`, which decoding gave the holder's
+    /// In a model: the references of `source`'s property, addressed by `storage`, which decoding gave the source's
     /// zone, and stamped with the attribute's rule, so they reach that property on their own.
     @_documentation(visibility: internal)
-    public func held<Description>(by holder: Description.Holder, from storage: _RelationshipStorage<Description>) -> Self
-    where Description.Holder: Encodable & Identifiable & Sendable, Description.Holder.ID: Encodable, Description.Target == Target {
-        References(storage.address(of: holder), deleteRule: Description.deleteRule, inverse: Description.source)
+    public func held<Description>(by source: Description.Source, from storage: _RelationshipStorage<Description>) -> Self
+    where Description.Source: Encodable & Identifiable & Sendable, Description.Source.ID: Encodable, Description.Target == Target {
+        References(storage.address(of: source), deleteRule: Description.deleteRule, inverse: Description.inverse)
     }
 
     #if canImport(SwiftUI)
     /// In a view: these references as the view was handed them.
     @_documentation(visibility: internal)
-    public func held<Description>(by holder: Description.Holder, from storage: _RelationshipStorage<Description>) -> Self
-    where Description.Holder: View {
+    public func held<Description>(by source: Description.Source, from storage: _RelationshipStorage<Description>) -> Self
+    where Description.Source: View {
         self
     }
     #endif
@@ -433,7 +433,7 @@ extension Database {
     /// The saved values of `type` the property at `address` holds, in the order they were added, leaving out any deleted
     /// one, or for a property holding one, its newest, read in two statements, as a context reads them without drafts.
     func fetch<T: Codable & Identifiable>(_ type: T.Type, at address: Relationship.Address) throws(DatabaseError) -> [T] where T.ID: Codable & Sendable {
-        // Set by `reported(by:)`, which names the holder.
+        // Set by `reported(by:)`, which names the source.
         let source: Relationship.Reference.Path = address.source!
         let zone: Zone = address.zone ?? .default
         let ids: [T.ID] = address.ids(of: type, in: try references(of: [Snapshot.ID(type: source.type, stored: source.id, zone: zone)]))

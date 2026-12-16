@@ -66,7 +66,7 @@ struct ReferencesTests {
         #expect(shelf.$books.inverse == nil)
         #expect(Author(id: 1).$books.inverse == "authors")
         #expect(Author(id: 1).$books.deleteRule == .nullify)
-        #expect(shelf.$books.address.source?.name == "Shelf.books", "A value made in code names itself as the holder.")
+        #expect(shelf.$books.address.source?.name == "Shelf.books", "A value made in code names itself as the source.")
     }
 
     @Test func theJSONLeavesItOut() throws {
@@ -335,11 +335,11 @@ struct ReferencesTests {
         #expect(throws: DatabaseError.self, "A copy is a plain array.") { try context.fetch(books) }
         #expect(throws: DatabaseError.self) { try context.insert(Book(id: "b2"), into: books) }
         #expect(throws: DatabaseError.self, "Past the property.") { try context.fetch(shelf.books.first) }
-        #expect(throws: DatabaseError.self, "Two holders, as each property reads.") {
+        #expect(throws: DatabaseError.self, "Two sources, as each property reads.") {
             try context.fetch(book.tags.isEmpty ? shelf.books : book.shelf.map { _ in [] } ?? [])
         }
         try context.insert(Shelf(id: "s1"), into: book.shelf)
-        #expect(try context.fetch(context.fetch(book.shelf)!.books).map(\.id) == ["b1"], "A holder fetched inside, which throws there.")
+        #expect(try context.fetch(context.fetch(book.shelf)!.books).map(\.id) == ["b1"], "A source fetched inside, which throws there.")
     }
 
     @Test func fetchCountCountsWithoutDecodingAsFetchReads() throws {
@@ -415,7 +415,7 @@ struct ReferencesTests {
         try Shelf(id: "s1").$books.remove(book, using: context)
         try context.save()
         #expect(try context.fetch(Author.self, id: 1) != nil, ".nullify")
-        #expect(try context.fetch(Book.self, id: "b1") != nil, ".cascade is for deleting the holder only.")
+        #expect(try context.fetch(Book.self, id: "b1") != nil, ".cascade is for deleting the source only.")
     }
 
     @Test func aBatchRemoveDeletesOrphansAtTheEndOfItsTransaction() throws {

@@ -15,19 +15,19 @@ public import SwiftSyntaxMacros
 /// private var _notes = References<Note>()
 /// private var _relationship_notes = _RelationshipStorage<_Relationship_notes>()
 /// private enum _Relationship_notes: _RelationshipDescription {
-///     typealias Holder = Folder
+///     typealias Source = Folder
 ///     typealias Target = Note
 ///     static var name: String { "notes" }
 ///     static var isMany: Bool { \(raw: isMany) }
 ///     static var deleteRule: Relationship.DeleteRule { .cascade }
-///     static var source: String? { nil }
+///     static var inverse: String? { nil }
 /// }
 /// var $notes: References<Note> { _notes.held(by: self, from: _relationship_notes) }
 /// ```
 ///
 /// `_notes` is what a view sets, `_notes = folder.$notes`, and what it reads live. `_relationship_notes` is what
-/// a model decodes its address into, and whose type carries the description into the holder's schema, so the database
-/// knows the property before it has any value. `$notes` picks one by the holder's type: a model's is stamped with its
+/// a model decodes its address into, and whose type carries the description into the source's schema, so the database
+/// knows the property before it has any value. `$notes` picks one by the source's type: a model's is stamped with its
 /// address and the description, and a view's is the storage as it was handed.
 public struct ReferencesMacro {}
 
@@ -66,7 +66,7 @@ extension ReferencesMacro: PeerMacro {
         // The arguments as written: `deleteRule: .cascade`, or `from:` with a key path to a property of the target,
         // such as `\Folder.notes`, or `\Contact.self`.
         var deleteRule: String = "nullify"
-        var source: String?
+        var inverse: String?
         for argument in node.arguments?.as(LabeledExprListSyntax.self) ?? [] {
             switch argument.label?.text {
             case "deleteRule":
@@ -81,17 +81,17 @@ extension ReferencesMacro: PeerMacro {
                       let name = path.components.first?.component.as(KeyPathPropertyComponentSyntax.self)?.declName.baseName.text else {
                     throw MacroExpansionErrorMessage("\(possessive) from: is a key path to a property of \(property.target), such as \\\(property.target).items, or \\\(property.target).self for its own other side.")
                 }
-                source = name
+                inverse = name
             default:
                 throw MacroExpansionErrorMessage("\(attribute) takes no \(argument.label.map { "\($0.text):" } ?? "unlabeled argument").")
             }
         }
 
         // The innermost type around the property holds it.
-        let holder: String? = context.lexicalContext.lazy.compactMap { (scope: Syntax) -> String? in
+        let source: String? = context.lexicalContext.lazy.compactMap { (scope: Syntax) -> String? in
             scope.as(StructDeclSyntax.self)?.name.text ?? scope.as(ClassDeclSyntax.self)?.name.text ?? scope.as(ActorDeclSyntax.self)?.name.text
         }.first
-        guard let holder else {
+        guard let source else {
             throw MacroExpansionErrorMessage("\(attribute) must be on a property of a struct, class or actor.")
         }
 
@@ -105,12 +105,12 @@ extension ReferencesMacro: PeerMacro {
             "private var _relationship_\(raw: property.name) = _RelationshipStorage<\(raw: marker)>()",
             """
             private enum \(raw: marker): _RelationshipDescription {
-                typealias Holder = \(raw: holder)
+                typealias Source = \(raw: source)
                 typealias Target = \(raw: property.target)
                 static var name: String { "\(raw: property.name)" }
                 static var isMany: Bool { \(raw: isMany) }
                 static var deleteRule: Relationship.DeleteRule { .\(raw: deleteRule) }
-                static var source: String? { \(raw: source.map { "\"\($0)\"" } ?? "nil") }
+                static var inverse: String? { \(raw: inverse.map { "\"\($0)\"" } ?? "nil") }
             }
             """,
             """

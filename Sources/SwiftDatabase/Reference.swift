@@ -100,19 +100,19 @@ public struct Reference<Target: Codable & Identifiable>: Hashable where Target.I
 extension Reference: Sendable, RelationshipHandle {}
 
 extension Reference {
-    /// In a model: the reference of `holder`'s property, addressed by `storage`, which decoding gave the holder's
+    /// In a model: the reference of `source`'s property, addressed by `storage`, which decoding gave the source's
     /// zone, and stamped with the attribute's rule, so it reaches that property on its own.
     @_documentation(visibility: internal)
-    public func held<Description>(by holder: Description.Holder, from storage: _RelationshipStorage<Description>) -> Self
-    where Description.Holder: Encodable & Identifiable & Sendable, Description.Holder.ID: Encodable, Description.Target == Target {
-        Reference(storage.address(of: holder), deleteRule: Description.deleteRule, inverse: Description.source)
+    public func held<Description>(by source: Description.Source, from storage: _RelationshipStorage<Description>) -> Self
+    where Description.Source: Encodable & Identifiable & Sendable, Description.Source.ID: Encodable, Description.Target == Target {
+        Reference(storage.address(of: source), deleteRule: Description.deleteRule, inverse: Description.inverse)
     }
 
     #if canImport(SwiftUI)
     /// In a view: this reference as the view was handed it.
     @_documentation(visibility: internal)
-    public func held<Description>(by holder: Description.Holder, from storage: _RelationshipStorage<Description>) -> Self
-    where Description.Holder: View {
+    public func held<Description>(by source: Description.Source, from storage: _RelationshipStorage<Description>) -> Self
+    where Description.Source: View {
         self
     }
     #endif

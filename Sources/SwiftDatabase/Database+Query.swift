@@ -248,9 +248,9 @@ extension Relationship {
     /// id meets `condition`, as `exists`, and how many it holds, as `count`, or `nil` when `condition` has no SQL. Each
     /// reads the rows of `references` as `l`.
     ///
-    /// Either end of a reference may be the holder, as on a property that is its own other side, so `condition` is
+    /// Either end of a reference may be the source, as on a property that is its own other side, so `condition` is
     /// asked once for each, given the SQL that reads the other end's id, and each end is read on its own: SQLite reads
-    /// an `OR` of both ends by scanning every reference, for each value tested. The holder's end is matched by its
+    /// an `OR` of both ends by scanning every reference, for each value tested. The source's end is matched by its
     /// type, property and id, the value's own columns, which the `references_source` and `references_target` indexes
     /// serve. The other end's id reads as `json_each` reads an element: a number or text as itself, an object as JSON.
     /// Only references in the value's own zone count, since a value with the same id in another zone holds its own. A

@@ -275,7 +275,7 @@ own method to remove. Twenty thousand values take about 200 ms. Tested by `Local
 ## Reading values
 
 **Fetching one value by its id.** `fetch(_:id:in:)` reads through `fetch(_:ids:in:drafted:)`, which asks `json(of:)`
-for the row by its primary key, resolves its asset names to files, and decodes it with the holder and zone in the
+for the row by its primary key, resolves its asset names to files, and decodes it with the source and zone in the
 decoder's `userInfo`, so each `@Reference` and `@References` property knows its address. A key an older version never
 wrote is filled first. Tested by `LocalDatabaseTests.savesFetchesAndRemovesByID`.\
 **Grade: A.**
@@ -551,8 +551,8 @@ still touches it, checked again whenever the deletion grows, so a tag shared wit
 `ContextTests.deleteOrphansFollowsACascadeAndWhatOnlyTheDeletedHeld`.\
 **Grade: A.**
 
-**A one-sided reference.** Its target has no property, so deleting the holder only deletes the reference, and deleting
-the target removes it from the holder's list. Tested by `ContextTests.aOneSidedReferenceKeepsItsTarget` and
+**A one-sided reference.** Its target has no property, so deleting the source only deletes the reference, and deleting
+the target removes it from the source's list. Tested by `ContextTests.aOneSidedReferenceKeepsItsTarget` and
 `ContextTests.aDeletedOneSidedTargetLeavesItsHolder`.\
 **Grade: A.**
 
@@ -588,7 +588,7 @@ one `Reference` row from the side without `from:`, so the two sides never disagr
 
 **Naming the property, not reading it.** The `@autoclosure` reads `note.tags` under the task-local
 `Relationship.Address.reading`, and the macro's getter reports the address it was read from, so the call learns the
-holder, its zone and the property. A model holds no references, so `note.tags` itself is always empty. A plain array,
+source, its zone and the property. A model holds no references, so `note.tags` itself is always empty. A plain array,
 `note.tags.first`, or an expression that reads two relationships throws `.schema`. Tested by
 `ReferencesTests.aContextWritesThroughTheProperty`, `ReferencesTests.aReadOfNoPropertyThrows` and
 `ContextTests.aKeyPathThatIsNotARelationshipThrows`.\
@@ -617,12 +617,12 @@ dragged into a new order, must remove and add again every value after the new po
 **Grade: B.** Say in `Models.md` that a list keeps the order values were added in, and that an order the user chooses
 belongs in a property of the target, such as a position, sorted by the view.
 
-**Adding a reference to a holder edited in the same breath.** The holder is saved only when the database or context
+**Adding a reference to a source edited in the same breath.** The source is saved only when the database or context
 has none of it, so `note.title = "Groceries"` followed by `context.insert(tag, into: note.tags)` saves the reference
 but not the title, and the same holds for an edited target. Found in the code of both `Batch` and `Context`. Untested.\
 **Grade: B.** Say so with an example in `Models.md`: insert the edited value first, then relate it.
 
-**Adding a reference to a value deleted earlier.** The target, or the holder, is saved as new when the database or
+**Adding a reference to a value deleted earlier.** The target, or the source, is saved as new when the database or
 context has none of it, so relating a deleted tag brings it back, with the text the app passed. Found in the code.
 `ContextTests.aNewFolderAndNoteAreReferencedInOneCall` shows the new-value side.\
 **Grade: A.** The same rule as editing a value deleted elsewhere.
@@ -630,9 +630,9 @@ context has none of it, so relating a deleted tag brings it back, with the text 
 **Relating values in two zones.** References never cross zones, so `context.insert(tag, into: note.tags)` for a note
 in `"Work"` and a tag fetched from `Zone.default` finds no tag in `"Work"` and inserts a copy of it there. The two
 tags then change apart, and renaming one leaves the other. Verified with a probe on Linux.
-`ContextTests.aReferenceFetchesItsTargetsFromItsOwnZone` shows a read keeps to the holder's zone.\
-**Grade: B.** In a debug build, warn when relating copies a target into the holder's zone while another zone holds its
-id, and say in `Models.md` that relating values copies the target into the holder's zone.
+`ContextTests.aReferenceFetchesItsTargetsFromItsOwnZone` shows a read keeps to the source's zone.\
+**Grade: B.** In a debug build, warn when relating copies a target into the source's zone while another zone holds its
+id, and say in `Models.md` that relating values copies the target into the source's zone.
 
 **Removing a value a list never held, from a `.deleteOrphans` property.** `Batch.remove(tag, from: note.tags)` asks
 `connection.holds` whether the reference is saved, removes it, and adds its ends to the values released only when it
@@ -643,7 +643,7 @@ target. Tested by `ReferencesTests.aBatchRemoveOfAReferenceNeverHeldKeepsItsTarg
 **Grade: A.**
 
 **Removing a reference from a `.deleteOrphans` property.** Both ends are checked once every change is written, so a
-value moved within one save, removed from one holder and added to another, stays, and one nothing holds goes. Tested
+value moved within one save, removed from one source and added to another, stays, and one nothing holds goes. Tested
 by `ReferencesTests.removingFromADeleteOrphansPropertyDeletesWhatNothingHoldsAtSave`,
 `ReferencesTests.aValueMovedWithinOneSaveStays` and
 `ReferencesTests.pointingADeleteOrphansValueElsewhereLetsGoOfTheOldOne`.\

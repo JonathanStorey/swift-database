@@ -84,12 +84,12 @@ extension Database {
                 }
             }
             for (path, relationship) in relationships.sorted(by: { $0.key < $1.key }) where relationship.isSource {
-                let holder: String = String(path.prefix(while: { $0 != "." }))
+                let sourceType: String = String(path.prefix(while: { $0 != "." }))
                 let name: String = String(path.drop(while: { $0 != "." }).dropFirst())
-                guard let source = ids[holder]?.first else { continue }
-                let targets = (ids[relationship.target] ?? []).filter { relationship.target != holder || $0 != source }.prefix(relationship.isMany ? 3 : 1)
+                guard let source = ids[sourceType]?.first else { continue }
+                let targets = (ids[relationship.target] ?? []).filter { relationship.target != sourceType || $0 != source }.prefix(relationship.isMany ? 3 : 1)
                 for target in targets {
-                    let reference = Relationship.Reference(source: .init(type: holder, path: name, id: source),
+                    let reference = Relationship.Reference(source: .init(type: sourceType, path: name, id: source),
                                                            target: .init(type: relationship.target, path: relationship.inverse, id: target))
                     guard let json = try? JSONRepresentation(reference) else { continue }
                     snapshots.append(Snapshot(id: Snapshot.ID(Relationship.Reference.self, id: reference.id, zone: zone),
@@ -166,7 +166,7 @@ private extension JSONSchema {
     /// or plain ones when `plain` is true, as for an id. Each index takes the next of each kind's values, in turn.
     ///
     /// A recursive type's `reference` is `null`, so only a sample whose arrays are empty or whose optionals are `null`
-    /// decodes, and the rest are left out. A `@Reference` or `@References` property is left out, since the holder's
+    /// decodes, and the rest are left out. A `@Reference` or `@References` property is left out, since the source's
     /// JSON never holds it.
     func sample(_ index: Int, plain: Bool = false) -> JSONRepresentation {
         switch self {

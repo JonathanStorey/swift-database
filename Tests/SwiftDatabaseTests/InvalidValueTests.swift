@@ -77,11 +77,11 @@ struct InvalidValueTests {
         #expect(thrown.flatMap(message) != nil)
         #expect(!context.hasChanges, "Neither the shelf nor the reference was drafted.")
 
-        var holder = Shelf(id: "t")
-        holder.value = .nan
+        var source = Shelf(id: "t")
+        source.value = .nan
         thrown = nil
-        do { try database.transaction { try $0.insert(Reading(id: "2", value: 2), into: holder.readings) } } catch { thrown = error }
-        #expect(thrown.flatMap(message) != nil, "A holder JSON cannot hold.")
+        do { try database.transaction { try $0.insert(Reading(id: "2", value: 2), into: source.readings) } } catch { thrown = error }
+        #expect(thrown.flatMap(message) != nil, "A source JSON cannot hold.")
         #expect(try database.fetch(Reading.self, id: "2") == nil)
     }
 

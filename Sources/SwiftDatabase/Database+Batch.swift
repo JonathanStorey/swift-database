@@ -120,13 +120,13 @@ extension Database {
         /// whose, as `Relationship.Address.reported(by:)` describes.
         ///
         /// A side holding one value holds only the new one, so adding a note to a folder takes it out of its old
-        /// folder. A reference already there keeps its place. A holder or target with no saved value is inserted, as
+        /// folder. A reference already there keeps its place. A source or target with no saved value is inserted, as
         /// `insert(_:in:)` inserts it, so a new folder and a new note are related in one call.
         ///
         /// `transaction(_:)` throws `DatabaseError.schema`, saving nothing, when the property relates a value to itself.
         ///
         /// - Throws: `DatabaseError.schema` when `values` reads no `@References` property, as a plain array does, and
-        ///   `.invalidValue` when the holder or `target` cannot be encoded.
+        ///   `.invalidValue` when the source or `target` cannot be encoded.
         public mutating func insert<Target: Codable & Identifiable>(
             _ target: Target, into values: @autoclosure () throws(DatabaseError) -> [Target], in zone: Zone = .default
         ) throws(DatabaseError) where Target.ID: Codable & Sendable {
@@ -202,15 +202,15 @@ extension Database {
             reference(targetID, of: Target.self, sourceID, of: Source.self, name: keyPath.relationshipEnd()?.path, in: zone, isAdded: false)
         }
 
-        /// Adds, or without `isAdded` removes, `target` to the property at `address`, saving the holder the address
+        /// Adds, or without `isAdded` removes, `target` to the property at `address`, saving the source the address
         /// carries and, when adding, `target`, each inserted where the database has none of it.
         ///
-        /// - Throws: `DatabaseError.invalidValue` when the holder or `target` cannot be encoded.
+        /// - Throws: `DatabaseError.invalidValue` when the source or `target` cannot be encoded.
         private mutating func reference<Target: Codable & Identifiable>(
             _ target: Target, at address: Relationship.Address, in zone: Zone, isAdded: Bool
         ) throws(DatabaseError) where Target.ID: Codable & Sendable {
             let target: Snapshot = isAdded ? try Snapshot(target, zone: zone) : Snapshot(removing: Target.self, id: target.id, zone: zone)
-            changes.append(.reference(source: try Snapshot(holderAt: address, zone: zone), target: target, name: address.source?.path, isAdded: isAdded))
+            changes.append(.reference(source: try Snapshot(sourceAt: address, zone: zone), target: target, name: address.source?.path, isAdded: isAdded))
         }
 
         /// Adds, or without `isAdded` removes, the reference from the value with `sourceID` through its property `name`
@@ -300,7 +300,7 @@ extension Database {
     /// `@References` properties given their address, or `nil` when `type` cannot read it.
     func decode<T: Decodable>(_ type: T.Type, from json: Data, id: Snapshot.ID) -> T? {
         let decoder = JSONDecoder()
-        decoder.userInfo = [.holder: Relationship.Reference.Path(type: id.type, path: nil, stored: id.id), .zone: id.zone]
+        decoder.userInfo = [.source: Relationship.Reference.Path(type: id.type, path: nil, stored: id.id), .zone: id.zone]
         do { return try decoder.decode(type, from: json, defaults: Self.defaults) } catch {
             // A value this version cannot read means a property's type changed in a way this version cannot take.
             warn("\(id.text) cannot be read as \(T.self), fetched as missing: \(error)")
@@ -388,8 +388,8 @@ extension Database {
             }
 
             // Each value a `.deleteOrphans` property let go of by removing its reference, rather than by deleting its
-            // holder, is deleted, by its own rules, when nothing holds it now that every change is written. So a value
-            // moved within one save, removed from one holder and added to another, stays.
+            // source, is deleted, by its own rules, when nothing holds it now that every change is written. So a value
+            // moved within one save, removed from one source and added to another, stays.
             var candidates: [Snapshot.ID] = []
             for (reference, zone) in released {
                 for (near, far) in [(reference.source, reference.target), (reference.target, reference.source)] {
@@ -661,19 +661,19 @@ extension Database.Snapshot {
         self.init(id: ID(type, id: id, zone: zone), json: nil, tag: nil)
     }
 
-    /// A row from the app that saves the holder `address` carries, as its property was read, in `zone`. The address
+    /// A row from the app that saves the source `address` carries, as its property was read, in `zone`. The address
     /// names its row, so a value stored under a key, as `@DataStorage` stores one, is its stored row, and a fetched
     /// value is its own.
     ///
-    /// - Precondition: the address was reported by reading a value's property, which carries its holder.
-    /// - Throws: `DatabaseError.invalidValue` when the holder cannot be encoded.
-    init(holderAt address: Relationship.Address, zone: Zone) throws(DatabaseError) {
-        // `Relationship.Address.reported(by:)` returns only an address that names its holder, and reading carries it.
-        guard let holder: any Encodable & Sendable = address.holder, let source: Relationship.Reference.Path = address.source else {
-            preconditionFailure("\(address) carries no holder.")
+    /// - Precondition: the address was reported by reading a value's property, which carries its source.
+    /// - Throws: `DatabaseError.invalidValue` when the source cannot be encoded.
+    init(sourceAt address: Relationship.Address, zone: Zone) throws(DatabaseError) {
+        // `Relationship.Address.reported(by:)` returns only an address that names its source, and reading carries it.
+        guard let value: any Encodable & Sendable = address.value, let source: Relationship.Reference.Path = address.source else {
+            preconditionFailure("\(address) carries no source value.")
         }
         // A path keeps its value's id as JSON text.
-        try self.init(id: ID(type: source.type, stored: source.id, zone: zone), encoding: holder)
+        try self.init(id: ID(type: source.type, stored: source.id, zone: zone), encoding: value)
     }
 
     /// A row from the app that stores `value` under `key` in `zone`.
