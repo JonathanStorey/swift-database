@@ -149,4 +149,34 @@ struct ObserveTests {
         #expect(lock.withLock { $0 } == 1)
         _ = observer
     }
+
+    @Test @MainActor func anotherConnectionsCommitIsHeardAsTheAppBecomesActive() throws {
+        let file: URL = URL.temporaryDirectory.appending(components: UUID().uuidString, "Notes.sqlite")
+        let database = try LocalDatabase(for: [Note.self], file: file)
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
+        let context = LocalDatabase.Context(database)
+        let first = try context.observe(Note.self, id: "1", zone: nil).stamp
+        let heard = Mutex<[Set<LocalDatabase.Snapshot.ID>]>([])
+        let observer = database.observe { transaction in heard.withLock { $0.append(transaction.ids) } }
+        context.followOtherConnections()
+        database.waitForObservers()
+        #expect(heard.withLock { $0 }.isEmpty, "Nothing else committed.")
+
+        // An app extension's database on the same file.
+        let other = try LocalDatabase(for: [Note.self], file: file)
+        try other.transaction { batch in
+            batch.insert(Note(id: "2", title: "B"))
+            batch.delete(Note.self, id: "1")
+        }
+        #expect(context.isCurrent(first, observing: false), "Nothing in this process said so.")
+        context.followOtherConnections()
+        database.waitForObservers()
+        #expect(heard.withLock { $0 } == [[LocalDatabase.Snapshot.ID(type: "Note", id: "2", zone: .default)]],
+                "Every stored value, once, whichever context asks first.")
+        #expect(!context.isCurrent(first, observing: false), "What the context read, the deleted value too, reads again.")
+        let second = try context.observe(Note.self, id: "1", zone: nil).stamp
+        context.followOtherConnections()
+        #expect(context.isCurrent(second, observing: false), "Once.")
+        _ = observer
+    }
 }

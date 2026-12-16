@@ -1089,7 +1089,7 @@ struct ContextAutosaveTests {
         let context = try context(autosave: .whenIdle(for: .milliseconds(20)))
         try context.database.execute(#"CREATE TEMP TRIGGER refuse BEFORE INSERT ON "values" BEGIN SELECT RAISE(ABORT, 'refused'); END"#)
         var heard: [DatabaseError] = []
-        context.errorHandler = { heard.append($0) }
+        context.errorHandlers.append((UUID(), { heard.append($0) }))
         context.insert(Note(id: "1", title: "A"))
         try await Task.sleep(for: .milliseconds(200))
         #expect(context.hasChanges)

@@ -146,6 +146,8 @@ public final class Database<Server: SyncableServer>: Sendable {
         // count. The limit keeps each table's count to a sample.
         try execute("PRAGMA analysis_limit = 400")
         try execute("PRAGMA optimize = 0x10002")
+        // Read once the file is set up: on macOS it changed during setup, read just after the connection opened.
+        noticeOtherConnections()
     }
 
     deinit {

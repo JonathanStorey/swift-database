@@ -56,9 +56,20 @@ extension Database {
         /// changed since, such as a key another device saved, so it takes back only this context's change. Undo after
         /// `save()` is a change of its own, which the next save writes, as in Core Data, and `rollback()` forgets every
         /// change it could undo. A value `@DataStorage` stores saves at once and is never undone, as `@AppStorage`'s
-        /// isn't. Setting another manager forgets what the old one held for this context.
+        /// isn't.
+        ///
+        /// Setting another manager, such as another window's as it becomes key, or `nil`, records what follows there,
+        /// or nowhere, and leaves the old one able to undo what it holds, and each redo goes back to the manager that
+        /// undid.
         public var undoManager: UndoManager? {
-            didSet { if oldValue !== undoManager { oldValue?.removeAllActions(withTarget: self) } }
+            didSet { if let undoManager { undoManagers.add(undoManager) } }
+        }
+        /// Each manager this context recorded with, until it is released, so `forgetUndo()` reaches them all.
+        private let undoManagers = NSHashTable<UndoManager>.weakObjects()
+
+        /// Removes what every manager this context recorded with holds for it.
+        private func forgetUndo() {
+            for manager in undoManagers.allObjects { manager.removeAllActions(withTarget: self) }
         }
         #endif
         /// The draft of each value this context changed since it last saved or rolled back.
@@ -67,15 +78,16 @@ extension Database {
         /// exactly what it changed, as `Dependency` names them.
         @ObservationIgnored var drafts: [Snapshot.ID: Draft] = [:]
         /// What hears each error this context catches where the app cannot, such as a failed autosave or a wrapper's
-        /// write, as `onDatabaseError(perform:)` sets it.
-        @ObservationIgnored var errorHandler: ((DatabaseError) -> Void)? {
+        /// write: each shown view's `onDatabaseError(perform:)` action, in the order the views appeared, the last one
+        /// hearing it, so one view disappearing hands errors back to the one shown before it.
+        @ObservationIgnored var errorHandlers: [(view: UUID, action: (DatabaseError) -> Void)] = [] {
             didSet {
-                guard let errorHandler, let error = unreported else { return }
+                guard let handler = errorHandlers.last, let error = unreported else { return }
                 unreported = nil
-                errorHandler(error)
+                handler.action(error)
             }
         }
-        /// An error caught before any view set `errorHandler`, such as the `database(for:)` modifier's failed open, which
+        /// An error caught before any view set a handler, such as the `database(for:)` modifier's failed open, which
         /// the first handler set hears.
         @ObservationIgnored var unreported: DatabaseError?
         /// How many times each dependency has changed, so a view that kept what it read can tell whether it still
@@ -90,8 +102,10 @@ extension Database {
         private let observer: Observer
         /// The wait before a `.whenIdle` autosave, restarted by each change.
         @ObservationIgnored private var autosaveTask: Task<Void, Never>?
-        /// The observers of the app becoming inactive, removed as this context is released.
-        @ObservationIgnored nonisolated(unsafe) private var deactivations: [any NSObjectProtocol] = []
+        /// The observers of the app becoming inactive or active, removed as this context is released.
+        @ObservationIgnored nonisolated(unsafe) private var appObservers: [any NSObjectProtocol] = []
+        /// `PRAGMA data_version` as this context last followed it, which only another connection's commit changes.
+        @ObservationIgnored private var dataVersion: String?
 
         /// A context on `database`, saving as `autosave` says, following each transaction the database commits from
         /// then on.
@@ -118,29 +132,39 @@ extension Database {
                     }
                 }
             }
+            dataVersion = database.noticeOtherConnections()
             // The app stopping being active: a window losing focus, the app switcher, another app or quitting. A
             // scene's phase misses the app switcher and every case on the Mac, so the system's own notifications are
             // read instead. Elsewhere, such as on Linux, there are none.
             #if os(iOS) || os(tvOS) || os(visionOS)
-            let names: [Notification.Name] = [UIScene.willDeactivateNotification]
+            let resigning: [Notification.Name] = [UIScene.willDeactivateNotification]
+            let activating: [Notification.Name] = [UIScene.didActivateNotification]
             #elseif os(macOS)
-            let names: [Notification.Name] = [NSApplication.willResignActiveNotification, NSApplication.willTerminateNotification]
+            let resigning: [Notification.Name] = [NSApplication.willResignActiveNotification, NSApplication.willTerminateNotification]
+            let activating: [Notification.Name] = [NSApplication.didBecomeActiveNotification]
             #else
-            let names: [Notification.Name] = []
+            let resigning: [Notification.Name] = []
+            let activating: [Notification.Name] = []
             #endif
-            deactivations = names.map { name in
+            appObservers = resigning.map { name in
                 NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated { if self?.autosave != nil { self?.saveAutomatically() } }
+                }
+            }
+            // The app coming back, after an extension, such as a widget or a share sheet, may have written to the file.
+            appObservers += activating.map { name in
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.followOtherConnections() }
                 }
             }
         }
 
         isolated deinit {
             transactions.finish()
-            for deactivation in deactivations { NotificationCenter.default.removeObserver(deactivation) }
+            for observer in appObservers { NotificationCenter.default.removeObserver(observer) }
             #if canImport(Darwin)
-            // The manager holds this context unowned, so it must forget it.
-            undoManager?.removeAllActions(withTarget: self)
+            // Each manager holds this context unowned, so it must forget it.
+            forgetUndo()
             #endif
         }
 
@@ -644,7 +668,7 @@ extension Database {
             for (id, draft) in dropped { changed(id, from: draft.ours, to: draft.base) }
             notify(.drafts)
             #if canImport(Darwin)
-            undoManager?.removeAllActions(withTarget: self)
+            forgetUndo()
             #endif
         }
 
@@ -666,6 +690,17 @@ extension Database {
         ///
         /// Each view that read a value the transaction names, or a list of its type, refreshes, as does one that read a
         /// draft the transaction changed.
+        /// Tells every view that read anything from this context to read it again, when another connection, such as an
+        /// app extension's, committed since the context last looked, as the app becoming active asks. The database hands
+        /// every observer a transaction naming every stored value, which a value deleted outright is not among, so
+        /// the views are told here.
+        func followOtherConnections() {
+            let version: String? = database.noticeOtherConnections()
+            guard version != dataVersion else { return }
+            dataVersion = version
+            notify(.anything)
+        }
+
         func mergeChanges(from transaction: Transaction) {
             // A value the server confirmed is saved as it was, so only what reads its tag or pending state refreshes.
             for id in transaction.confirmed { notify(.value(id)) }
@@ -810,10 +845,13 @@ extension Database {
             draft.ours = json
             changed(identifier, from: old, to: json)
             #if canImport(Darwin)
-            guard old != json, let undoManager else { return }
+            // An undo or redo, which may run in another window's manager than the one recording, registers its opposite
+            // with the manager running it.
+            let manager: UndoManager? = undoManagers.allObjects.first { $0.isUndoing || $0.isRedoing } ?? undoManager
+            guard old != json, let manager else { return }
             // Undoing writes `old` back, merged onto whatever the value holds by then, so a key changed since, such as
             // by another device, keeps that change. Writing it registers the redo, as the manager is undoing.
-            undoManager.registerUndo(withTarget: self) { context in
+            manager.registerUndo(withTarget: self) { context in
                 let now: JSONRepresentation? = context.draft(for: identifier).ours
                 var restored: JSONRepresentation? = old
                 if now != json, let old, let now {
@@ -902,6 +940,9 @@ extension Database.Context {
         case references(Relationship.Reference.Path, Zone)
         /// Whether anything is unsaved.
         case drafts
+        /// Anything at all, which every read depends on, since another connection's commits, such as an app
+        /// extension's, name nothing.
+        case anything
     }
 
     /// A read's values, the zone they are in, and what they depend on as a list, apart from each value itself.
@@ -915,6 +956,7 @@ extension Database.Context {
     /// Observes `dependency` for the view reading it, as an `@Observable` property's getter does.
     private func observe(_ dependency: Dependency) {
         access(keyPath: \.[changes: dependency])
+        access(keyPath: \.[changes: Dependency.anything])
     }
 
     /// Tells each view that observed `dependency` that it changed, as an `@Observable` property's setter does.
@@ -1008,7 +1050,9 @@ extension Database.Context: RecordsContext {
         let dependencies: [Dependency] = dependencies(of: type, where: predicate, sortBy: sortBy, in: zone)
         let values: [T] = try fetch(type, where: predicate, sortBy: sortBy, offset: 0, limit: limit, observing: zone)
         var observed: Observed<T> = observed((values, zone, dependencies))
-        if let limit, values.count == limit { observed.count = try fetchCount(type, where: predicate, observing: zone) }
+        // A page short of `limit` may still have more past it, when a value it read could not be decoded, so a limited
+        // read is always counted, and the count includes those values.
+        if limit != nil { observed.count = try fetchCount(type, where: predicate, observing: zone) }
         return observed
     }
 
@@ -1089,7 +1133,7 @@ extension Database.Context: RecordsContext {
 
     func log(_ error: DatabaseError, _ text: String) {
         database.log(error, text)
-        errorHandler?(error)
+        errorHandlers.last?.action(error)
     }
 
     /// `read` with what the list depends on, and each value its own id, as they are now.
@@ -1098,8 +1142,8 @@ extension Database.Context: RecordsContext {
                  stamps: read.values.map { stamp([.value(Database.Snapshot.ID(T.self, id: $0.id, zone: read.zone))]) })
     }
 
-    /// Each of `dependencies` with how many times it has changed.
+    /// Each of `dependencies`, and `.anything`, with how many times it has changed.
     private func stamp(_ dependencies: [Dependency]) -> Stamp {
-        Dictionary(dependencies.map { (AnyHashable($0), versions[$0, default: 0]) }) { first, _ in first }
+        Dictionary((dependencies + [.anything]).map { (AnyHashable($0), versions[$0, default: 0]) }) { first, _ in first }
     }
 }

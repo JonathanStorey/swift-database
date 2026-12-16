@@ -91,21 +91,35 @@ struct ContextUndoTests {
         #expect(context.undoManager?.canUndo == false)
     }
 
-    @Test func anotherManagerOrAReleasedContextLeavesNothingToUndo() throws {
-        let manager = UndoManager()
-        manager.groupsByEvent = false
+    @Test func eachWindowsManagerUndoesWhatWasDoneInItUntilTheContextIsReleased() throws {
+        let first = UndoManager(), second = UndoManager()
+        first.groupsByEvent = false
+        second.groupsByEvent = false
+        /// Runs `change` as one group in `manager`, as a button in its window would.
+        func act(in manager: UndoManager, _ change: () -> Void) {
+            manager.beginUndoGrouping()
+            change()
+            manager.endUndoGrouping()
+        }
         do {
             let context = LocalDatabase.Context(try LocalDatabase(for: [Card.self], file: nil))
-            context.undoManager = manager
-            step(context) { context.insert(Card(id: "c1", title: "A", body: "1")) }
-            #expect(manager.canUndo)
-            context.undoManager = UndoManager()
-            #expect(!manager.canUndo, "The old manager forgets this context.")
-            context.undoManager = manager
-            step(context) { context.insert(Card(id: "c1", title: "B", body: "1")) }
-            #expect(manager.canUndo)
+            try context.database.transaction { $0.insert(Card(id: "c1", title: "A", body: "1")) }
+            context.undoManager = first
+            act(in: first) { context.insert(Card(id: "c1", title: "B", body: "1")) }
+            // The second window becomes key.
+            context.undoManager = second
+            act(in: second) { context.insert(Card(id: "c1", title: "B", body: "2")) }
+            #expect(first.canUndo, "The first window still undoes what was done in it.")
+            first.undo()
+            #expect(try context.fetch(Card.self, id: "c1") == Card(id: "c1", title: "A", body: "2"), "Only its own change is taken back.")
+            #expect(first.canRedo && !second.canRedo, "The redo goes back to the manager that undid.")
+            first.redo()
+            #expect(try context.fetch(Card.self, id: "c1")?.title == "B")
+            context.undoManager = nil
+            context.insert(Card(id: "c1", title: "C", body: "2"))
+            #expect(second.canUndo, "Recording nowhere leaves what each manager holds.")
         }
-        #expect(!manager.canUndo, "A released context leaves nothing behind to undo.")
+        #expect(!first.canUndo && !second.canUndo, "A released context leaves nothing behind to undo in any window.")
     }
 
     @Test func aChangeThatChangesNothingIsNotRecorded() throws {

@@ -58,8 +58,9 @@ extension RecordsContext {
     /// Reports `error`, caught doing what `text` says, as `Database.log(_:_:)` does: a mistake in the app's code as an
     /// Xcode runtime warning, anything else in the log.
     func log(_ error: DatabaseError, _ text: String)
-    /// What hears each error `log(_:_:)` reports, as `onDatabaseError(perform:)` sets it.
-    var errorHandler: ((DatabaseError) -> Void)? { get set }
+    /// What hears each error `log(_:_:)` reports, as each shown view's `onDatabaseError(perform:)` adds it, the last one
+    /// hearing it.
+    var errorHandlers: [(view: UUID, action: (DatabaseError) -> Void)] { get set }
     #if canImport(Darwin)
     /// Where the context records each change so it can be undone, as `databaseUndo(_:)` sets it.
     var undoManager: UndoManager? { get set }
@@ -242,7 +243,8 @@ extension Records {
         /// The values loaded, as the body read them, with what each depends on.
         let observed: Observed<Value>
         /// How many values there are, loaded or not, as `Context.fetchCount(_:where:)` counts them, so that `count` below it
-        /// means `loadMore()` shows more. Without a `batchSize`, every value is loaded, so it is `count`.
+        /// means `loadMore()` may show more. Without a `batchSize`, every value is loaded, so it is `count`. A stored
+        /// value the type cannot decode is counted and never loaded, so `count` stays below it.
         ///
         /// ```swift
         /// if $notes.count < $notes.totalCount { ProgressView() }
@@ -253,6 +255,8 @@ extension Records {
         }
         /// How many batches are loaded, at least 1.
         private let batches: Int
+        /// How many values each batch reads, or `nil` when every value is loaded.
+        private let batchSize: Int?
         /// The context the values came from and each change goes to, or `nil` when no `database` modifier put one in
         /// the environment, as in a preview without one.
         private let context: (any RecordsContext)?
@@ -287,6 +291,7 @@ extension Records {
             }
             self.observed = observed
             self.batches = batches
+            self.batchSize = batchSize.map { Swift.max($0, 1) }
             self.context = context
             self.zone = zone
             self.load = load
@@ -310,10 +315,11 @@ extension Records {
             return value
         }
 
-        /// Loads one more batch, or does nothing once every value is loaded, so a last row that appears again loads
-        /// nothing.
+        /// Loads one more batch, or does nothing once every stored value was read, so a last row that appears again
+        /// loads nothing. A value the type cannot decode is read and left out, so it ends neither a batch nor the
+        /// loading, though `totalCount` counts it.
         @MainActor public func loadMore() {
-            if count < totalCount { load(batches + 1) }
+            if let batchSize, batchSize * batches < totalCount { load(batches + 1) }
         }
 
         /// Drafts `value` in the context, in this list's zone, as `Context.insert(_:)` does. It shows wherever `sortBy`

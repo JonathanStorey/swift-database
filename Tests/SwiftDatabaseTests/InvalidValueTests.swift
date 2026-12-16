@@ -59,7 +59,7 @@ struct InvalidValueTests {
     @Test func aContextKeepsTheLastDraftAndReportsIt() throws {
         let context = LocalDatabase.Context(try database())
         var heard: [DatabaseError] = []
-        context.errorHandler = { heard.append($0) }
+        context.errorHandlers.append((UUID(), { heard.append($0) }))
         context.insert(Reading(id: "1", value: 1))
         context.insert(Reading(id: "1", value: .nan))
         #expect(try context.fetch(Reading.self, id: "1")?.value == 1, "The last value that could be saved.")
@@ -89,10 +89,26 @@ struct InvalidValueTests {
         let context = LocalDatabase.Context(try database())
         context.unreported = .invalidValue("The file could not open.")
         var heard: [DatabaseError] = []
-        context.errorHandler = { heard.append($0) }
+        context.errorHandlers.append((UUID(), { heard.append($0) }))
         #expect(heard.count == 1)
         #expect(context.unreported == nil)
-        context.errorHandler = { heard.append($0) }
+        context.errorHandlers.append((UUID(), { heard.append($0) }))
         #expect(heard.count == 1, "Heard once.")
+    }
+
+    @Test func theLastViewShownHearsAndOneDisappearingHandsBack() throws {
+        let context = LocalDatabase.Context(try database())
+        var heard: [String] = []
+        let list = UUID(), detail = UUID()
+        context.errorHandlers.append((list, { _ in heard.append("list") }))
+        context.errorHandlers.append((detail, { _ in heard.append("detail") }))
+        context.log(.invalidValue("x"), "testing")
+        context.errorHandlers.removeAll { $0.view == detail }
+        context.log(.invalidValue("x"), "testing")
+        context.errorHandlers.append((detail, { _ in heard.append("detail") }))
+        // The list disappears before the detail, as a navigation pop can order them.
+        context.errorHandlers.removeAll { $0.view == list }
+        context.log(.invalidValue("x"), "testing")
+        #expect(heard == ["detail", "list", "detail"])
     }
 }
