@@ -669,10 +669,36 @@ extension Database {
         func mergeChanges(from transaction: Transaction) {
             // A value the server confirmed is saved as it was, so only what reads its tag or pending state refreshes.
             for id in transaction.confirmed { notify(.value(id)) }
+            // Each view reads again on its own once told, so only what this context holds is read here.
+            var lists: Set<Dependency> = []
             for id in transaction.ids {
                 notify(.value(id))
-                notify(.values(id.type, id.zone))
-                guard let found: [Snapshot.ID: Data] = try? database.json(of: [id]) else { continue }
+                lists.insert(.values(id.type, id.zone))
+            }
+            for list in lists { notify(list) }
+            // The value at each end of a drafted reference, whose deletion elsewhere drops the reference.
+            var ends: Set<Snapshot.ID> = []
+            for (key, draft) in drafts where key.type == Relationship.Reference.typeName {
+                guard let reference = draft.ours.flatMap({ try? $0.decode(Relationship.Reference.self) }) else { continue }
+                for end in [reference.source, reference.target] { ends.insert(Snapshot.ID(type: end.type, stored: end.id, zone: key.zone)) }
+            }
+            // What is read: each drafted value, and each value a drafted reference names that this context does not
+            // keep, to see whether it was deleted. A value list reads `values` alone, so a reference is read by itself.
+            var values: [Snapshot.ID] = []
+            var references: [Snapshot.ID] = []
+            for id in transaction.ids {
+                if id.type == Relationship.Reference.typeName {
+                    if drafts[id] != nil { references.append(id) }
+                } else if drafts[id] != nil || ends.contains(id) {
+                    values.append(id)
+                }
+            }
+            guard var found: [Snapshot.ID: Data] = try? database.json(of: values) else { return }
+            for id in references {
+                guard let one: [Snapshot.ID: Data] = try? database.json(of: [id]) else { return }
+                found.merge(one) { first, _ in first }
+            }
+            for id in values + references {
                 let saved: JSONRepresentation? = found[id].flatMap(JSONRepresentation.init(data:))
                 if let draft: Draft = drafts[id], draft.base != saved {
                     let ours: JSONRepresentation? = draft.ours
