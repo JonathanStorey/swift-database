@@ -18,6 +18,17 @@ struct ContextTests {
         LocalDatabase.Context(try LocalDatabase(for: types, file: nil))
     }
 
+    @Test func aQueryIsKeyedByWhatSQLiteRuns() throws {
+        let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
+        func search(_ text: String) -> Predicate<Note> { #Predicate { $0.title.contains(text) } }
+        let first: [String]? = context.query(Note.self, where: search("a"), zone: nil)
+        #expect(first != nil)
+        #expect(context.query(Note.self, where: search("a"), zone: nil) == first, "A predicate made again, as a body run does.")
+        #expect(context.query(Note.self, where: search("b"), zone: nil) != first, "Another search.")
+        #expect(context.query(Note.self, where: search("a"), zone: "Work") != first, "Another zone.")
+        #expect(context.query(Note.self, where: nil, zone: nil) != first)
+    }
+
     @Test func aDraftIsReadBeforeTheDatabase() throws {
         let context = try context()
         context.insert(Note(id: "1", title: "A"))

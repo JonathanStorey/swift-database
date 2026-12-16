@@ -205,13 +205,12 @@ transaction inserts new or imported values, and saved values are edited through 
 `Batch.insert(_:in:)` and `Context.md` say so. Untested as a loss.\
 **Grade: A.** Deliberate and documented.
 
-**Inserting a value that has not changed.** `store` writes the row anyway. The value and base come out the same, but
-`modified` moves to now, and the id joins the transaction, so every observer hears it, every context reads it again,
-and each list of its type refreshes. A later `modified` also makes this device's side win a later conflict on the
-value, though nothing changed. Verified with a probe on Linux. `SaveTests.appSavesAreIdempotent` shows the value, base
-and tag stay the same.\
-**Grade: B.** Compare the stored text with the new canonical text, which costs one string comparison since both are
-canonical, and skip the write when they match, as `Context.insert(_:forKey:in:)` already does for a value under a key.
+**Inserting a value that has not changed.** `store` compares the stored text with the new canonical text, one string
+comparison since both are canonical, and writes nothing when they match. `modified` stays, so the value wins no later
+conflict it did not earn, and the id stays out of the transaction, so no observer, context or list hears it. A context
+save whose merge comes out as the saved value writes nothing the same way. Tested by
+`ObserveTests.anUnchangedInsertAndADeletionOfNothingReportNothing` and `SaveTests.appSavesAreIdempotent`.\
+**Grade: A.**
 
 **Deleting a value.** `Batch.delete(_:in:)` appends a `.row` change without JSON. `apply` runs the delete rules
 against what is saved, then `remove` deletes each row outright when it never synced, its base `null`, and otherwise
@@ -219,12 +218,11 @@ keeps it as a removal to send, its value `NULL` and its base the synced value. T
 `SaveTests.appRemovalOfUnsyncedValueDeletesIt` and `SaveTests.appRemovalOfSyncedValueLeavesDeletion`.\
 **Grade: A.**
 
-**Deleting a value that is not there.** `remove` names the id in the transaction before it looks for the row, so a
-deletion of a missing or already deleted value writes nothing but is still delivered to every observer, and each
-context reads the id and refreshes every list of its type. Found in the code.
-`SaveTests.appRemovalOfAMissingOrDeletedValueDoesNothing` shows the row stays as it was.\
-**Grade: B.** Name an id only when its row changed, as `ObserveTests.nothingChangedReportsNothing` already expects for
-an empty zone.
+**Deleting a value that is not there.** `remove` names the id in the transaction only when it found a row to remove,
+so a deletion of a missing or already deleted value writes nothing and reports nothing. Tested by
+`ObserveTests.anUnchangedInsertAndADeletionOfNothingReportNothing` and
+`SaveTests.appRemovalOfAMissingOrDeletedValueDoesNothing`.\
+**Grade: A.**
 
 **Deleting a value, then inserting it again before the deletion is sent.** The row holds a removal: its value `NULL`
 and its base the synced value. The insert reads the current value as `null`, keeps the synced base, and stores the new
@@ -512,12 +510,14 @@ read each id, reads each id's saved JSON in a statement of its own, and rebases 
 `ContextTests.aReadIsRefreshedWhenTheDatabaseChanges` and `ContextTests.aValuesReaderHearsOnlyThatValue`.\
 **Grade: A.**
 
-**A context following a large transaction.** Because `mergeChanges` reads every id singly, whether or not it has a
-draft, the main context spent about 265 ms on the main actor following a 20,000-value import that took 235 ms to
-write. Measured with a probe on Linux. Untested in the suite.\
-**Grade: B.** Read only the ids the context holds drafts of, in one statement through `json(of:)`, and read the others
-only when the context holds drafted references, which is what the reads are for. Views read again on their own once
-told.
+**A context following a large transaction.** `mergeChanges` tells each view that read a value the transaction names,
+and each list of its type once, then reads in one statement only the values the context holds drafts of, and the
+values its drafted references name, to see whether one was deleted. Each drafted reference is read by itself. Views
+read again on their own once told. Following a 20,000-value import took the main context about 40 ms on the main
+actor, down from 265 ms when it read every id singly. Measured with a probe on Linux. Behavior tested by
+`ContextTests.aSaveBetweenAnEditAndItsSaveIsMerged`, `ContextTests.anUntouchedDraftTakesTheSavedValue` and
+`ContextTests.aValueDeletedElsewhereLeavesNoReferences`.\
+**Grade: A.**
 
 **An untouched draft.** A draft whose `ours` still equals its `base`, such as one opened by a reference, takes the
 saved value. Tested by `ContextTests.anUntouchedDraftTakesTheSavedValue`.\
@@ -656,12 +656,6 @@ deleted only by `deleteDanglingReferences()`, which runs in `sync()`. A `LocalDa
 `BatchReferenceTests.aReferenceWithoutItsValueIsDeletedAfterASync`.\
 **Grade: B.** At the end of a transaction that used an id form, delete the references it added whose ends are missing,
 or say in the documentation that the values must be saved in the same transaction.
-
-**Reading a relationship by the holder's id.** `database.fetch(\Author.books, of: 1)` takes the id as
-`some Encodable`, so `of: "1"` for an `Int` id compiles and silently reads nothing, since `"1"` is another id's text.
-Verified with a probe on Linux. Tested for a matching id by `ReferencesTests.aHoldersRelationshipsReadByIDAlone`.\
-**Grade: B.** Require `Holder: Identifiable` and take `of holderID: Holder.ID`, so the compiler catches it, as
-`fetch(_:id:in:)` does.
 
 **A to-one two references hold.** Two devices may each set a note's folder before either hears the other. A read shows
 the newer, and a sync deletes the older, as [Through a server's session](#through-a-servers-session) describes. Tested
@@ -907,7 +901,7 @@ heavy work delays every later transaction for every observer, and so every view.
 
 **A transaction that changed nothing.** An empty insert or the deletion of an empty zone reports nothing. Tested by
 `ObserveTests.nothingChangedReportsNothing`.\
-**Grade: A.** An unchanged insert and the deletion of a missing id still report, as [Writing with a
+**Grade: A.** An unchanged insert and the deletion of a missing id report nothing either, as [Writing with a
 transaction](#writing-with-a-transaction) describes.
 
 ## SwiftUI wrappers
@@ -920,13 +914,13 @@ stamp. Tested by `ContextTests.aViewsLastReadIsPatchedWhereOnlyValuesChanged`,
 `ContextTests.aListHearsEditsToThePropertiesItSortsOn` and `RecordsTests.draftsAreLoadedInOrder`.\
 **Grade: A.**
 
-**The parent's body running again.** A parent's body makes the child's `@Records` anew, and each `init` stamps a new
-`made` UUID, which keys what `LastRead` holds. So every run of the parent's body, such as for each keystroke in a
-search field or a timer, fetches the child's whole list again, even when its predicate and sort are the same. Found in
-the code. `WrapperShapeTests` builds the views but does not count reads.\
-**Grade: B.** Key the read by what the query is: the predicate's SQL and arguments from `PredicateSQL`, the sort
-terms, the batch size and the zone. An equal query then keeps what it read, and a changed one reads afresh.
-`@State batches` should start over with a new key too, since a new search now keeps the batches the old one loaded.
+**The parent's body running again.** A parent's body makes the child's `@Records` anew. The read is keyed by what
+the query is: the predicate's condition and constants as SQLite runs them, the sort, the batch size and the zone. An
+equal query, such as on each keystroke of an unrelated field or a timer, keeps what `LastRead` holds and reads only
+what changed, and a changed query reads afresh. The batches loaded are kept with their query, so a new search starts
+again from one batch. A predicate SQLite cannot run falls back to a key made with each `init`. Tested for the key by
+`ContextTests.aQueryIsKeyedByWhatSQLiteRuns`. `WrapperShapeTests` builds the views but does not count reads.\
+**Grade: A.**
 
 **Loading more as the list scrolls.** With `batchSize:`, `$notes.loadMore()` asks for one more batch until everything
 is loaded, counting in SQLite with the fetch. Tested by `RecordsTests.eachBatchAddsToTheValuesBefore`,
@@ -1023,8 +1017,7 @@ server's value, so only what differs from it is sent. Tested by `SaveTests.keeps
 
 **Which edit is later.** `modified` belongs to the whole value, not to each key. A device that edits a note's title at
 10:00 and its body at 10:05 has a value modified at 10:05, so its title beats another device's title edit made at
-10:03. A device whose clock runs ahead wins every conflict it takes part in, and an unchanged insert also moves
-`modified` forward. Found in the code. Untested.\
+10:03. A device whose clock runs ahead wins every conflict it takes part in. Found in the code. Untested.\
 **Grade: B.** Keep the per-value time, which costs nothing per key. Say in `Merging.md` that the later save of the
 value wins a conflicting key, not the later edit of that key.
 
@@ -1191,22 +1184,11 @@ Each recommendation names the scenario it comes from. The order within a grade p
 
 ### B
 
-**The main context reads every id of a large transaction.** Read only the drafted ids, in one statement. From [A
-context following the database](#a-context-following-the-database).
-
-**`@Records` reads its whole list again whenever its parent's body runs.** Key the read by the query itself, and reset
-the batches with it. From [SwiftUI wrappers](#swiftui-wrappers).
-
 **Reads wait for background writes.** Add a read-only connection for reads without drafts, and document splitting long
 imports. From [Concurrency, processes and files](#concurrency-processes-and-files).
 
 **`Int` and `Date` ids come back in the order of their text.** Order an unsorted fetch by the id's value, or document
 the text order. From [Ids and identity](#ids-and-identity).
-
-**An unchanged insert writes, and a deletion of a missing value reports.** Skip both when the row would not change.
-From [Writing with a transaction](#writing-with-a-transaction).
-
-**`fetch(\Author.books, of:)` accepts an id of any type.** Take `Holder.ID`. From [References](#references).
 
 **Values copy silently between zones.** Warn in debug builds when a context relates or inserts a value into one zone
 while another zone holds its id, and document that relating copies the target. From [References](#references) and

@@ -137,8 +137,8 @@ property the list sorts by `@Indexed`, here `created`, so each batch reads only 
 [Modeling data](Models.md#index-what-a-large-list-filters-and-sorts-by) shows.
 
 > [!NOTE]
-> The view remembers how many batches it loaded, so a new predicate, such as a new search, keeps them. Give the view a
-> new identity with `.id(search)` to start again from one batch.
+> The view remembers how many batches it loaded for its query. A parent's body that runs again with the same query
+> keeps them and reads nothing, and a new predicate, such as a new search, starts again from one batch.
 
 ## Add, edit and delete rows
 

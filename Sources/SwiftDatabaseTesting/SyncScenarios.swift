@@ -248,16 +248,16 @@ public struct SyncScenarios<Harness: SyncHarness>: Sendable {
             try await sync(a, "A")
             try await sync(b, "B")
             // What B's folder holds and which folder B's note is in, `nil` when B has no such folder or note.
-            var notes: [String]? = try b.fetch(Folder.self, id: "f", in: zone) == nil ? nil : b.fetch(\Folder.notes, of: "f", in: zone).map(\.id)
-            var folder: String?? = try note("1", on: b) == nil ? nil : .some(b.fetch(\Note.folder, of: "1", in: zone)?.id)
+            var notes: [String]? = try b.fetch(Folder.self, id: "f", in: zone).map { folder in try b.fetch(folder.notes).map(\.id) }
+            var folder: String?? = try note("1", on: b).map { note in try b.fetch(note.folder)?.id }
             expect(notes == ["1"], "B's Folder \"f\" holds \(notes.map { "\($0)" } ?? "nothing, since B has no folder"), expected [\"1\"]")
             expect(folder == "f", "B's Note \"1\" is in \(folder.map { $0 ?? "no folder" } ?? "nothing, since B has no note"), expected \"f\"")
             if scenario == .removeReference {
                 try change(a) { $0.remove(id: "1", from: "f", at: \Folder.notes, in: zone) }
                 try await sync(a, "A")
                 try await sync(b, "B")
-                notes = try b.fetch(Folder.self, id: "f", in: zone) == nil ? nil : b.fetch(\Folder.notes, of: "f", in: zone).map(\.id)
-                folder = try note("1", on: b) == nil ? nil : .some(b.fetch(\Note.folder, of: "1", in: zone)?.id)
+                notes = try b.fetch(Folder.self, id: "f", in: zone).map { folder in try b.fetch(folder.notes).map(\.id) }
+                folder = try note("1", on: b).map { note in try b.fetch(note.folder)?.id }
                 expect(notes == [], "B's Folder \"f\" holds \(notes.map { "\($0)" } ?? "nothing, since B has no folder") after A removed its note")
                 expect(folder == .some(nil), "B's Note \"1\" is in \(folder.map { $0 ?? "no folder" } ?? "nothing, since B has no note") after A removed it from its folder")
             } else if scenario == .deleteFollowsRule {

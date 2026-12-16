@@ -398,18 +398,6 @@ extension KeyPath where Root: Decodable {
         relationshipEnds.withLock { $0[key] = found }
         return found
     }
-
-    /// The address of the property this key path reads, such as `\Book.authors`, in the value of `Root` with `id` in
-    /// `zone`, without the value itself.
-    ///
-    /// - Throws: `DatabaseError.schema` when the key path names no `@References` or `@Reference` property.
-    func address(of id: some Encodable, in zone: Zone) throws(DatabaseError) -> Relationship.Address {
-        guard let end = relationshipEnd() else {
-            throw .schema("\(self) names no @References or @Reference property of \(Root.self), or \(Root.self) cannot be decoded as a placeholder.")
-        }
-        let source = Relationship.Reference.Path(type: end.type, path: end.path, id: JSONRepresentation(identifier: id))
-        return Relationship.Address(source: source, zone: zone)
-    }
 }
 
 /// The property each `@References` or `@Reference` key path was found to read, or `nil` when it has none.
@@ -441,24 +429,11 @@ extension Database {
         try fetch(T.self, at: try Relationship.Address.reported(by: values))
     }
 
-    /// The values the `@References` property at `keyPath` of the value with `holderID` in `zone` points at, in the
-    /// order they were added, leaving out any deleted one, without fetching the holder:
-    ///
-    /// ```swift
-    /// let books: [Book] = try database.fetch(\Author.books, of: 1)
-    /// ```
-    ///
-    /// - Throws: `DatabaseError.schema` when `keyPath` names no `@References` property.
-    public func fetch<Holder: Decodable, T: Codable & Identifiable>(
-        _ keyPath: KeyPath<Holder, [T]>, of holderID: some Encodable, in zone: Zone = .default
-    ) throws(DatabaseError) -> [T] where T.ID: Codable & Sendable {
-        try fetch(T.self, at: try keyPath.address(of: holderID, in: zone))
-    }
 
     /// The saved values of `type` the property at `address` holds, in the order they were added, leaving out any deleted
     /// one, or for a property holding one, its newest, read in two statements, as a context reads them without drafts.
     func fetch<T: Codable & Identifiable>(_ type: T.Type, at address: Relationship.Address) throws(DatabaseError) -> [T] where T.ID: Codable & Sendable {
-        // Set by `address(of:in:)` and `reported(by:)`, which name the holder.
+        // Set by `reported(by:)`, which names the holder.
         let source: Relationship.Reference.Path = address.source!
         let zone: Zone = address.zone ?? .default
         let ids: [T.ID] = address.ids(of: type, in: try references(of: [Snapshot.ID(type: source.type, stored: source.id, zone: zone)]))
@@ -484,17 +459,4 @@ extension Database.Context {
         observing(try read(try Relationship.Address.reported(by: values), of: T.self))
     }
 
-    /// The values the `@References` property at `keyPath` of the value with `holderID` in `zone` points at, as this
-    /// context has them now, drafts included, in the order they were added, without fetching the holder:
-    ///
-    /// ```swift
-    /// let books: [Book] = try context.fetch(\Author.books, of: 1)
-    /// ```
-    ///
-    /// - Throws: `DatabaseError.schema` when `keyPath` names no `@References` property.
-    public func fetch<Holder: Decodable, T: Codable & Identifiable>(
-        _ keyPath: KeyPath<Holder, [T]>, of holderID: some Encodable, in zone: Zone = .default
-    ) throws(DatabaseError) -> [T] where T.ID: Codable & Sendable {
-        observing(try read(try keyPath.address(of: holderID, in: zone), of: T.self))
-    }
 }

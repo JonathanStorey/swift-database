@@ -82,6 +82,23 @@ struct ObserveTests {
         _ = observer
     }
 
+    @Test func anUnchangedInsertAndADeletionOfNothingReportNothing() throws {
+        let database = try TaggedDatabase(for: [Note.self], file: nil)
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
+        let modified: Date? = try database.fetch(id: .init(Note.self, id: "1"))?.modified
+        let recorder = Recorder()
+        let observer = recorder.observe(database)
+        try database.transaction { $0.insert(Note(id: "1", title: "A")) }
+        try database.transaction { $0.delete(Note(id: "2", title: "")) }
+        database.waitForObservers()
+        #expect(recorder.all.isEmpty)
+        #expect(try database.fetch(id: .init(Note.self, id: "1"))?.modified == modified, "Not later, so it wins no conflict.")
+        try database.transaction { $0.insert(Note(id: "1", title: "B")) }
+        database.waitForObservers()
+        #expect(recorder.all.count == 1)
+        _ = observer
+    }
+
     @Test func releasingTheObserverStopsIt() throws {
         let database = try TaggedDatabase(for: [Note.self], file: nil)
         let recorder = Recorder()

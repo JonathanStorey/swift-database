@@ -342,7 +342,6 @@ A context reads a property's targets by naming the property, with its drafts, in
 ```swift
 let folder: Folder? = try context.fetch(note.folder)
 let tags: [Tag] = try context.fetch(note.tags)
-let books: [Book] = try context.fetch(\Author.books, of: authorID)      // without fetching the author
 let count: Int = try context.fetchCount(note.tags)                      // without decoding any tag
 ```
 
@@ -351,8 +350,7 @@ let count: Int = try context.fetchCount(note.tags)                      // witho
 reads. A plain array, or a read past the property such as `note.tags.first`, holds no references and throws
 `DatabaseError.schema`.
 
-The database reads saved references the same way: `try database.fetch(note.tags)` or
-`try database.fetch(\Note.tags, of: noteID)`.
+The database reads saved references the same way: `try database.fetch(note.tags)`.
 
 In a view, the same attribute reads them and refreshes as they change, as
 [Show a value's references](SwiftUI.md#show-a-values-references) describes.

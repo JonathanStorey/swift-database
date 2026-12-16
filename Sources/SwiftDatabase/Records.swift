@@ -30,6 +30,9 @@ extension RecordsContext {
     /// there is none.
     func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, zone: Zone?) throws(DatabaseError) -> (value: T, stamp: Stamp)?
     where T.ID: Codable & Sendable
+    /// What the query `fetch(_:where:sortBy:limit:zone:)` runs for `predicate` is, as SQLite reads it: its condition and
+    /// each constant it binds, equal for two predicates that select the same values, or `nil` when SQLite cannot run it.
+    func query<T: Decodable>(_ type: T.Type, where predicate: Predicate<T>?, zone: Zone?) -> [String]?
     /// The value of `type` with `id` in `zone`, as `@Record` reads it: observed even while there is none, so the view
     /// shows it once it is inserted.
     func observe<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, zone: Zone?) throws(DatabaseError) -> Observed<T>
@@ -151,11 +154,12 @@ struct Observed<Value> {
 public struct Records<Value: Codable & Identifiable>: DynamicProperty where Value.ID: Codable & Sendable {
     @Environment(\.recordsContext) private var context: (any RecordsContext)?
     @Environment(\.databaseZone) private var environmentZone: Zone
-    /// How many batches are loaded, kept as long as the view.
-    @State private var batches: Int = 1
+    /// How many batches are loaded, and the query they were loaded for, kept as long as the view, so a new query, such
+    /// as a new search, starts again from one batch.
+    @State private var batches: (query: AnyHashable?, count: Int) = (nil, 1)
     /// What the property read last, kept as long as the view.
     @State private var last = LastRead<Value>()
-    /// New with each `init`, as its predicate may be, which reads afresh. A body run alone keeps it.
+    /// New with each `init`, which keys what is read when the context cannot say what the query is.
     private let made: UUID = UUID()
     private let predicate: Predicate<Value>?
     private let sortBy: [SortDescriptor<Value>]
@@ -175,10 +179,18 @@ public struct Records<Value: Codable & Identifiable>: DynamicProperty where Valu
     }
 
     /// The values loaded, as `Collection` reads them through `last`, observing each value too with `observingValues`.
+    ///
+    /// The read is keyed by what the query is: its SQL, the sort, the batch size and the zone. A parent's body that
+    /// makes this property again with an equal query, such as on every keystroke of an unrelated field, keeps what was
+    /// read, and a changed query reads afresh from one batch.
     private func collection(observingValues: Bool) -> Collection {
-        let batches: State<Int> = _batches
-        return Collection(where: predicate, sortBy: sortBy, batchSize: batchSize, zone: zone ?? environmentZone, batches: batches.wrappedValue, context: context,
-                          last: last, key: made, observingValues: observingValues) { batches.wrappedValue = $0 }
+        let zone: Zone = zone ?? environmentZone
+        let query: AnyHashable = context?.query(Value.self, where: predicate, zone: zone)
+            .map { AnyHashable([AnyHashable($0), AnyHashable(sortBy), AnyHashable(batchSize), AnyHashable(zone)]) } ?? AnyHashable(made)
+        let batches: State<(query: AnyHashable?, count: Int)> = _batches
+        let count: Int = batches.wrappedValue.query == query ? batches.wrappedValue.count : 1
+        return Collection(where: predicate, sortBy: sortBy, batchSize: batchSize, zone: zone, batches: count, context: context,
+                          last: last, key: query, observingValues: observingValues) { batches.wrappedValue = (query, $0) }
     }
 
     /// The values of `Value` in the environment's `databaseZone` that `predicate` accepts, sorted by `sortBy`, loaded
@@ -224,9 +236,8 @@ extension Records {
     /// With a `batchSize`, the values load a batch at a time, for a list that loads more as it scrolls. They are always
     /// the first values in order, so the rows already shown keep their places as `loadMore()` adds a batch, and a value
     /// inserted or deleted elsewhere shifts the rest by one rather than across a batch. Every read fetches them all
-    /// again and counts them all, so its cost grows with the batches loaded. The view keeps how many are loaded, so a
-    /// new predicate, such as a new search, keeps them: give the view a new identity with `.id(search)` to start again
-    /// from one batch.
+    /// again and counts them all, so its cost grows with the batches loaded. The view keeps how many are loaded for its
+    /// query, so a new predicate, such as a new search, starts again from one batch.
     public struct Collection: RandomAccessCollection {
         /// The values loaded, as the body read them, with what each depends on.
         let observed: Observed<Value>
