@@ -61,4 +61,17 @@ struct BatchReferenceIDTests {
         #expect(try database.fetch(Note.self, id: "n2") == nil, "Only the reference is written.")
         #expect(try database.fetch(Tag.self, id: 9) == nil)
     }
+
+    @Test func aReferenceByIDsWhoseValueTheTransactionNeverSavedIsNotKept() throws {
+        let database = try database()
+        try database.transaction { batch in
+            batch.insert(Tag(id: 4))
+            batch.insert(id: 4, into: "n1", at: \Note.tags)   // saved in the same transaction
+            batch.insert(id: 1, into: "n1", at: \Note.tags)   // saved before
+            batch.insert(id: 9, into: "n1", at: \Note.tags)   // never saved
+        }
+        #expect(try database.fetch(\Note.tags, of: "n1").map(\.id) == [4, 1])
+        #expect(try database.execute(#"SELECT COUNT(*) FROM "references""#).first?.first as? String == "2",
+                "The reference to tag 9 is not kept.")
+    }
 }

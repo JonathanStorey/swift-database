@@ -81,9 +81,14 @@ in an App Group container, for example, is opened by hand and handed to the view
 caller at a time the connection, so one database can be shared across tasks and threads. `file: nil` keeps everything in
 memory. Asset files live in a folder named `<file>.assets` beside the database file.
 
+Open one `Database` per file in each process, and share it, such as through a `static let` the app owns, which a
+widget's timeline provider or an App Intent in the same process reads too. A second instance on the same file has its
+own observers, so a context on one never hears what the other commits until the app next becomes active.
+
 > [!NOTE]
-> Two processes, such as an app and its widget, may open one file, since SQLite locks it. Each process hears only its
-> own transactions, though, so a view in one does not refresh for a change the other made until it reads again.
+> Two processes, such as an app and its widget extension, may open one file, since SQLite locks it. Each process hears
+> its own transactions at once. Each context checks for the other process's commits when it is made and whenever the
+> app becomes active, and then every view reads again, so a widget's change shows when the user comes back.
 
 ## Register your types
 

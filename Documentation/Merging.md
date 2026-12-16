@@ -65,6 +65,10 @@ server that stores it beside the value hands it back with every fetch. A conflic
 // Phone syncs at 10:00:   Note(title: "Weekend groceries"), and the phone has nothing left to send.
 ```
 
+`modified` belongs to the whole value, not to each key. A device that edits a note's title at 10:00 and its body at
+10:05 saves a value modified at 10:05, so its title beats another device's title made at 10:03. The later save of
+the value wins a conflicting key, not the later edit of that key. Keys only one side changed never conflict.
+
 A value deleted on either side stays deleted, even if the other side edited it. Your own upload coming back from the
 server is recognized and ends the pending change without merging, so a counter never counts its own increment twice.
 

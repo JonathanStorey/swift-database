@@ -27,7 +27,9 @@ let context: LocalDatabase.Context = database.mainContext
 let editor = LocalDatabase.Context(database)                    // its own drafts, saved only when asked
 ```
 
-Each context follows its database for as long as it lives, and keeps the database alive. Code that is not already on
+Each context follows its database for as long as it lives, and keeps the database alive. The database keeps its
+`mainContext` in turn, so once `mainContext` is used the database is never released. Code that opens and closes
+databases, such as tests or one database per document, makes its own contexts instead. Code that is not already on
 the main actor reaches a context with `await MainActor.run { … }`, or by marking the function `@MainActor`, as a
 command-line tool's `main()` can be.
 
@@ -183,7 +185,12 @@ context's drafts, then deletes every reference of each value it deletes. The sin
 it was, and `delete(_:where:)` returns every value it deleted.
 
 `delete(zone:)` deletes what the zone holds when it is called. A value another device adds to the zone before the save
-stays.
+stays. Being a draft, it holds every value of the zone in memory until the save, so it can be undone. A large zone the
+user need not undo, such as one left after sharing stops, is deleted faster with `Batch.delete(zone:)`:
+
+```swift
+try database.transaction { $0.delete(zone: oldZone) }
+```
 
 ## Undo changes
 
@@ -310,11 +317,24 @@ let recent: [Note] = try database.fetch(Note.self, sortBy: [SortDescriptor(\.cre
 ```
 
 The id forms, `insert(id:into:at:)` and `remove(id:from:at:)`, suit an import or a seed that has only ids, such as
-rows read from another database. They write the reference alone, so both values should be saved before or in the same
-batch.
+rows read from another database. They write the reference alone, so both values must be saved before or in the same
+transaction, which drops, with a runtime warning, a reference whose value it never saved.
 
 Delete rules run as the transaction saves, against what is saved then. Every context follows the transaction once it
 commits.
+
+A transaction holds the database's one connection until it commits, so every read waits for it, a list scrolling on
+the main actor included. Twenty thousand values take about 200 ms. Split a long import into transactions of a few
+thousand values, so a waiting read never waits long, and keep the values and the references between them in the same
+transaction:
+
+```swift
+for chunk in stride(from: 0, to: rows.count, by: 2_000).map({ rows[$0..<min($0 + 2_000, rows.count)] }) {
+    try database.transaction { batch in
+        for row in chunk { batch.insert(Note(row)) }
+    }
+}
+```
 
 ### Edit saved values through a context
 
