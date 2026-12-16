@@ -19,8 +19,8 @@ struct Connection: ~Copyable {
     /// `changes` when the statistics were last brought up to date, so a write that adds or changes many rows since,
     /// such as a first sync or a seed, refreshes them.
     var optimized: Int = 0
-    /// `PRAGMA data_version` as `Database.noticeOtherConnections()` last read it, or as the connection opened. Only
-    /// another connection's commit, such as an app extension's, changes it.
+    /// `PRAGMA data_version` as `Database.noticeOtherConnections()` last read it, or as the database finished opening.
+    /// Only another connection's commit, such as an app extension's, changes it.
     var dataVersion: String?
 
     init(path: String) throws(DatabaseError) {
@@ -39,7 +39,6 @@ struct Connection: ~Copyable {
         self.handle = handle
         statements = .allocate(capacity: 1)
         statements.initialize(to: [:])
-        dataVersion = try? execute("PRAGMA data_version").first?.first as? String
     }
 
     /// How many rows this connection's statements have inserted, updated or deleted since it opened, which grows with
