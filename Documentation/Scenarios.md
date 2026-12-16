@@ -512,12 +512,14 @@ read each id, reads each id's saved JSON in a statement of its own, and rebases 
 `ContextTests.aReadIsRefreshedWhenTheDatabaseChanges` and `ContextTests.aValuesReaderHearsOnlyThatValue`.\
 **Grade: A.**
 
-**A context following a large transaction.** Because `mergeChanges` reads every id singly, whether or not it has a
-draft, the main context spent about 265 ms on the main actor following a 20,000-value import that took 235 ms to
-write. Measured with a probe on Linux. Untested in the suite.\
-**Grade: B.** Read only the ids the context holds drafts of, in one statement through `json(of:)`, and read the others
-only when the context holds drafted references, which is what the reads are for. Views read again on their own once
-told.
+**A context following a large transaction.** `mergeChanges` tells each view that read a value the transaction names,
+and each list of its type once, then reads in one statement only the values the context holds drafts of, and the
+values its drafted references name, to see whether one was deleted. Each drafted reference is read by itself. Views
+read again on their own once told. Following a 20,000-value import took the main context about 40 ms on the main
+actor, down from 265 ms when it read every id singly. Measured with a probe on Linux. Behavior tested by
+`ContextTests.aSaveBetweenAnEditAndItsSaveIsMerged`, `ContextTests.anUntouchedDraftTakesTheSavedValue` and
+`ContextTests.aValueDeletedElsewhereLeavesNoReferences`.\
+**Grade: A.**
 
 **An untouched draft.** A draft whose `ours` still equals its `base`, such as one opened by a reference, takes the
 saved value. Tested by `ContextTests.anUntouchedDraftTakesTheSavedValue`.\
@@ -920,13 +922,13 @@ stamp. Tested by `ContextTests.aViewsLastReadIsPatchedWhereOnlyValuesChanged`,
 `ContextTests.aListHearsEditsToThePropertiesItSortsOn` and `RecordsTests.draftsAreLoadedInOrder`.\
 **Grade: A.**
 
-**The parent's body running again.** A parent's body makes the child's `@Records` anew, and each `init` stamps a new
-`made` UUID, which keys what `LastRead` holds. So every run of the parent's body, such as for each keystroke in a
-search field or a timer, fetches the child's whole list again, even when its predicate and sort are the same. Found in
-the code. `WrapperShapeTests` builds the views but does not count reads.\
-**Grade: B.** Key the read by what the query is: the predicate's SQL and arguments from `PredicateSQL`, the sort
-terms, the batch size and the zone. An equal query then keeps what it read, and a changed one reads afresh.
-`@State batches` should start over with a new key too, since a new search now keeps the batches the old one loaded.
+**The parent's body running again.** A parent's body makes the child's `@Records` anew. The read is keyed by what
+the query is: the predicate's condition and constants as SQLite runs them, the sort, the batch size and the zone. An
+equal query, such as on each keystroke of an unrelated field or a timer, keeps what `LastRead` holds and reads only
+what changed, and a changed query reads afresh. The batches loaded are kept with their query, so a new search starts
+again from one batch. A predicate SQLite cannot run falls back to a key made with each `init`. Tested for the key by
+`ContextTests.aQueryIsKeyedByWhatSQLiteRuns`. `WrapperShapeTests` builds the views but does not count reads.\
+**Grade: A.**
 
 **Loading more as the list scrolls.** With `batchSize:`, `$notes.loadMore()` asks for one more batch until everything
 is loaded, counting in SQLite with the fetch. Tested by `RecordsTests.eachBatchAddsToTheValuesBefore`,
@@ -1190,12 +1192,6 @@ context's drafts staying. An asset that cannot be copied is kept as given. Untes
 Each recommendation names the scenario it comes from. The order within a grade puts first what most apps meet.
 
 ### B
-
-**The main context reads every id of a large transaction.** Read only the drafted ids, in one statement. From [A
-context following the database](#a-context-following-the-database).
-
-**`@Records` reads its whole list again whenever its parent's body runs.** Key the read by the query itself, and reset
-the batches with it. From [SwiftUI wrappers](#swiftui-wrappers).
 
 **Reads wait for background writes.** Add a read-only connection for reads without drafts, and document splitting long
 imports. From [Concurrency, processes and files](#concurrency-processes-and-files).

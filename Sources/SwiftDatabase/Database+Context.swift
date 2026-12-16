@@ -1019,6 +1019,13 @@ extension Database.Context: RecordsContext {
         return (value, stamp([.value(identifier)]))
     }
 
+    func query<T: Decodable>(_ type: T.Type, where predicate: Predicate<T>?, zone given: Zone?) -> [String]? {
+        var arguments: [(any Sendable)?] = []
+        guard let condition: String = try? database.condition(of: String(describing: type), where: predicate, in: given ?? .default, arguments: &arguments) else { return nil }
+        // Bytes by their contents, which their description leaves out.
+        return [condition] + arguments.map { ($0 as? Data)?.base64EncodedString() ?? String(describing: $0) }
+    }
+
     func fetch<Target: Codable & Identifiable>(_ address: Relationship.Address, of type: Target.Type) throws(DatabaseError) -> Observed<Target>
     where Target.ID: Codable & Sendable {
         observed(try read(address, of: type))
