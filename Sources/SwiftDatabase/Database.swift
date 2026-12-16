@@ -195,6 +195,13 @@ public enum DatabaseError: Error {
     /// let overdue: [Note] = try context.fetch(Note.self, where: #Predicate { !$0.isDone }).filter(\.isOverdue)
     /// ```
     case unsupportedPredicate(String)
+    /// A value cannot be stored as JSON, which the message names with the key it failed at, such as a `Double.nan` or
+    /// an infinity, or an `encode(to:)` that threw, as `EncodingError.invalidValue` does. Nothing was saved.
+    ///
+    /// ```swift
+    /// try database.transaction { $0.insert(note) }   // Note "1" cannot be stored, at .ratio: Unable to encode Double.nan…
+    /// ```
+    case invalidValue(String)
     /// The server failed, with its error as it threw it, such as a `CKError`, a `URLError` or a `CancellationError`.
     case server(any Error)
     /// Values changed on their way through the server's entities, one line for each change, such as
@@ -211,7 +218,7 @@ extension DatabaseError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .table(let code, let message): "SQLite error \(code): \(message)"
-        case .schema(let message), .unsupportedPredicate(let message): message
+        case .schema(let message), .unsupportedPredicate(let message), .invalidValue(let message): message
         case .server(let error): error.localizedDescription
         case .validation(let lines): lines.joined(separator: "\n")
         case .closed: "The database was released."
@@ -319,7 +326,7 @@ extension Database {
     func log(_ error: any Swift.Error, _ text: String) {
         let message: String = "\(text): \(error.localizedDescription)"
         switch error as? DatabaseError {
-        case .schema?, .unsupportedPredicate?: warn(message)
+        case .schema?, .unsupportedPredicate?, .invalidValue?: warn(message)
         default: log(message)
         }
     }

@@ -24,7 +24,7 @@ public import SwiftUI
 ///
 /// A view reading it refreshes when that value changes, here or anywhere it syncs, and for no other. The context is
 /// the one the nearest `database` modifier put in the environment. Without one, as in a preview without the modifier,
-/// it reads its default and a change goes nowhere. A read or write that fails reads the default. One that fails
+/// it reads its default and a change goes nowhere, which is a runtime warning. A read or write that fails reads the default. One that fails
 /// from a mistake in the app's code, such as a type not registered, is an Xcode runtime warning in a debug build.
 #if canImport(SwiftUI)
 @MainActor @propertyWrapper
@@ -46,8 +46,11 @@ public struct DataStorage<Value: Codable>: DynamicProperty {
             }
         }
         nonmutating set {
-            do { try context?.insert(newValue, forKey: key, zone: zone ?? environmentZone) } catch {
-                context?.log(error, "@DataStorage could not store \(Value.self) under \"\(key)\"")
+            guard let context else {
+                return Database<Local>.warn("@DataStorage has no context, so \(Value.self) under \"\(key)\" did not change. Give the view a database modifier.")
+            }
+            do { try context.insert(newValue, forKey: key, zone: zone ?? environmentZone) } catch {
+                context.log(error, "@DataStorage could not store \(Value.self) under \"\(key)\"")
             }
         }
     }

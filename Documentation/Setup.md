@@ -48,8 +48,9 @@ database, so SwiftUI can run the body as often as it likes, and every window sha
 
 > [!IMPORTANT]
 > A database that fails to open is replaced by an in-memory one, so the views keep working, but nothing saved survives
-> a relaunch. Handle the failure in `onSetup`. The usual causes are a type the database refuses, described below, and
-> asking for a file that is already open with another server or another list of types.
+> a relaunch. Show the failure to the user, in `onSetup` or in the first `onDatabaseError(perform:)` handler a view
+> sets, which hears it too. The usual causes are a type the database refuses, described below, and asking for a file
+> that is already open with another server or another list of types.
 
 ## Open the database yourself
 

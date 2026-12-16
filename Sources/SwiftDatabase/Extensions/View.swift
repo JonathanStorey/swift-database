@@ -17,8 +17,9 @@ extension View {
     /// Every later call with the same server and types, from a view or a scene, shares it, so redrawing never reopens
     /// it, every window shares one `mainContext`, and no file ever has two servers syncing it. Asking for the open file
     /// with another server or other types fails. When the database cannot open, such as for a type whose relationships
-    /// do not pair, an in-memory database stands in, so the views keep working, and `onSetup` hears the error. It never
-    /// syncs.
+    /// do not pair, an in-memory database stands in, so the views keep working, and `onSetup` hears the error, as does
+    /// the first `onDatabaseError(perform:)` handler a view sets. It never syncs, and nothing saved in it outlasts the
+    /// app, so show the user the error.
     ///
     /// ```swift
     /// typealias AppDatabase = Database<CKRecordServer>   // as `LocalDatabase` is for `Local`
@@ -232,6 +233,8 @@ extension Scene {
         result = .failure(error)
     }
     database.mainContext.autosave = autosave
+    // The views' `onDatabaseError(perform:)` handlers appear after this, so the first one set hears it.
+    if case .failure(let error) = result { database.mainContext.unreported = error }
     if case .success = result {
         database.autosync = autosync
         Task { [database] in
