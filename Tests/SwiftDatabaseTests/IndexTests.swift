@@ -46,7 +46,8 @@ struct IndexTests {
         let name: String = String(describing: T.self)
         var arguments: [(any Sendable)?] = []
         let condition: String = try database.condition(of: name, where: predicate, in: Zone.default, arguments: &arguments)
-        let order: [String] = sortBy.compactMap { $0.sql(on: #""values".value"#, schema: database.schemas[name]) } + ["id"]
+        let idOrder: String = database.schemas[name]?.sortsIDByValue == true ? "id ->> '$', id" : "id"
+        let order: [String] = sortBy.compactMap { $0.sql(on: #""values".value"#, schema: database.schemas[name]) } + [idOrder]
         let sql: String = #"EXPLAIN QUERY PLAN SELECT zone, owner, type, id, value FROM "values" WHERE \#(condition) ORDER BY \#(order.joined(separator: ", ")) LIMIT 50"#
         return try database.text(sql, arguments).map { $0.last.flatMap(\.self) ?? "" }
     }
@@ -114,6 +115,35 @@ struct IndexTests {
         #expect(try database.fetch(Card.self, where: #Predicate { $0.place == paris }).isEmpty)
         try database.transaction { $0.insert(Card(id: "p", place: paris)) }
         #expect(try database.fetch(Card.self, where: #Predicate { $0.place == paris }).map(\.id) == ["p"])
+    }
+
+    struct Numbered: Codable, Identifiable { var id: Int }
+    struct Dated: Codable, Identifiable { var id: Date }
+    struct Priced: Codable, Identifiable { var id: String; var price: Decimal; var code: UUID }
+
+    @Test func numberIDsComeInValueOrderReadThroughTheirIndex() throws {
+        let database = try LocalDatabase(for: [Numbered.self, Dated.self], file: nil)
+        let ids: [Int] = [1, 10, 100, 2, 9, -3]
+        try database.transaction { batch in for id in ids { batch.insert(Numbered(id: id)) } }
+        #expect(try database.fetch(Numbered.self).map(\.id) == [-3, 1, 2, 9, 10, 100], "Not 1, 10, 100, 2, as text sorts them.")
+        #expect(try database.fetch(Numbered.self, offset: 2, limit: 3).map(\.id) == [2, 9, 10])
+        #expect(try plan(database, Predicate<Numbered>?.none) == ["SEARCH values USING INDEX Numbered id (zone=? AND owner=?)"])
+        let dates: [Date] = [Date(timeIntervalSinceReferenceDate: 100), Date(timeIntervalSinceReferenceDate: 9), Date(timeIntervalSinceReferenceDate: -1)]
+        try database.transaction { batch in for date in dates { batch.insert(Dated(id: date)) } }
+        #expect(try database.fetch(Dated.self).map(\.id) == dates.sorted())
+        #expect(try indexNames(database).contains("Dated id"))
+    }
+
+    @Test func uuidAndDecimalSortInSQLAsSwiftSortsThem() throws {
+        let database = try LocalDatabase(for: [Priced.self], file: nil)
+        let prices: [Decimal] = ["0.30000000000000000001", "0.3", "-2", "10", "0.29999999999999999999"].map { Decimal(string: $0)! }
+        let values: [Priced] = prices.enumerated().map { Priced(id: "\($0.offset)", price: $0.element, code: UUID()) }
+        try database.transaction { $0.insert(values) }
+        let byPrice = SortDescriptor(\Priced.price), byCode = SortDescriptor(\Priced.code, order: .reverse)
+        #expect(byPrice.sql(on: "value", schema: database.schemas["Priced"]) != nil, "Sorted by SQLite, not Swift.")
+        #expect(byCode.sql(on: "value", schema: database.schemas["Priced"]) != nil)
+        #expect(try database.fetch(Priced.self, sortBy: [byPrice], limit: 5).map(\.price) == prices.sorted())
+        #expect(try database.fetch(Priced.self, sortBy: [byCode]).map(\.id) == values.sorted(using: byCode).map(\.id))
     }
 
     @Test func aTestForOneReferencedIDReadsEveryHolderOnceFromTheOtherEnd() throws {

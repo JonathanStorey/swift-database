@@ -163,20 +163,20 @@ zones. Untested.\
 **Grade: B.** A move is common enough, such as filing a note into a shared zone, that `Context.move(_:to:)`, which
 deletes, inserts and re-adds the value's references in the new zone, would save each app writing the same steps.
 
-**`Int` ids in the default order.** A fetch without `sortBy` orders by the `id` column, which is JSON text, so `Int`
-ids come back as text sorts them: 1, 10, 100, 2, 9. Paging follows the same order, so the first page of three is 1, 10
-and 100. Verified with a probe on Linux. Untested in the suite.\
-**Grade: B.** Swift users expect `1, 2, 9, 10, 100`. Either order the default by the id as a value,
-`ORDER BY id ->> '$'`, which sorts numbers by value and text by its bytes at the cost of a sort step, or document that
-an unsorted fetch is ordered by the id's text and that an app wanting numeric order sorts by `\.id`.
+**`Int` ids in the default order.** A fetch without `sortBy`, and every tie of a sorted one, orders a type whose id is
+a number, such as an `Int` or a `Date`, by `id ->> '$'`, the id's value, and then by its text. Each such type has an
+index on that value, made at open as `@Indexed` indexes are, so pages read in its order without sorting the type. So
+`1, 2, 9, 10, 100` come in that order, and the first page of three is 1, 2 and 9. Tested by
+`IndexTests.numberIDsComeInValueOrderReadThroughTheirIndex`.\
+**Grade: A.**
 
 **A `UUID` id.** It encodes as uppercase text, so the default order is the order of its hex digits, which matches
 `UUID`'s own `<`. Untested.\
 **Grade: A.**
 
 **A `Date` id.** It encodes as seconds since 2001, a JSON number, so it round-trips exactly, and the default order is
-again the text's, not the time's. Untested.\
-**Grade: B.** The same recommendation as for `Int` ids.
+the time's, as for an `Int` id. Tested by `IndexTests.numberIDsComeInValueOrderReadThroughTheirIndex`.\
+**Grade: A.**
 
 **A `String` id typed by the user.** Any text is a valid id locally. Only a server's own rules, such as CloudKit's
 limit to ASCII record names, restrict it. Untested.\
@@ -373,13 +373,12 @@ sorts as Finder does. Linux has no localized comparators, so there the sort runs
 `IndexTests.aFilterOrSortByAnIndexedPropertyUsesItsIndex`.\
 **Grade: A.**
 
-**A sort SQL cannot express.** A sort by an enum, a `UUID`, a `Decimal`, a computed property, or a localized
-comparator on Linux has no `ORDER BY` term, so every value the predicate accepts is decoded, sorted in Swift, and then
-cut to the page. Each page, and each `@Records` batch, decodes them all again. Found in
-`SortDescriptor.sql(on:schema:)`.\
-**Grade: B.** Two of these have exact SQL orders. A `UUID` encodes as uppercase hex in byte order, so its text sorts
-as `UUID`'s own `<` does, and a `Decimal` can sort through a collation built on `decimal_compare`. Add both, and leave
-enums and computed properties to Swift.
+**A sort SQL cannot express.** A sort by an enum, a computed property, or a localized comparator on Linux has no
+`ORDER BY` term, so every value the predicate accepts is decoded, sorted in Swift, and then cut to the page. Each
+page, and each `@Records` batch, decodes them all again. A `UUID` sorts in SQL by its uppercase hex text, whose bytes
+order as `UUID`'s own `<` does, and a `Decimal` by its exact text through the `DECIMAL` collation, which compares as
+`Decimal`'s `<`. Tested by `IndexTests.uuidAndDecimalSortInSQLAsSwiftSortsThem`.\
+**Grade: A.** An enum's cases and a computed property have no stored order, so Swift sorts them.
 
 **An `@Indexed` property.** `updateIndexes()` makes an index for each type, ordered by zone, the property and the id,
 holding only that type's rows, and on Apple platforms a second one in `.localizedStandard` order. An index no longer
@@ -1187,14 +1186,9 @@ Each recommendation names the scenario it comes from. The order within a grade p
 **Reads wait for background writes.** Add a read-only connection for reads without drafts, and document splitting long
 imports. From [Concurrency, processes and files](#concurrency-processes-and-files).
 
-**`Int` and `Date` ids come back in the order of their text.** Order an unsorted fetch by the id's value, or document
-the text order. From [Ids and identity](#ids-and-identity).
-
 **Values copy silently between zones.** Warn in debug builds when a context relates or inserts a value into one zone
 while another zone holds its id, and document that relating copies the target. From [References](#references) and
 [Editing through a context](#editing-through-a-context).
-
-**`UUID` and `Decimal` sorts run in Swift.** Sort both in SQL. From [Sorting and indexes](#sorting-and-indexes).
 
 **Large assets are hashed and copied under the lock, read through a tree, and removed late.** Adopt files before the
 lock, replace names in the text, and sweep after commits that drop an asset. From [Assets](#assets).

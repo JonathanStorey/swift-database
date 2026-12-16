@@ -35,7 +35,9 @@ extension Database {
         // Every term must translate, or Swift sorts it all.
         let terms: [String?] = sortBy.map { $0.sql(on: #""values".value"#, schema: schemas[name]) }
         let isSorted: Bool = !terms.contains(nil)
-        let order: String = (isSorted ? terms.compactMap(\.self) : []).map { $0 + ", " }.joined() + "id"
+        // Ties, and a fetch without `sortBy`, go by id: a number by its value, as Swift orders it, and text by its bytes.
+        let idOrder: String = schemas[name]?.sortsIDByValue == true ? "id ->> '$', id" : "id"
+        let order: String = (isSorted ? terms.compactMap(\.self) : []).map { $0 + ", " }.joined() + idOrder
         if isSorted { arguments += [Int64(limit ?? -1), Int64(offset)] }
         let sql: String = #"SELECT zone, owner, type, id, value FROM "values" WHERE \#(condition) ORDER BY \#(order)\#(isSorted ? " LIMIT ? OFFSET ?" : "")"#
         let rows: [(id: Snapshot.ID, json: String)] = try reading(drafts) { (connection) throws(Error) in
@@ -235,6 +237,12 @@ extension Dictionary<String, JSONSchema> {
                 }
             }
             if case .object(let properties, _) = schema.unwrapped { try visit(properties, at: []) }
+            // A number id, such as an `Int` or a `Date`, is ordered by its value, which its JSON text is not, so a fetch
+            // without `sortBy` reads its pages in this index's order rather than sorting every value of the type.
+            if schema.sortsIDByValue {
+                statements["\(type) id"] = "CREATE INDEX \("\(type) id".sqlIdentifier) ON \"values\" (zone, owner, (id ->> '$'), id) "
+                    + "WHERE type = \(type.sqlLiteral) AND value IS NOT NULL"
+            }
             guard schema.json.count(of: "x-index") == found else {
                 throw .schema("\(type) has an @Indexed inside a list or a dictionary, which no index can reach.")
             }
@@ -271,8 +279,8 @@ extension Relationship {
 
 extension SortDescriptor where Compared: Decodable {
     /// This descriptor as an `ORDER BY` term on the JSON `document`, or `nil` when SQL cannot sort exactly as it does,
-    /// such as by a computed property, or by a value whose Swift order is not its stored order, such as an enum, a
-    /// `UUID` or a `Decimal`.
+    /// such as by a computed property, or by a value whose Swift order is not its stored order, such as an enum.
+    /// A `UUID` sorts by its text, whose bytes order as its own `<`, and a `Decimal` by its exact text.
     ///
     /// Text sorts with the collation of the descriptor's comparator, so `SortDescriptor(\.title)` sorts as Finder
     /// does. Linux has no localized comparators, so there a sort by one runs in Swift. Numbers and dates sort by value.
@@ -302,10 +310,20 @@ extension SortDescriptor where Compared: Decodable {
                 return nil
                 #endif
             }
+        case .string(nil, .uuid, _):
+            // Uppercase hex digits, whose bytes order as `UUID`'s `<` orders its own.
+            break
         case .integer(let cases, _, _, _) where cases == nil:
             break
         case .number(let format) where format != .decimal:
             break
+        case .number(.decimal):
+            // The stored number's own text, with `->` where `value` reads a `Double` that rounds past 15 digits, compared
+            // as `Decimal` compares.
+            guard let location: String = path.sqlLiteral else { return nil }
+            let text: String = path.isEmpty ? document : "(\(document) -> \(location))"
+            let missing: String? = schema?.missingValue(at: path)
+            return "CAST(\(missing.map { "COALESCE(\(text), \($0))" } ?? text) AS TEXT) COLLATE DECIMAL \(order == .forward ? "ASC" : "DESC")"
         default:
             return nil
         }
@@ -314,6 +332,16 @@ extension SortDescriptor where Compared: Decodable {
 }
 
 extension JSONSchema {
+    /// Whether this type's `id` is a number, such as an `Int` or a `Date`, whose JSON text does not sort as its value.
+    var sortsIDByValue: Bool {
+        guard case .object(let properties, _) = unwrapped, let id: JSONSchema = properties.first(where: { $0.key == "id" })?.value else { return false }
+        switch id.unwrapped {
+        case .integer: return true
+        case .number(let format): return format != .decimal
+        default: return false
+        }
+    }
+
     /// The schema without annotations or optionality around it.
     var unwrapped: JSONSchema {
         switch self {

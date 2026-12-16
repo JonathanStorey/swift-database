@@ -142,6 +142,20 @@ extension Connection {
             sqlite3_result_int(context, decimals[0] < decimals[1] ? -1 : decimals[0] == decimals[1] ? 0 : 1)
         }, nil, nil, nil)
         guard decimalCode == SQLITE_OK else { throw DatabaseError(code: decimalCode, handle: handle) }
+        // `Decimal`'s `<` on two stored JSON numbers' text, so a sort by a price orders exactly as Swift does. Text that
+        // is no number, such as `null` for `nil`, sorts first, as `nil` does in Swift.
+        let decimalOrder: Int32 = sqlite3_create_collation_v2(handle, "DECIMAL", SQLITE_UTF8, nil, { _, lhsCount, lhsBytes, rhsCount, rhsBytes in
+            let posix = Locale(identifier: "en_US_POSIX")
+            let lhs: Decimal? = Decimal(string: String(decoding: UnsafeRawBufferPointer(start: lhsBytes, count: Int(lhsCount)), as: UTF8.self), locale: posix)
+            let rhs: Decimal? = Decimal(string: String(decoding: UnsafeRawBufferPointer(start: rhsBytes, count: Int(rhsCount)), as: UTF8.self), locale: posix)
+            switch (lhs, rhs) {
+            case (nil, nil): return 0
+            case (nil, _): return -1
+            case (_, nil): return 1
+            case (let lhs?, let rhs?): return lhs < rhs ? -1 : lhs == rhs ? 0 : 1
+            }
+        }, nil)
+        guard decimalOrder == SQLITE_OK else { throw DatabaseError(code: decimalOrder, handle: handle) }
         // `String.count`, which counts characters, where SQLite's `length()` counts scalars. `NULL` for anything else.
         let code: Int32 = sqlite3_create_function_v2(handle, "character_count", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, nil, { context, _, arguments in
             guard let arguments, sqlite3_value_type(arguments[0]) == SQLITE_TEXT, let bytes = sqlite3_value_text(arguments[0]) else {
