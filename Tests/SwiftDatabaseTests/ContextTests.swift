@@ -18,6 +18,24 @@ struct ContextTests {
         LocalDatabase.Context(try LocalDatabase(for: types, file: nil))
     }
 
+    @Test func aSaveOfManyDeletionsDeletesTheUnsyncedAndKeepsTheSyncedToSend() throws {
+        let context = try context()
+        try context.database.transaction { batch in
+            for id in 1...3 { batch.insert(Note(id: "n\(id)", title: "A")) }
+        }
+        // n2 reached a server, so its deletion must be sent.
+        try context.database.execute(#"UPDATE "values" SET base = NULL WHERE id = '"n2"'"#)
+        let heard = Mutex<Set<LocalDatabase.Snapshot.ID>>([])
+        let observer = context.database.observe { transaction in heard.withLock { $0.formUnion(transaction.ids) } }
+        for id in 1...3 { try context.delete(Note.self, id: "n\(id)") }
+        try context.save()
+        context.database.waitForObservers()
+        #expect(try context.database.text(#"SELECT id, value IS NULL, base IS NOT NULL FROM "values" ORDER BY id"#) == [[#""n2""#, "1", "1"]],
+                "The two never synced are gone, and n2 waits as a removal to send.")
+        #expect(heard.withLock { $0 }.count == 3)
+        _ = observer
+    }
+
     @Test func aQueryIsKeyedByWhatSQLiteRuns() throws {
         let context = LocalDatabase.Context(try LocalDatabase(for: [Note.self], file: nil))
         func search(_ text: String) -> Predicate<Note> { #Predicate { $0.title.contains(text) } }

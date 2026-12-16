@@ -573,8 +573,9 @@ round of `.deleteOrphans` candidates, in one statement, so a tree reads once per
 draft the deletion makes in two reads. A tree of ten thousand values four wide took 12.6 s through a context before
 and takes 0.9 s, measured with a probe on Linux. A batch walks the same way. Tested by
 `ContextTests.aDeepCascadeAndAPredicateDeleteEveryLevelOnceAndUndoTogether`.\
-**Grade: A.** The save that follows writes each deletion in a statement of its own, about 2 s for those twenty
-thousand rows.
+**Grade: A.** The save that follows deletes every never-synced value and reference of the run in one statement for
+each table, and removes each synced one in turn as a removal to send, so saving those twenty thousand rows takes 0.7 s
+where it took 3 s. Tested by `ContextTests.aSaveOfManyDeletionsDeletesTheUnsyncedAndKeepsTheSyncedToSend`.
 
 **A delete rule that does not fit.** `.cascade` toward a value that others may also hold, such as through a one-sided
 list or toward the many side of a relationship, fails the pairing as the database opens, with a message that suggests

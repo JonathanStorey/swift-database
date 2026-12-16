@@ -695,16 +695,6 @@ extension Database {
             }
         }
 
-        /// Brings this context up to date with `transaction`, which the database committed, as Core Data's
-        /// `mergeChanges(fromContextDidSave:)` brings a context up to date with another's save.
-        ///
-        /// Each draft of a changed value is rebased onto what is saved now: an untouched draft takes the saved value,
-        /// an edit is merged onto it as `save()` would merge it, and an edit of a value deleted elsewhere is kept, to
-        /// be saved as new. A drafted reference to a value deleted elsewhere is dropped, unless this context keeps the
-        /// value, since the database deletes the saved references of a value a server deletes.
-        ///
-        /// Each view that read a value the transaction names, or a list of its type, refreshes, as does one that read a
-        /// draft the transaction changed.
         /// Tells every view that read anything from this context to read it again, when another connection, such as an
         /// app extension's, committed since the context last looked, as the app becoming active asks. The database hands
         /// every observer a transaction naming every stored value, which a value deleted outright is not among, so
@@ -716,6 +706,16 @@ extension Database {
             notify(.anything)
         }
 
+        /// Brings this context up to date with `transaction`, which the database committed, as Core Data's
+        /// `mergeChanges(fromContextDidSave:)` brings a context up to date with another's save.
+        ///
+        /// Each draft of a changed value is rebased onto what is saved now: an untouched draft takes the saved value,
+        /// an edit is merged onto it as `save()` would merge it, and an edit of a value deleted elsewhere is kept, to
+        /// be saved as new. A drafted reference to a value deleted elsewhere is dropped, unless this context keeps the
+        /// value, since the database deletes the saved references of a value a server deletes.
+        ///
+        /// Each view that read a value the transaction names, or a list of its type, refreshes, as does one that read a
+        /// draft the transaction changed.
         func mergeChanges(from transaction: Transaction) {
             // A value the server confirmed is saved as it was, so only what reads its tag or pending state refreshes.
             for id in transaction.confirmed { notify(.value(id)) }
