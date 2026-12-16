@@ -161,12 +161,10 @@ A model holds no references, only where they are, so a context reads them live, 
 ```swift
 let folder: Folder? = try context.fetch(note.folder)
 let tags: [Tag] = try context.fetch(note.tags)
-let notes: [Note] = try context.fetch(\Folder.notes, of: folderID)   // without fetching the folder
 let count: Int = try context.fetchCount(note.tags)                   // as fetch reads them, without decoding any
 ```
 
-The database reads saved references the same way, as `database.fetch(note.tags)` or
-`database.fetch(\Folder.notes, of: folderID)`.
+The database reads saved references the same way, as `database.fetch(note.tags)`.
 
 ## Delete values
 

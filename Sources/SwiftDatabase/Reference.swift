@@ -282,20 +282,6 @@ extension Database {
     where T.ID: Codable & Sendable {
         try fetch(T.self, at: try Relationship.Address.reported(by: value)).first
     }
-
-    /// The value the `@Reference` property at `keyPath` of the value with `holderID` in `zone` points at, or `nil`,
-    /// without fetching the holder:
-    ///
-    /// ```swift
-    /// let folder: Folder? = try database.fetch(\Note.folder, of: noteID)
-    /// ```
-    ///
-    /// - Throws: `DatabaseError.schema` when `keyPath` names no `@Reference` property.
-    public func fetch<Holder: Decodable & Identifiable, T: Codable & Identifiable>(
-        _ keyPath: KeyPath<Holder, T?>, of holderID: Holder.ID, in zone: Zone = .default
-    ) throws(DatabaseError) -> T? where Holder.ID: Encodable, T.ID: Codable & Sendable {
-        try fetch(T.self, at: keyPath.address(of: holderID, in: zone)).first
-    }
 }
 
 extension Database.Context {
@@ -312,17 +298,4 @@ extension Database.Context {
         observing(try read(try Relationship.Address.reported(by: value), of: T.self)).first
     }
 
-    /// The value the `@Reference` property at `keyPath` of the value with `holderID` in `zone` points at, as this
-    /// context has it now, drafts included, or `nil`, without fetching the holder:
-    ///
-    /// ```swift
-    /// let folder: Folder? = try context.fetch(\Note.folder, of: noteID)
-    /// ```
-    ///
-    /// - Throws: `DatabaseError.schema` when `keyPath` names no `@Reference` property.
-    public func fetch<Holder: Decodable & Identifiable, T: Codable & Identifiable>(
-        _ keyPath: KeyPath<Holder, T?>, of holderID: Holder.ID, in zone: Zone = .default
-    ) throws(DatabaseError) -> T? where Holder.ID: Encodable, T.ID: Codable & Sendable {
-        observing(try read(try keyPath.address(of: holderID, in: zone), of: T.self)).first
-    }
 }

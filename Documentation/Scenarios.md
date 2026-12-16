@@ -657,11 +657,6 @@ deleted only by `deleteDanglingReferences()`, which runs in `sync()`. A `LocalDa
 **Grade: B.** At the end of a transaction that used an id form, delete the references it added whose ends are missing,
 or say in the documentation that the values must be saved in the same transaction.
 
-**Reading a relationship by the holder's id.** `database.fetch(\Author.books, of: 1)` takes the id as `Holder.ID`, as
-`fetch(_:id:in:)` does, so `of: "1"` for an `Int` id does not compile. Tested for a matching id by
-`ReferencesTests.aHoldersRelationshipsReadByIDAlone`.\
-**Grade: A.**
-
 **A to-one two references hold.** Two devices may each set a note's folder before either hears the other. A read shows
 the newer, and a sync deletes the older, as [Through a server's session](#through-a-servers-session) describes. Tested
 by `CloudTests.twoDevicesMovingANoteKeepTheLaterFolder`.\

@@ -243,7 +243,7 @@ extension Database {
     /// `[:]`. A property type that conforms to `JSONDefaultable`, such as an enum, supplies its own default. A value
     /// whose missing key nothing fills, such as a `Date`, is fetched as missing.
     ///
-    /// Each `@Reference` and `@References` property holds its address, which `fetch(note.tags)` and `fetch(\Note.tags, of:)` read.
+    /// Each `@Reference` and `@References` property holds its address, which `fetch(note.tags)` reads.
     public func fetch<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Zone = .default) throws(Error) -> T? where T.ID: Codable & Sendable {
         try fetch(type, ids: [id], in: zone).first
     }
