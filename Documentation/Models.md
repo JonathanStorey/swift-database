@@ -441,10 +441,11 @@ knowing:
 - **The later choice wins a to-one property.** When two devices put one note in different folders, every device keeps
   the later folder.
 - **References never cross zones.** A reference lives in its source's zone, so both values must be there too.
-- **A reference by ids alone waits for its values.** `batch.insert(id:into:at:)` writes a reference without either
-  value, for an import that has only ids. Reads leave it out until both values are saved, and a sync deletes it once
-  everything the server sent is saved and a value is still missing. A `LocalDatabase` deletes such references each
-  time it opens, so save the values before the app quits.
+- **A reference by ids alone needs its values in the same transaction.** `batch.insert(id:into:at:)` writes a
+  reference without either value, for an import that has only ids. A value neither saved before nor in the same
+  transaction makes the transaction drop that reference, with a runtime warning, so insert the values and their
+  references together. A reference a server delivers before its value waits, and a sync deletes it if the value never
+  comes.
 
 ## Store one value under a key
 

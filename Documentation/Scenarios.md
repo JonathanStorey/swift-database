@@ -650,12 +650,14 @@ by `ReferencesTests.removingFromADeleteOrphansPropertyDeletesWhatNothingHoldsAtS
 **Grade: A.**
 
 **References by id alone.** `batch.insert(id:into:at:)` writes a reference without saving either value, for an import
-that has only ids. A reference to a value that never arrives is left out of every read, counted by `fetchCount`, and
-deleted by `deleteDanglingReferences()`, which runs in `sync()` and, on `Local`, which never syncs, each time the
-database opens. Tested by `BatchReferenceIDTests.anIDInsertsNoValue`,
-`BatchReferenceTests.aReferenceWithoutItsValueIsDeletedAfterASync` and
-`BatchReferenceIDTests.aReferenceWhoseValueNeverArrivedIsDeletedAtTheNextOpen`.\
-**Grade: A.** Save the values in the same launch, as `Models.md` says.
+that has only ids. Once its changes are written, the transaction checks each reference it added by ids alone, two
+primary-key lookups each, and drops one whose value was neither saved before nor in the transaction, with a runtime
+warning, so the cost grows with the transaction, never the file. A reference a server delivers before its value waits
+until `deleteDanglingReferences()`, which runs in `sync()`, deletes it if the value never came. Tested by
+`BatchReferenceIDTests.anIDInsertsNoValue`,
+`BatchReferenceIDTests.aReferenceByIDsWhoseValueTheTransactionNeverSavedIsNotKept` and
+`BatchReferenceTests.aReferenceWithoutItsValueIsDeletedAfterASync`.\
+**Grade: A.** An import saves its values and their references in one transaction, as `Models.md` says.
 
 **A to-one two references hold.** Two devices may each set a note's folder before either hears the other. A read shows
 the newer, and a sync deletes the older, as [Through a server's session](#through-a-servers-session) describes. Tested

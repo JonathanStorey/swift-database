@@ -62,18 +62,16 @@ struct BatchReferenceIDTests {
         #expect(try database.fetch(Tag.self, id: 9) == nil)
     }
 
-    @Test func aReferenceWhoseValueNeverArrivedIsDeletedAtTheNextOpen() throws {
-        let file: URL = URL.temporaryDirectory.appending(components: UUID().uuidString, "Notes.sqlite")
-        let types: [any Codable.Type] = [Note.self, Tag.self, Folder.self]
-        try LocalDatabase(for: types, file: file).transaction { batch in
-            batch.insert(Note(id: "n1"))
-            batch.insert(Tag(id: 1))
-            batch.insert(id: 1, into: "n1", at: \Note.tags)
-            batch.insert(id: 9, into: "n1", at: \Note.tags)
+    @Test func aReferenceByIDsWhoseValueTheTransactionNeverSavedIsNotKept() throws {
+        let database = try database()
+        try database.transaction { batch in
+            batch.insert(Tag(id: 4))
+            batch.insert(id: 4, into: "n1", at: \Note.tags)   // saved in the same transaction
+            batch.insert(id: 1, into: "n1", at: \Note.tags)   // saved before
+            batch.insert(id: 9, into: "n1", at: \Note.tags)   // never saved
         }
-        let reopened = try LocalDatabase(for: types, file: file)
-        #expect(try reopened.fetch(\Note.tags, of: "n1").map(\.id) == [1])
-        #expect(try reopened.execute(#"SELECT COUNT(*) FROM "references""#).first?.first as? String == "1",
-                "The reference to tag 9, which never arrived, is gone.")
+        #expect(try database.fetch(\Note.tags, of: "n1").map(\.id) == [4, 1])
+        #expect(try database.execute(#"SELECT COUNT(*) FROM "references""#).first?.first as? String == "2",
+                "The reference to tag 9 is not kept.")
     }
 }

@@ -326,6 +326,8 @@ extension Database {
             // Each reference removed without deleting a value, with its zone, whose `.deleteOrphans` ends are checked once
             // every change is written.
             var released: [(reference: Relationship.Reference, zone: Zone)] = []
+            // Each reference added by ids alone, with its ends, whose values must be saved by the end of the transaction.
+            var byIDs: [(reference: Snapshot.ID, ends: [Snapshot.ID])] = []
             for change in changes {
                 switch change {
                 case .row(let row):
@@ -370,6 +372,7 @@ extension Database {
                     }
                     try connection.update(referenceID.key, adding: found.reference, modified: .now)
                     ids.insert(referenceID)
+                    if source.json == nil || target.json == nil { byIDs.append((referenceID, [source.id, target.id])) }
                 case .editing(let row, let base):
                     var json: Data? = row.json
                     // Merged under the lock, so nothing saved between the read and this write is lost.
@@ -394,6 +397,17 @@ extension Database {
                         try remove(id, in: connection, changing: &ids)
                     }
                 }
+            }
+
+            // A reference by ids alone whose value the transaction never saved would be left out of every read and kept
+            // for good, so it is deleted, and the import that wrote it hears why. Only these references are checked, so
+            // the cost grows with the transaction, not the file.
+            for (reference, ends) in byIDs where try connection.holds(reference.key) {
+                var missing: Snapshot.ID?
+                for end in ends where try connection.stored(end.key)?.value == nil { missing = end }
+                guard let missing else { continue }
+                warn("A reference by ids alone was not saved, since \(missing.text) was not saved in the same transaction. Insert both values in the transaction that relates them.")
+                try remove(reference, in: connection, changing: &ids)
             }
 
             // Each value a `.deleteOrphans` property let go of by removing its reference, rather than by deleting its
