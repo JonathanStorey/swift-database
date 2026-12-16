@@ -317,11 +317,24 @@ let recent: [Note] = try database.fetch(Note.self, sortBy: [SortDescriptor(\.cre
 ```
 
 The id forms, `insert(id:into:at:)` and `remove(id:from:at:)`, suit an import or a seed that has only ids, such as
-rows read from another database. They write the reference alone, so both values should be saved before or in the same
-batch.
+rows read from another database. They write the reference alone, so both values must be saved before or in the same
+transaction, which drops, with a runtime warning, a reference whose value it never saved.
 
 Delete rules run as the transaction saves, against what is saved then. Every context follows the transaction once it
 commits.
+
+A transaction holds the database's one connection until it commits, so every read waits for it, a list scrolling on
+the main actor included. Twenty thousand values take about 200 ms. Split a long import into transactions of a few
+thousand values, so a waiting read never waits long, and keep the values and the references between them in the same
+transaction:
+
+```swift
+for chunk in stride(from: 0, to: rows.count, by: 2_000).map({ rows[$0..<min($0 + 2_000, rows.count)] }) {
+    try database.transaction { batch in
+        for row in chunk { batch.insert(Note(row)) }
+    }
+}
+```
 
 ### Edit saved values through a context
 

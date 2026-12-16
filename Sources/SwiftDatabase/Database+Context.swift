@@ -214,17 +214,33 @@ extension Database {
         public func delete<T: Codable & Identifiable>(_ type: T.Type, id: T.ID, in zone: Zone = .default) throws(Error) -> T?
         where T.ID: Codable & Sendable {
             let value: T? = try fetch(type, at: Snapshot.ID(type, id: id, zone: zone))
-            let deletion = try Database.deletion(of: Snapshot.ID(type, id: id, zone: zone), following: database.relationships) { (id) throws(Error) in
-                try references(of: [id])
-            }
-            write(nil, to: type, id: id, in: zone)
-            for other in deletion.values.dropFirst() {
-                write(nil, to: other)
-            }
-            for reference in deletion.references {
-                write(nil, to: Snapshot.ID(Relationship.Reference.self, id: reference.id, zone: zone))
-            }
+            try delete([id], of: type, in: zone)
             return value
+        }
+
+        /// Drafts the deletion of the values of `type` with `ids` in `zone`, and of everything their rules reach,
+        /// found together in one walk, as `deletion(of:following:references:)` finds it.
+        private func delete<T: Codable & Identifiable>(_ ids: [T.ID], of type: T.Type, in zone: Zone) throws(Error) where T.ID: Codable & Sendable {
+            let deletion = try Database.deletion(of: ids.map { Snapshot.ID(type, id: $0, zone: zone) }, following: database.relationships) {
+                (ids) throws(Error) in try references(of: ids)
+            }
+            // Every value and reference reached that has no draft yet is opened from what is saved, read in two
+            // statements rather than one each, a cascade's or a predicate's thousands included. Each value `ids`
+            // names opens from what `type` decodes, so undo puts back a value equal to its base, as `write(_:to:type:)`
+            // opens one.
+            let named: Set<Snapshot.ID> = Set(ids.map { Snapshot.ID(type, id: $0, zone: zone) })
+            let references: [Snapshot.ID] = deletion.references.map { Snapshot.ID(Relationship.Reference.self, id: $0.id, zone: zone) }
+            let unopened: [Snapshot.ID] = deletion.values.filter { drafts[$0] == nil }
+            let unopenedReferences: [Snapshot.ID] = references.filter { drafts[$0] == nil }
+            var saved: [Snapshot.ID: Data] = (try? database.json(of: unopened)) ?? [:]
+            saved.merge((try? database.json(of: unopenedReferences)) ?? [:]) { first, _ in first }
+            for id in unopened + unopenedReferences {
+                let data: Data? = saved[id]
+                let typed: JSONRepresentation? = named.contains(id) ? data.flatMap { database.decode(type, from: $0, id: id) }
+                    .flatMap { (try? Snapshot($0, zone: zone))?.json.flatMap(JSONRepresentation.init(data:)) } : nil
+                drafts[id] = Draft(base: typed ?? data.flatMap(JSONRepresentation.init(data:)))
+            }
+            for id in deletion.values + references { write(nil, to: id) }
         }
 
         /// Deletes `value` from `zone`, as `delete(_:id:in:)` does, and returns it as it was, or `nil` when there was
@@ -246,9 +262,8 @@ extension Database {
             _ type: T.Type, where predicate: Predicate<T>? = nil, in zone: Zone = .default
         ) throws(Error) -> [T] where T.ID: Codable & Sendable {
             let values: [T] = try fetch(type, where: predicate, sortBy: [], offset: 0, limit: nil, observing: zone)
-            for value in values {
-                try delete(type, id: value.id, in: zone)
-            }
+            // Every match in one walk of the rules, without reading any of them again.
+            try delete(values.map(\.id), of: type, in: zone)
             return values
         }
 
@@ -718,7 +733,7 @@ extension Database {
                 for end in [reference.source, reference.target] { ends.insert(Snapshot.ID(type: end.type, stored: end.id, zone: key.zone)) }
             }
             // What is read: each drafted value, and each value a drafted reference names that this context does not
-            // keep, to see whether it was deleted. A value list reads `values` alone, so a reference is read by itself.
+            // keep, to see whether it was deleted.
             var values: [Snapshot.ID] = []
             var references: [Snapshot.ID] = []
             for id in transaction.ids {
@@ -729,10 +744,9 @@ extension Database {
                 }
             }
             guard var found: [Snapshot.ID: Data] = try? database.json(of: values) else { return }
-            for id in references {
-                guard let one: [Snapshot.ID: Data] = try? database.json(of: [id]) else { return }
-                found.merge(one) { first, _ in first }
-            }
+            // A list of references reads the `snapshots` view once for them all.
+            guard let read: [Snapshot.ID: Data] = try? database.json(of: references) else { return }
+            found.merge(read) { first, _ in first }
             for id in values + references {
                 let saved: JSONRepresentation? = found[id].flatMap(JSONRepresentation.init(data:))
                 if let draft: Draft = drafts[id], draft.base != saved {

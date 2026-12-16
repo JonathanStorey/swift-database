@@ -462,12 +462,13 @@ rebases, and the second save merges onto the first, ours winning where both chan
 `ContextTests.aSaveBetweenAnEditAndItsSaveIsMerged`.\
 **Grade: A.**
 
-**Deleting with a predicate.** `delete(_:where:in:)` fetches every value the predicate accepts, decoding each, then
-deletes them one at a time, and each deletion fetches the value again and reads its references in a statement of its
-own. Ten thousand matches make about twenty thousand reads on the main actor. Found in the code. Tested for its result
-by `ContextTests.deletingWhatAPredicateAcceptsFollowsEachValuesRules`.\
-**Grade: B.** Walk the delete rules for every match at once, reading the references of each round of values in one
-statement, as `Database.references(of:)` already accepts a list, and skip the second fetch of each value.
+**Deleting with a predicate.** `delete(_:where:in:)` fetches every value the predicate accepts, once, then walks the
+delete rules for every match together, reading the references of each level of the walk in one statement, and opens
+every draft it needs in two reads, one for values and one for references. Five thousand matches holding tags with
+`.deleteOrphans` took 8.8 s on the main actor before and take 0.5 s, measured with a probe on Linux. Tested by
+`ContextTests.deletingWhatAPredicateAcceptsFollowsEachValuesRules` and
+`ContextTests.aDeepCascadeAndAPredicateDeleteEveryLevelOnceAndUndoTogether`.\
+**Grade: A.**
 
 **Deleting a whole zone through a context.** `delete(zone:)` reads every row of the zone once and opens a draft for
 each, so the zone reads empty and the deletion can be undone or rolled back. Twenty thousand values took 334 ms on the
@@ -567,10 +568,13 @@ drafts and the batch over what is saved as it applies, so both delete the same v
 `ContextTests.aBatchDeletesWhatAContextDeletes`.\
 **Grade: A.**
 
-**A deep cascade.** The walk reads the references of each value it reaches in a statement of its own, cached so no
-value is read twice. A folder tree of ten thousand descendants makes ten thousand reads, on the main actor for a
-context. Found in the code.\
-**Grade: B.** Walk one level at a time, reading the references of every value in the level in one statement.
+**A deep cascade.** The walk goes a level at a time, reading the references of every value in a level, and of every
+round of `.deleteOrphans` candidates, in one statement, so a tree reads once per level. A context then opens every
+draft the deletion makes in two reads. A tree of ten thousand values four wide took 12.6 s through a context before
+and takes 0.9 s, measured with a probe on Linux. A batch walks the same way. Tested by
+`ContextTests.aDeepCascadeAndAPredicateDeleteEveryLevelOnceAndUndoTogether`.\
+**Grade: A.** The save that follows writes each deletion in a statement of its own, about 2 s for those twenty
+thousand rows.
 
 **A delete rule that does not fit.** `.cascade` toward a value that others may also hold, such as through a one-sided
 list or toward the many side of a relationship, fails the pairing as the database opens, with a message that suggests
@@ -1137,8 +1141,10 @@ and `ValidationTests.aReferenceThatDoesNotComeBackIsReported`.\
 a transaction holds it from `BEGIN IMMEDIATE` to `COMMIT`. Every read takes the same lock, so a list scrolling on the
 main actor waits for a background import to commit: about 200 ms for twenty thousand values, and seconds for a large
 seed. Write-ahead logging would let a second connection read during the write. Found in the code.\
-**Grade: B.** Open a second, read-only connection for reads that carry no drafts, which is most of what views read,
-and say in `Context.md` that a long import is better split into transactions of a few thousand values.
+**Grade: A.** `Context.md` shows a long import split into transactions of a few thousand values. A second, read-only
+connection was weighed and left out: ordinary sync batches commit in tens of milliseconds, the main context's own
+saves run on the main actor anyway, a context query with drafts must use the writer, and a reader trailing the
+writer's last commit would bring stale reads right after a save.
 
 **Another connection writing.** An app extension, a second `Database` on the same file, or any other SQLite connection
 that holds the write lock makes this database's next write wait, since `Connection.init` sets a busy timeout of five
@@ -1189,19 +1195,12 @@ Each recommendation names the scenario it comes from. The order within a grade p
 
 ### B
 
-**Reads wait for background writes.** Add a read-only connection for reads without drafts, and document splitting long
-imports. From [Concurrency, processes and files](#concurrency-processes-and-files).
-
 **Saving back a value from another zone without `in:` copies it.** Warn in debug builds when an insert without `in:`
 makes a new value in `Zone.default` whose id another zone holds. From [Editing through a
 context](#editing-through-a-context).
 
 **Large assets are hashed and copied under the lock, read through a tree, and removed late.** Adopt files before the
 lock, replace names in the text, and sweep after commits that drop an asset. From [Assets](#assets).
-
-**Deletions read references one value at a time.** Walk delete rules a level at a time, and delete a predicate's
-matches in one walk. From [Editing through a context](#editing-through-a-context) and [Deleting and delete
-rules](#deleting-and-delete-rules).
 
 **Localized indexes rebuild after every system update and mix orders after a locale change.** Measure the rebuild, key
 the name on the major version, and capture the locale at open. From [Sorting and indexes](#sorting-and-indexes).

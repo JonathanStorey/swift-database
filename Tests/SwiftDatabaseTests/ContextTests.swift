@@ -616,6 +616,32 @@ struct ContextDeleteRuleTests {
         #expect(try references.savedReferences(in: context) == 1)
     }
 
+    /// A tree of branches, each deleting its children.
+    struct Branch: Codable, Identifiable {
+        var id: Int
+        @References(deleteRule: .cascade) var children: [Branch]
+        @Reference(from: \Branch.children) var parent: Branch?
+        init(id: Int) { self.id = id }
+    }
+
+    @Test func aDeepCascadeAndAPredicateDeleteEveryLevelOnceAndUndoTogether() throws {
+        let context = try context(for: [Branch.self])
+        // Four children each: 1 at the root, 4, 16, then 64 leaves, 85 in all.
+        try context.database.transaction { batch in
+            for id in 0..<85 { batch.insert(Branch(id: id)) }
+            for id in 1..<85 { batch.insert(id: id, into: (id - 1) / 4, at: \Branch.children) }
+        }
+        try context.delete(Branch.self, id: 1)
+        // Branch 1 holds 5...8, which hold 21...36.
+        #expect(try context.fetchCount(Branch.self) == 85 - 21, "Branch 1, its 4 children and their 16.")
+        #expect(try context.fetch(Branch(id: 0).children).map(\.id) == [2, 3, 4])
+        let deleted: [Branch] = try context.delete(Branch.self, where: #Predicate { $0.id == 2 || $0.id == 3 })
+        #expect(deleted.map(\.id) == [2, 3])
+        #expect(try context.fetchCount(Branch.self) == 85 - 63, "Each subtree once, though they share a parent.")
+        context.rollback()
+        #expect(try context.fetchCount(Branch.self) == 85)
+    }
+
     @Test func deletingATypeWithoutAPredicateDeletesEveryOne() throws {
         let context = try context(for: [Note.self, Tag.self, Folder.self])
         try context.insert(Tag(id: 1), into: Note(id: "n1").tags)

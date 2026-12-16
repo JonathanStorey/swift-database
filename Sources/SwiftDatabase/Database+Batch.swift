@@ -268,9 +268,10 @@ extension Database {
     func json(of ids: [Snapshot.ID]) throws(Error) -> [Snapshot.ID: Data] {
         guard !ids.isEmpty else { return [:] }
         let (condition, arguments) = ids.count == 1 ? Self.condition(for: ids[0]) : Self.condition(for: ids)
-        // References are read as their JSON, which only the `snapshots` view builds. A list reads `values` alone, since
-        // SQLite before 3.47 reads every row of a view to match one.
-        let table: String = ids.count == 1 && ids[0].type == Relationship.Reference.typeName ? "snapshots" : #""values""#
+        // References are read as their JSON, which only the `snapshots` view builds. A list of values reads `values`
+        // alone, since SQLite before 3.47 reads every row of a view to match one. A list of references reads the view,
+        // once for them all.
+        let table: String = ids.allSatisfy { $0.type == Relationship.Reference.typeName } ? "snapshots" : #""values""#
         var found: [Snapshot.ID: Data] = [:]
         for columns in try execute("SELECT zone, owner, type, id, value FROM \(table) WHERE value IS NOT NULL AND \(condition)", arguments) {
             guard let id = Snapshot.ID(columns: columns), let text = columns[4] as? String else { continue }
@@ -519,18 +520,23 @@ extension Database {
         return try? strategy.merge(base: resolvingAssets(in: base, type: type), ours: resolved.ours, theirs: resolved.theirs)
     }
 
-    /// Every value deleting `id` deletes, starting with `id`, and every reference touching one of them, by the delete
-    /// rules in `relationships`, reading each value's references through `references`.
+    /// Every value deleting `ids` deletes, starting with `ids`, and every reference touching one of them, by the delete
+    /// rules in `relationships`, reading the references of many values at once through `references`.
     ///
     /// Every reference of a deleted value goes, which is all `.nullify` does. `.cascade` deletes each target.
     /// `.deleteOrphans` deletes each target that no reference outside the deletion still touches, checked again
     /// whenever the deletion grows, so a target that only another deleted target held goes too. A value's own one-sided
     /// references never keep it, and neither does a reference to itself. Each value deleted follows its own rules.
     ///
+    /// The walk goes a level at a time: the values `ids` reach first, then the values those reach, and so on, reading
+    /// the references of each level, and of each round of `.deleteOrphans` candidates, in one call, so a cascade of
+    /// ten thousand values or a predicate matching as many reads a handful of statements rather than one per value.
+    ///
     /// A context reads its drafts over what is saved, and a batch reads what is saved as it applies, so both delete
     /// the same values.
     static func deletion(
-        of id: Snapshot.ID, following relationships: [String: Relationship.Pairing], references: (Snapshot.ID) throws(Error) -> [Relationship.Reference]
+        of ids: [Snapshot.ID], following relationships: [String: Relationship.Pairing],
+        references: ([Snapshot.ID]) throws(Error) -> [Relationship.Reference]
     ) throws(Error) -> (values: [Snapshot.ID], references: [Relationship.Reference]) {
         /// The end of `reference` holding `value`, then the other end, and the value at the other end.
         func ends(of reference: Relationship.Reference, from value: Snapshot.ID) -> (near: Relationship.Reference.Path, far: Relationship.Reference.Path, other: Snapshot.ID?) {
@@ -541,40 +547,58 @@ extension Database {
 
         // Each value to delete, in the order the rules reach it, and the same as a set, and every reference touching
         // one, by id.
-        var values: [Snapshot.ID] = [id]
-        var deleted: Set<Snapshot.ID> = [id]
+        var values: [Snapshot.ID] = []
+        var deleted: Set<Snapshot.ID> = []
+        for id in ids where deleted.insert(id).inserted { values.append(id) }
         var found: [UUID: Relationship.Reference] = [:]
-        // Each `.deleteOrphans` target, in the order it was reached.
+        // Each `.deleteOrphans` target, in the order it was reached, and the same as a set.
         var candidates: [Snapshot.ID] = []
+        var reached: Set<Snapshot.ID> = []
         // The references touching each value, read once, since a candidate may be checked again and then walked.
         var read: [Snapshot.ID: [Relationship.Reference]] = [:]
-        func touching(_ value: Snapshot.ID) throws(Error) -> [Relationship.Reference] {
-            if let cached = read[value] { return cached }
-            let fresh: [Relationship.Reference] = try references(value)
-            read[value] = fresh
-            return fresh
+        /// Reads, in one call, the references touching each of `wanted` not read yet, each filed under every end it
+        /// touches among them.
+        func readReferences(of wanted: [Snapshot.ID]) throws(Error) {
+            var unread: [Snapshot.ID] = []
+            for value in wanted where read[value] == nil {
+                read[value] = []
+                unread.append(value)
+            }
+            guard !unread.isEmpty else { return }
+            // Each value as a reference's end names it, by its type and its id's text, since an end carries no zone.
+            let byEnd: [[String]: [Snapshot.ID]] = Dictionary(grouping: unread) { [$0.type, $0.id] }
+            for reference in try references(unread) {
+                // A reference to its own source is filed once.
+                let touched: Set<Snapshot.ID> = Set([reference.source, reference.target].flatMap { byEnd[[$0.type, $0.id]] ?? [] })
+                for value in touched { read[value, default: []].append(reference) }
+            }
         }
         var walked: Int = 0
         while walked < values.count {
             while walked < values.count {
-                let current: Snapshot.ID = values[walked]
-                walked += 1
-                for reference in try touching(current) {
-                    found[reference.id] = reference
-                    let (near, _, other) = ends(of: reference, from: current)
-                    // A one-sided reference's target has no property, so its side only nullifies.
-                    let rule: Relationship.DeleteRule = near.path.flatMap { relationships["\(near.type).\($0)"]?.deleteRule } ?? .nullify
-                    guard let other, rule != .nullify else { continue }
-                    if rule == .cascade {
-                        if deleted.insert(other).inserted { values.append(other) }
-                    } else if !candidates.contains(other) {
-                        candidates.append(other)
+                let level: [Snapshot.ID] = Array(values[walked...])
+                walked = values.count
+                try readReferences(of: level)
+                for current in level {
+                    for reference in read[current] ?? [] {
+                        found[reference.id] = reference
+                        let (near, _, other) = ends(of: reference, from: current)
+                        // A one-sided reference's target has no property, so its side only nullifies.
+                        let rule: Relationship.DeleteRule = near.path.flatMap { relationships["\(near.type).\($0)"]?.deleteRule } ?? .nullify
+                        guard let other, rule != .nullify else { continue }
+                        if rule == .cascade {
+                            if deleted.insert(other).inserted { values.append(other) }
+                        } else if reached.insert(other).inserted {
+                            candidates.append(other)
+                        }
                     }
                 }
             }
             // Each candidate nothing outside the deletion refers to joins it, and is walked in turn.
-            for candidate in candidates where !deleted.contains(candidate) {
-                let isOrphan: Bool = try touching(candidate).allSatisfy { reference in
+            let open: [Snapshot.ID] = candidates.filter { !deleted.contains($0) }
+            try readReferences(of: open)
+            for candidate in open {
+                let isOrphan: Bool = (read[candidate] ?? []).allSatisfy { reference in
                     let (near, far, other) = ends(of: reference, from: candidate)
                     let isOwnOneSided: Bool = near == reference.source && far.path == nil
                     return isOwnOneSided || other == candidate || other.map(deleted.contains) == true
@@ -660,7 +684,7 @@ extension Database {
     /// Deletes the app value `id` with everything its delete rules delete, as `deletion(of:following:)` finds it, and
     /// names each in `ids`.
     private func delete(_ id: Snapshot.ID, in connection: borrowing Connection, changing ids: inout Set<Snapshot.ID>) throws(Error) {
-        let deletion = try Self.deletion(of: id, following: relationships) { (id) throws(Error) in try references(of: [id], in: connection) }
+        let deletion = try Self.deletion(of: [id], following: relationships) { (ids) throws(Error) in try references(of: ids, in: connection) }
         for value in deletion.values { try remove(value, in: connection, changing: &ids) }
         for reference in deletion.references {
             try remove(Snapshot.ID(Relationship.Reference.self, id: reference.id, zone: id.zone), in: connection, changing: &ids)
