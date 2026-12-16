@@ -151,7 +151,8 @@ struct lists its properties, so a reference's end, which stores the same text, a
 **An id that changes.** A model whose `id` is a `var`, or computed from other properties, makes a new row when it
 changes, since the row is keyed by the id. The old value stays under the old id, with every reference it had. Swift
 cannot stop it. Untested.\
-**Grade: A.** `Models.md` recommends `let id` and says that changing an id is a delete and an insert.
+**Grade: A.** `Models.md` says an id is never reassigned, that changing one is a delete and an insert, and how to
+declare a `let` id that `Codable` still decodes.
 
 **The same id in two zones.** The zone is part of the key, so inserting a value into a second zone copies it, and the
 copies change, sync and merge apart from then on. Tested by `LocalDatabaseTests.theSameIDLivesSeparatelyInEachZone`.\

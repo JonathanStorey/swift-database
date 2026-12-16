@@ -135,10 +135,25 @@ struct Entry: Codable, Identifiable {
   runs on one device. Counting up from the highest id on each device makes two devices hand out the same number to
   two different values, which then merge into one, so pick a `UUID` or a `Date` instead.
 
-An id is permanent, so declare it with `let` where you can. Renaming the tag later changes `name` and keeps `id`, so
-every reference to it stays. Changing a value's id is not an edit: the value under the new id is a new value, and the
-old one stays under the old id with every reference it had, so delete it and insert the new one, relating again what
-the old one held.
+An id is permanent, and never reassigned. Renaming the tag later changes `name` and keeps `id`, so every reference to
+it stays. Setting a value's id is not an edit: the value under the new id is a new value, and the old one stays under
+the old id with every reference it had, so to change one, delete the old value and insert the new one, relating again
+what the old one held.
+
+To have the compiler refuse an assignment, declare the id with `let` and give its default in an `init`. A `let` with
+an initial value, such as `let id = UUID()`, is never decoded, so every fetched value would get a new id:
+
+```swift
+struct Note: Codable, Identifiable {
+    let id: UUID          // not `let id = UUID()`, which Codable skips
+    var title: String
+
+    init(id: UUID = UUID(), title: String = "") {
+        self.id = id
+        self.title = title
+    }
+}
+```
 
 A query without `sortBy:` lists values by their ids: an `Int` or a `Date` id in numeric order, and any other id in the
 order of its JSON text, which is stable but not meaningful, so name a `sortBy:` whenever the order matters.
