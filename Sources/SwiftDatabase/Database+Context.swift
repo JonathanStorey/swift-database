@@ -771,7 +771,18 @@ extension Database {
             // Each is encoded before anything changes, so a value JSON cannot hold throws, drafting nothing.
             let sourceValue: JSONRepresentation? = sourceIsHere ? nil : try Snapshot(sourceAt: address, zone: zone).json.flatMap(JSONRepresentation.init(data:))
             let isTargetHere: Bool = try fetch(Target.self, at: Snapshot.ID(Target.self, id: target.id, zone: zone)) != nil
-            if !isTargetHere { _ = try Snapshot(target, zone: zone) }
+            if !isTargetHere {
+                _ = try Snapshot(target, zone: zone)
+                #if DEBUG
+                let targetID = Snapshot.ID(Target.self, id: target.id, zone: zone)
+                // A draft in another zone counts too, such as a tag inserted there and not yet saved.
+                if drafts.contains(where: { $0.key.type == targetID.type && $0.key.id == targetID.id && $0.key.zone != zone && $0.value.ours != nil }) {
+                    database.warn("Relating saves \(targetID.text) as a new value in zone \(zone.name), since references never cross zones, while another zone holds a \(targetID.type) with that id. The two then change apart.")
+                } else {
+                    database.connection.withLock { database.warnOfCopy(targetID, in: $0) }
+                }
+                #endif
+            }
             if let sourceValue { write(sourceValue, to: sourceID) }
             if !isTargetHere { insert(target, in: zone) }
             // Added already, so it keeps its timestamp and its place.
@@ -1025,7 +1036,8 @@ extension Database.Context {
 
 extension Database {
     /// The context views share, as `ModelContainer.mainContext`: made on first use, saving `.whenInactive`, and kept as
-    /// long as the database.
+    /// long as the database. The context keeps its database too, so once this is read the database is never released.
+    /// Code that opens and closes databases, such as tests or one database per document, makes its own contexts.
     ///
     /// ```swift
     /// WindowGroup { NoteList().environment(database.mainContext) }

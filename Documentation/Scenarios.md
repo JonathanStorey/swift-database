@@ -62,8 +62,7 @@ afresh from the types the app registers now, and every row is read through them.
 **Opening a file written before the storage redesign.** Files from before December 10 kept a `patch` column and no
 `references` table. Their migration was deleted on purpose, so `CREATE TABLE IF NOT EXISTS` keeps the old `values`
 table, and the first statement that reads `base` fails. No shipped app holds such a file. Untested.\
-**Grade: B.** Nothing needs building, but the documentation of `Database.init` still says values without a zone move
-to `Zone.default` as the file opens, which describes that deleted migration. Drop the sentence.
+**Grade: A.** The documentation of `Database.init` no longer mentions the deleted migration.
 
 **Opening an in-memory database.** A `nil` file opens `:memory:`, and asset files go to a folder of their own in the
 temporary directory, which `deinit` removes. Tested by `DatabaseTests.opensInMemory` and
@@ -92,7 +91,8 @@ and fails with `SQLITE_CANTOPEN`, so it falls back to memory as above. Untested.
 such as one in a widget's timeline provider beside the modifier's. Each has its own connection and its own observers,
 so a context on one never hears what the other commits, and its views go stale. Writes can also collide, as [Another
 connection writing](#concurrency-processes-and-files) describes. Untested.\
-**Grade: B.** Document one instance per file per process, and share it through a static the app owns.
+**Grade: A.** `Setup.md` and `Database.init` say to open one instance per file per process and share it, and each
+context hears the other instance's commits when the app next becomes active.
 
 ## Registering types
 
@@ -151,7 +151,7 @@ struct lists its properties, so a reference's end, which stores the same text, a
 **An id that changes.** A model whose `id` is a `var`, or computed from other properties, makes a new row when it
 changes, since the row is keyed by the id. The old value stays under the old id, with every reference it had. Swift
 cannot stop it. Untested.\
-**Grade: B.** Recommend `let id` in `Models.md`, and say that changing an id is a delete and an insert.
+**Grade: A.** `Models.md` recommends `let id` and says that changing an id is a delete and an insert.
 
 **The same id in two zones.** The zone is part of the key, so inserting a value into a second zone copies it, and the
 copies change, sync and merge apart from then on. Tested by `LocalDatabaseTests.theSameIDLivesSeparatelyInEachZone`.\
@@ -391,8 +391,8 @@ asked for is dropped as the database opens. Tested by `IndexTests.eachIndexedPro
 **An index on a rarely true `Bool`.** SQLite chooses an index from `sqlite_stat1`, which keeps an average of rows per
 value. A `Bool` true in 4 percent of rows averages half the table, so the planner scans instead. Measured on the
 Chinook data in December.\
-**Grade: B.** Say in `Models.md` that `@Indexed` serves properties with many distinct values, and that a rare flag is
-better found another way, such as a reference to the few values that have it.
+**Grade: A.** `Models.md` says an index serves properties with many distinct values, and finds a rare flag through
+references instead.
 
 **The statistics after a large write.** A commit that changed 500 rows or more runs `PRAGMA optimize = 0x10002`, and
 closing runs `PRAGMA optimize`, so the planner learns of an index soon after a seed or an import. Tested by
@@ -473,8 +473,8 @@ each, so the zone reads empty and the deletion can be undone or rolled back. Twe
 main actor, and the save 263 ms more, with every value's JSON held in memory in between. `Batch.delete(zone:)` took
 about 200 ms for the same zone. Measured with a probe. Tested by
 `ContextTests.deletingAZoneEmptiesItUntilRollbackOrSave`.\
-**Grade: B.** Say in `Context.md` that a context's zone deletion holds every value until it saves, and that a large
-zone the user need not undo is better deleted with `Batch.delete(zone:)`.
+**Grade: A.** `Context.md` says the deletion holds every value until the save, and shows `Batch.delete(zone:)` for a
+large zone the user need not undo.
 
 **A value inserted into a context then released unsaved.** The context's drafts live in memory, and nothing saves them
 when it is released, as with `ModelContext`. Its follow task holds it weakly, so it stops following. Tested by
@@ -614,13 +614,13 @@ dragged into a new order, must remove and add again every value after the new po
 `ReferenceTests.referencesSortInTheOrderTheyWereAdded`, `ReferenceTests.referencesWithOneTimestampSortByTheTargetsID`,
 `BatchReferenceTests.aReferenceAddedAgainKeepsItsPlace` and
 `BatchReferenceTests.removingAndAddingAgainMovesAReferenceToTheEnd`.\
-**Grade: B.** Say in `Models.md` that a list keeps the order values were added in, and that an order the user chooses
-belongs in a property of the target, such as a position, sorted by the view.
+**Grade: A.** `Models.md` says a list keeps the order values were added in, and that an order the user chooses belongs
+in a property of the target.
 
 **Adding a reference to a source edited in the same breath.** The source is saved only when the database or context
 has none of it, so `note.title = "Groceries"` followed by `context.insert(tag, into: note.tags)` saves the reference
 but not the title, and the same holds for an edited target. Found in the code of both `Batch` and `Context`. Untested.\
-**Grade: B.** Say so with an example in `Models.md`: insert the edited value first, then relate it.
+**Grade: A.** `Models.md` shows inserting the edited value first, then relating it.
 
 **Adding a reference to a value deleted earlier.** The target, or the source, is saved as new when the database or
 context has none of it, so relating a deleted tag brings it back, with the text the app passed. Found in the code.
@@ -629,10 +629,10 @@ context has none of it, so relating a deleted tag brings it back, with the text 
 
 **Relating values in two zones.** References never cross zones, so `context.insert(tag, into: note.tags)` for a note
 in `"Work"` and a tag fetched from `Zone.default` finds no tag in `"Work"` and inserts a copy of it there. The two
-tags then change apart, and renaming one leaves the other. Verified with a probe on Linux.
+tags then change apart, and renaming one leaves the other. Verified with a probe on Linux. The warning is untested.
 `ContextTests.aReferenceFetchesItsTargetsFromItsOwnZone` shows a read keeps to the source's zone.\
-**Grade: B.** In a debug build, warn when relating copies a target into the source's zone while another zone holds its
-id, and say in `Models.md` that relating values copies the target into the source's zone.
+**Grade: A.** A debug build warns, naming the other zone, when relating saves the target as new while another zone
+holds a value with its id, or a draft of one. `Models.md` says relating copies the target into the source's zone.
 
 **Removing a value a list never held, from a `.deleteOrphans` property.** `Batch.remove(tag, from: note.tags)` asks
 `connection.holds` whether the reference is saved, removes it, and adds its ends to the values released only when it
@@ -651,11 +651,11 @@ by `ReferencesTests.removingFromADeleteOrphansPropertyDeletesWhatNothingHoldsAtS
 
 **References by id alone.** `batch.insert(id:into:at:)` writes a reference without saving either value, for an import
 that has only ids. A reference to a value that never arrives is left out of every read, counted by `fetchCount`, and
-deleted only by `deleteDanglingReferences()`, which runs in `sync()`. A `LocalDatabase` never syncs on its own, so on
-`Local` the reference stays for good. Tested by `BatchReferenceIDTests.anIDInsertsNoValue` and
-`BatchReferenceTests.aReferenceWithoutItsValueIsDeletedAfterASync`.\
-**Grade: B.** At the end of a transaction that used an id form, delete the references it added whose ends are missing,
-or say in the documentation that the values must be saved in the same transaction.
+deleted by `deleteDanglingReferences()`, which runs in `sync()` and, on `Local`, which never syncs, each time the
+database opens. Tested by `BatchReferenceIDTests.anIDInsertsNoValue`,
+`BatchReferenceTests.aReferenceWithoutItsValueIsDeletedAfterASync` and
+`BatchReferenceIDTests.aReferenceWhoseValueNeverArrivedIsDeletedAtTheNextOpen`.\
+**Grade: A.** Save the values in the same launch, as `Models.md` says.
 
 **A to-one two references hold.** Two devices may each set a note's folder before either hears the other. A read shows
 the newer, and a sync deletes the older, as [Through a server's session](#through-a-servers-session) describes. Tested
@@ -817,8 +817,7 @@ changes as usual. Tested by `SaveTests.savesOlderAndNewerShapesOfARegisteredType
 **Renaming a type, or changing its id's type.** A row is keyed by its type's name and its id's JSON, so `Note` renamed
 `Memo`, or an `Int` id changed to a `UUID`, names different rows. The renamed app sees none of the old ones, which
 stay in the file as an unregistered type's values and keep syncing, unread. Untested.\
-**Grade: B.** Keep the rule: stored names and id types are kept for good, and an app migrates by reading old values
-and inserting new ones. Say so in `Models.md` beside "Add a property in a later version".
+**Grade: A.** Stored names and id types are kept for good, and `Models.md` shows the migration an app writes.
 
 ## Undo
 
@@ -894,7 +893,7 @@ the transaction it is handling. Tested by `ObserveTests.aHandlerCanReadAndWriteI
 
 **A slow handler.** Every observer, every context included, shares the one delivery queue, so a handler that does
 heavy work delays every later transaction for every observer, and so every view. Found in the code.\
-**Grade: B.** Say in the documentation of `observe(_:)` that a handler should hand long work elsewhere.
+**Grade: A.** The documentation of `observe(_:)` says a handler hands long work to a task of its own.
 
 **Releasing an observer.** The returned `Observer` removes its handler when released. Tested by
 `ObserveTests.releasingTheObserverStopsIt`.\
@@ -1018,8 +1017,7 @@ server's value, so only what differs from it is sent. Tested by `SaveTests.keeps
 **Which edit is later.** `modified` belongs to the whole value, not to each key. A device that edits a note's title at
 10:00 and its body at 10:05 has a value modified at 10:05, so its title beats another device's title edit made at
 10:03. A device whose clock runs ahead wins every conflict it takes part in. Found in the code. Untested.\
-**Grade: B.** Keep the per-value time, which costs nothing per key. Say in `Merging.md` that the later save of the
-value wins a conflicting key, not the later edit of that key.
+**Grade: A.** `Merging.md` says the later save of the value wins a conflicting key, not the later edit of that key.
 
 **A value created on two devices with the same id.** There is no common base, so every key either side holds is
 merged, and conflicts follow the same rule. Tested by `SaveTests.mergesWithAValueCreatedLocallyThatNeverSynced`.\
@@ -1175,8 +1173,8 @@ new one would pass that, so an app with many distinct predicates still runs. Tes
 database, so once `mainContext` is read, the database is never released: its connection stays open, and an in-memory
 database's asset folder stays on disk. A context made with `Context(_:autosave:)` and dropped lets the database go.
 Verified with a probe on Linux. The `database(for:)` modifier keeps its database for the app's life anyway.\
-**Grade: B.** Say in the documentation of `mainContext` that using it keeps the database for good, so code that opens
-and closes databases, such as tests or one database per document, makes its own contexts.
+**Grade: A.** The documentation of `mainContext` and `Context.md` say using it keeps the database for good, so code
+that opens and closes databases makes its own contexts.
 
 **A full disk.** A write fails with `SQLITE_FULL`, the transaction rolls back, and the error reaches the caller, a
 context's drafts staying. An asset that cannot be copied is kept as given. Untested.\
@@ -1191,9 +1189,9 @@ Each recommendation names the scenario it comes from. The order within a grade p
 **Reads wait for background writes.** Add a read-only connection for reads without drafts, and document splitting long
 imports. From [Concurrency, processes and files](#concurrency-processes-and-files).
 
-**Values copy silently between zones.** Warn in debug builds when a context relates or inserts a value into one zone
-while another zone holds its id, and document that relating copies the target. From [References](#references) and
-[Editing through a context](#editing-through-a-context).
+**Saving back a value from another zone without `in:` copies it.** Warn in debug builds when an insert without `in:`
+makes a new value in `Zone.default` whose id another zone holds. From [Editing through a
+context](#editing-through-a-context).
 
 **Large assets are hashed and copied under the lock, read through a tree, and removed late.** Adopt files before the
 lock, replace names in the text, and sweep after commits that drop an asset. From [Assets](#assets).
@@ -1202,18 +1200,11 @@ lock, replace names in the text, and sweep after commits that drop an asset. Fro
 matches in one walk. From [Editing through a context](#editing-through-a-context) and [Deleting and delete
 rules](#deleting-and-delete-rules).
 
-**References by id can dangle on `Local` for good.** Delete them at the end of the transaction that added them. From
-[References](#references).
-
 **Localized indexes rebuild after every system update and mix orders after a locale change.** Measure the rebuild, key
 the name on the major version, and capture the locale at open. From [Sorting and indexes](#sorting-and-indexes).
 
 **A move between zones takes several calls.** Add `Context.move(_:to:)`. From [Ids and identity](#ids-and-identity).
 
-**Documentation.** Each of these needs only words: an `id` should be a `let` and changing it is a delete and an
-insert, one `Database` per file per process, the stale migration sentence in `Database.init`, a large zone deletion
-through a context holds every value, relating a value saves neither side's edits, a list keeps the order values were
-added in, `@Indexed` serves properties with many distinct values, `observe(_:)` handlers share one queue,
-`mainContext` keeps its database for good, the later save of a value wins a conflicting key, and renaming a type or
-changing its id type is a migration the app writes. `@Record var note = Note()` could also get a debug warning. From
-the scenarios above.
+**A `@Record` default value starts over with the view.** In a debug build, warn when a view's handed id changes while
+the value the wrapper inserted under the old id is still a draft no one else holds. From [SwiftUI
+wrappers](#swiftui-wrappers).

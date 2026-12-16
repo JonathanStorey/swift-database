@@ -355,6 +355,7 @@ extension Database {
                     }
                     for value in [source, target] {
                         guard let json = value.json, try connection.stored(value.id.key)?.value == nil else { continue }
+                        if value.id == target.id { warnOfCopy(target.id, in: connection) }
                         if try store(value, json: json, in: connection) { ids.insert(value.id) }
                     }
                     // Added already, so it keeps its timestamp and its place.
@@ -453,6 +454,22 @@ extension Database {
                 try remove(id, in: connection, changing: &ids)
             }
         }
+    }
+
+    /// Warns, in a debug build, that relating saves the target `id` as new in the source's zone while another zone
+    /// holds a value with its id, such as a tag fetched from `Zone.default` added to a note in `"Work"`. References never
+    /// cross zones, so the two copies then change apart.
+    func warnOfCopy(_ id: Snapshot.ID, in connection: borrowing Connection) {
+        #if DEBUG
+        let sql: String = #"SELECT zone, owner FROM "values" WHERE type = ? AND id = ? AND value IS NOT NULL AND (zone, owner) != (?, ?) LIMIT 1"#
+        guard let row = (try? connection.execute(sql, [id.type, id.id, id.zone.name, id.zone.owner ?? ""]))?.first,
+              let other = row[0] as? String else { return }
+        warn("""
+            Relating saves \(id.text) as a new value in zone \(id.zone.name), since references never cross zones, while \
+            zone \(other) holds a \(id.type) with that id. The two then change apart. Fetch the target from the source's \
+            zone, or copy it there on purpose with insert(_:in:).
+            """)
+        #endif
     }
 
     /// Deletes every saved reference whose source or target has no saved value, as the app's own change, so the

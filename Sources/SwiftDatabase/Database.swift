@@ -86,8 +86,11 @@ public final class Database<Server: SyncableServer>: Sendable {
     /// A file belongs to no server, so an app can open it with `Local` while it is built, then with a cloud server,
     /// and keep every value. A file another server synced is taken over as it opens: that server's tokens and tags
     /// are dropped, every value waits to be sent, and values in a zone shared from another account, one with an
-    /// `owner`, are deleted. Values without a zone, from a file written before zones were named, move to
-    /// `Zone.default`.
+    /// `owner`, are deleted.
+    ///
+    /// Open one database per file in each process and share it. A second instance on the same file has observers of
+    /// its own, so a context on one hears the other's commits only when the app next becomes active. A `Local`
+    /// database deletes, as it opens, each reference written by ids alone whose values were never saved.
     ///
     /// Asset files live in `<file>.assets` beside it. A type with an `@Asset` below its top level throws, since no
     /// server can send it as a file.
@@ -146,6 +149,9 @@ public final class Database<Server: SyncableServer>: Sendable {
         // count. The limit keeps each table's count to a sample.
         try execute("PRAGMA analysis_limit = 400")
         try execute("PRAGMA optimize = 0x10002")
+        // A reference written by ids alone whose value never arrived. A server's sync deletes them, so on `Local`,
+        // which never syncs, each open does.
+        if Server.self == Local.self { try deleteDanglingReferences() }
         // Read once the file is set up: on macOS it changed during setup, read just after the connection opened.
         noticeOtherConnections()
     }

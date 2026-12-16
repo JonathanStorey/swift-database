@@ -135,9 +135,13 @@ struct Entry: Codable, Identifiable {
   runs on one device. Counting up from the highest id on each device makes two devices hand out the same number to
   two different values, which then merge into one, so pick a `UUID` or a `Date` instead.
 
-An id is permanent. Renaming the tag later changes `name` and keeps `id`, so every reference to it stays. A query
-without `sortBy:` lists values in the order of their ids' JSON text, which is stable but not meaningful, so name a
-`sortBy:` whenever the order matters.
+An id is permanent, so declare it with `let` where you can. Renaming the tag later changes `name` and keeps `id`, so
+every reference to it stays. Changing a value's id is not an edit: the value under the new id is a new value, and the
+old one stays under the old id with every reference it had, so delete it and insert the new one, relating again what
+the old one held.
+
+A query without `sortBy:` lists values by their ids: an `Int` or a `Date` id in numeric order, and any other id in the
+order of its JSON text, which is stable but not meaningful, so name a `sortBy:` whenever the order matters.
 
 ## Add a property in a later version
 
@@ -175,6 +179,16 @@ The same rules cover the other changes a type goes through:
 
 Each version keeps what it cannot read. When a newer version saves a key an older one does not declare, the older
 version keeps that key through its own saves, so it never erases the newer version's data.
+
+A type's name and its id's type are part of every stored row's key, so neither changes by itself:
+
+- **Renaming a type**, such as `Note` to `Memo`, names different rows. The renamed version sees none of the old
+  values, which stay in the file, and keep syncing, as an unregistered type's.
+- **Changing an id's type**, such as `Int` to `UUID`, does the same.
+
+Keep a stored type's name with a nested `typealias` or a module of its own if the Swift name must change. When the
+stored shape itself must change, keep the old type registered, read its values, insert each as the new type, and
+delete the old ones in one transaction, as a migration the app writes.
 
 ## Merge a property your own way
 
@@ -265,6 +279,11 @@ is indexed as a whole, which serves `==` on the whole struct, and a property ins
 The JSON stays exactly as the bare property writes it, so adding or removing `@Indexed` changes nothing stored or
 synced, and the database makes or drops the index as it opens. Each index makes every write of its type a little
 slower, so index what a large list filters or sorts by, not everything.
+
+An index serves a property with many distinct values, such as a date or a title. SQLite judges an index by how many
+rows each value has on average, so a `Bool` that is true for a few values out of thousands still averages half the
+table, and SQLite reads every value instead. Find the rare few another way, such as through a `@References` property
+on a value that holds them, whose reference rows are indexed.
 
 References need no index of yours. The database's reference rows declare both their ends `@Indexed`, like any other
 type, so `$0.tags.contains { $0.id == tag }` and `$0.folder?.id == folder` read every value that holds that tag or
@@ -380,8 +399,23 @@ try database.transaction { try $0.insert(tag, into: note.tags) }   // the same, 
 Each change keeps the relationship's kind. Putting a note in a folder takes it out of its old one, since a note holds
 one folder. Adding a value the context has none of, being new or deleted elsewhere, inserts it as given.
 
+Relating saves a value only when the context or the database has none of it, so an edit to a saved value made just
+before relating it is not saved by relating. Insert the edited value first:
+
+```swift
+note.title = "Groceries"
+context.insert(note)                          // saves the new title
+try context.insert(tag, into: note.tags)      // saves only the reference
+```
+
+Both values live in the source's zone, since references never cross zones. Relating a tag fetched from `Zone.default`
+to a note in `"Work"` inserts a copy of the tag in `"Work"`, and the two copies then change apart. A debug build warns
+when it does. Fetch the target from the source's zone, or insert it there on purpose with `insert(_:in:)`.
+
 A reference's place in its list is the moment it was added. Removing one and adding it again moves it to the end, and
-there is no `move`, since one timestamp orders both sides of a many-to-many relationship.
+there is no `move`, since one timestamp orders both sides of a many-to-many relationship. An order the user chooses,
+such as a playlist dragged into a new order, belongs in a property of the target, such as a `position`, which the view
+sorts by.
 
 ### Delete related values
 
@@ -407,6 +441,10 @@ knowing:
 - **The later choice wins a to-one property.** When two devices put one note in different folders, every device keeps
   the later folder.
 - **References never cross zones.** A reference lives in its source's zone, so both values must be there too.
+- **A reference by ids alone waits for its values.** `batch.insert(id:into:at:)` writes a reference without either
+  value, for an import that has only ids. Reads leave it out until both values are saved, and a sync deletes it once
+  everything the server sent is saved and a value is still missing. A `LocalDatabase` deletes such references each
+  time it opens, so save the values before the app quits.
 
 ## Store one value under a key
 

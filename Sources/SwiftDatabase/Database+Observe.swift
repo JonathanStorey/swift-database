@@ -26,7 +26,9 @@ extension Database {
     /// is released.
     ///
     /// The handler runs after the write returns, on the database's own serial queue, so it may read and write the
-    /// database, and a writer never waits for it. To update the UI, hop to the main actor. A transaction in which the
+    /// database, and a writer never waits for it. To update the UI, hop to the main actor. Every observer, each
+    /// context's included, shares that queue, so a handler that does long work hands it to a task of its own, or it
+    /// delays every later transaction for every view. A transaction in which the
     /// server only confirmed values, such as an upload it accepted, comes with no `ids` and those values in
     /// `confirmed`. Another connection's commits, such as an app extension's, come as one transaction by the app naming
     /// every stored value, when a context notices them as the app becomes active.

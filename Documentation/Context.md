@@ -27,7 +27,9 @@ let context: LocalDatabase.Context = database.mainContext
 let editor = LocalDatabase.Context(database)                    // its own drafts, saved only when asked
 ```
 
-Each context follows its database for as long as it lives, and keeps the database alive. Code that is not already on
+Each context follows its database for as long as it lives, and keeps the database alive. The database keeps its
+`mainContext` in turn, so once `mainContext` is used the database is never released. Code that opens and closes
+databases, such as tests or one database per document, makes its own contexts instead. Code that is not already on
 the main actor reaches a context with `await MainActor.run { … }`, or by marking the function `@MainActor`, as a
 command-line tool's `main()` can be.
 
@@ -183,7 +185,12 @@ context's drafts, then deletes every reference of each value it deletes. The sin
 it was, and `delete(_:where:)` returns every value it deleted.
 
 `delete(zone:)` deletes what the zone holds when it is called. A value another device adds to the zone before the save
-stays.
+stays. Being a draft, it holds every value of the zone in memory until the save, so it can be undone. A large zone the
+user need not undo, such as one left after sharing stops, is deleted faster with `Batch.delete(zone:)`:
+
+```swift
+try database.transaction { $0.delete(zone: oldZone) }
+```
 
 ## Undo changes
 
